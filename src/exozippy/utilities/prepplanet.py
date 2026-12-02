@@ -347,7 +347,8 @@ def rvs_blend_warning(archive, dr4_id, source, report):
         for r in _row(t):
             found.append(
                 f"gaiadr4.nss_resolved_pair: {r['source_id']} + "
-                f"{r['source_id_secondary']} (separation {r['separation']})"
+                f"{r['source_id_secondary']} (separation "
+                f"{_fmt_num(r['separation'], '.1f')} mas)"
             )
     except Exception as e:
         report.miss(f"gaiadr4.nss_resolved_pair ({_why(e)})")
@@ -364,7 +365,7 @@ def rvs_blend_warning(archive, dr4_id, source, report):
             for r in _row(t):
                 found.append(
                     f"Gaia DR4 {r['source_id']} at {r['sep']:.2f} arcsec "
-                    f"(G = {r['phot_g_mean_mag']})"
+                    f"(G = {_fmt_num(r['phot_g_mean_mag'], '.2f')})"
                 )
         except Exception as e:
             report.miss(
@@ -383,6 +384,10 @@ def rvs_blend_warning(archive, dr4_id, source, report):
     ]
     report.miss("WARNING: Gaia DR4 epoch RVs may be blended -- " + lines[0])
     return lines
+
+
+def _fmt_num(v, spec):
+    return format(v, spec) if _finite(v) else "?"
 
 
 def fetch_dr3_pm(archive, dr3_id):
@@ -662,8 +667,9 @@ def dr4_params_comments(src, star, nss):
         out.append(
             f"{k}.rv: {{mu: {v * 1000:.1f}, sigma: "
             f"{(e or 0.0) * 1000:.1f}}}   # {DR4_PENDING}; "
-            f"center_of_mass_velocity of the {sysrv[0].get('solution_type')} "
-            f"orbit (m/s); TODO: absolute RV zero point"
+            "center_of_mass_velocity of the "
+            f"{sysrv[0].get('solution_type') or 'rvs_two_body_orbit'} "
+            "orbit (m/s); TODO: absolute RV zero point"
         )
     elif _finite(src.get("radial_velocity"), src.get("radial_velocity_error")):
         rv, erv = src["radial_velocity"], src["radial_velocity_error"]
@@ -1105,6 +1111,25 @@ def prepplanet(
         ref = (cat["source"] or {}).get("ref_epoch") or 2017.5
         sstarts, notes = nss_starts(sol, ref, where)
         comments += notes
+        # An astrometric orbit has no K; the RVS-only orbit of the same
+        # source at the same period has one.
+        if not any(par == "K" for _, par, _, _ in sstarts):
+            for r in cat["rvs_orbit"]:
+                K = r.get("semi_amplitude_primary")
+                if (
+                    _finite(K, r.get("period"))
+                    and abs(r["period"] / sol["period"] - 1) < NSS_PERIOD_MATCH
+                ):
+                    sstarts.append(
+                        (
+                            "planet",
+                            "K",
+                            K * 1000.0,
+                            f"Gaia DR4 rvs_two_body_orbit: K1 = {K:.4f} km/s "
+                            f"at P = {r['period']:.4f} d",
+                        )
+                    )
+                    break
         j = _match_nss(modeled, sol["period"])
         if j is None:
             p = NSS_COMPANION

@@ -85,9 +85,15 @@ class FakeArchive:
     """Answers the ADQL prepplanet sends, and the DataLink products."""
 
     def __init__(
-        self, dr4=TOI585, astrometry=None, nss=(NSS_585,), neighbours=()
+        self,
+        dr4=TOI585,
+        astrometry=None,
+        nss=(NSS_585,),
+        neighbours=(),
+        rvs=(),
     ):
         self.neighbours = list(neighbours)
+        self.rvs = list(rvs)
         self.dr4 = dr4
         self.astrometry = astrometry
         self.nss = list(nss)
@@ -124,6 +130,11 @@ class FakeArchive:
             return Table(
                 rows=[list(r.values()) for r in self.nss],
                 names=list(self.nss[0]),
+            )
+        if "rvs_two_body_orbit" in adql and self.rvs:
+            return Table(
+                rows=[list(r.values()) for r in self.rvs],
+                names=list(self.rvs[0]),
             )
         if "gaiadr3.gaia_source" in adql:
             return Table({"pmra": [-15.209], "pmdec": [0.244]})
@@ -330,7 +341,12 @@ def test_an_unmatched_nss_orbit_is_its_own_companion(offline, tmp_path):
         pos_ascending_node=96.96,
         semi_amplitude_primary=np.nan,
     )
-    _run(tmp_path, toi, FakeArchive(nss=[nss]))
+    rvs = {
+        "source_id": TOI585,
+        "period": 1191.18,
+        "semi_amplitude_primary": 7.0643573,
+    }
+    _run(tmp_path, toi, FakeArchive(nss=[nss], rvs=[rvs]))
     d = tmp_path / "toi585"
     params = yaml.safe_load((d / "toi585.params.yaml").read_text())
     assert params["orbit.B.period"]["initval"] == 1190.84
@@ -339,6 +355,8 @@ def test_an_unmatched_nss_orbit_is_its_own_companion(offline, tmp_path):
     )
     assert params["orbit.B.bigomega"]["initval"] == 96.96
     assert "orbit.B.tp" in params
+    # K from the RVS-only orbit at the same period (astrometry has none)
+    assert params["planet.B.K"]["initval"] == pytest.approx(7064.3573)
     fit = yaml.safe_load((d / "toi585.yaml").read_text())
     assert [p["name"] for p in fit["planet"]] == ["b", "B"]
 
