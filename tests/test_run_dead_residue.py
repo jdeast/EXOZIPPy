@@ -110,7 +110,10 @@ def test_the_explicit_nuts_step_is_kept():
     """
     source = inspect.getsource(run_mod._run_fit)
 
-    assert "pm.NUTS(target_accept=target_accept)" in source
+    # The step also takes the `sampler: nuts:` options (#623), so match
+    # the call and its target_accept rather than one exact spelling.
+    assert "step = pm.NUTS(" in source
+    assert "target_accept=target_accept," in source
     assert "step=step" in source
 
 
