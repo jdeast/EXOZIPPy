@@ -4,10 +4,10 @@
 `components/torres/` and the planet-side mass coordinate in `components/planet/`: the mass
 priors (IMF, the FFP mass function), the distance prior, evolutionary-track readiness, the
 empirical stellar and planetary relations, the `linear` vs `log_q` planet mass
-parameterization, and the planet radius prior (uniform in R_P/R_*).
+parameterization, the planet radius coordinate (`fitp`), and the planet radius prior (uniform in R_P/R_*).
 
 Read this before changing a prior on a stellar quantity, adding an empirical relation, or
-touching the planet mass coordinate or the planet radius prior. Related: `src/exozippy/components/parameter.md` (how a
+touching the planet mass coordinate, the planet radius coordinate or the planet radius prior. Related: `src/exozippy/components/parameter.md` (how a
 component declares the prior it adds, and the element roles the mode tables use),
 `src/exozippy/components/mulensing/mulensing.md` (the lens-side consumer).
 
@@ -281,7 +281,24 @@ Tests: `tests/test_fitmsini.py`.
 - **The bounds are still on R_P, not on p.** Where nothing constrains R_P (no transit, chen off, no user prior), the 1/R_* factor integrated over the fixed R_P interval would be a 1/R_* prior on the host, which EXOFASTv2's p-bounded stepping does not have -- but such a radius is now INACTIVE (next section), so it is not sampled and gets no term. With chen on (an RV- or astrometry-only fit) EXOFASTv2 carries the same 1/R_* marginal, because the relation fixes R_P = p R_* at a mass-given value.
 - **R_* is floored strictly positive inside the log** (`physics.STAR_RADIUS_LOG_FLOOR`, the CLAUDE.md where-trap rule): `star.radius` defaults to `[0.1, 2000]` solRad, but a user may widen it to 0 or drop the bound for a Gaussian.
 
+A planet that samples p (`fitp`, next section) gets no term: its logit is already uniform in p.
+
 Tests: `tests/test_radius_prior.py` -- carried from the raw coordinates to (p, R_*) through the model's own transform, the no-likelihood density is flat to 1e-6, and with the term removed it is off by exactly `+log R_*`.
+
+## Planet radius coordinate: R_P or p = R_P/R_* (`fitp`, #624)
+
+`fitp:` on a planet chooses the SAMPLED radius coordinate, per planet, through `Planet.RADIUS_MODE_TABLE` (the `parameterization.py` machinery the mass coordinate uses): `radius` samples `planet.radius` and derives `p`; `ratio` samples `planet.p` and derives `radius = p R_*` (`physics.calc_radius_from_p`, `force_node` so the trace holds it). It is tri-state like `fitmsini`: unset takes the topology default, `true` selects p, `false` keeps R_P.
+
+- **Why.** A transit measures p and the SED (or the isochrones) measures R_*, so in the R_P coordinate R_P and R_* are correlated at r = 0.999 (measured on a TOI transit + RV + SED + MIST fit, #624), and a diagonal NUTS metric is forced into tiny steps. In (p, R_*) the pair is nearly independent. EXOFASTv2 and transit-only codes step in p for the same reason.
+- **Same prior, no Jacobian.** The base prior is uniform in (p, R_*) ("Planet radius prior" above). The radius coordinate reaches it with the `-log R_*` term; a sampled p's logit transform is uniform in p already, so the ratio coordinate adds nothing, and `_add_radius_prior` skips it (its radius is not sampled). If `physics.radius_base_prior_logp` ever changes, the ratio coordinate needs that new prior plus `log R_*` as its own term; `tests/test_fitp.py::test_the_base_prior_is_the_one_the_ratio_coordinate_assumes` is the tripwire.
+- **Priors stated on R_P still hold.** A user `mu`/`sigma` on `planet.radius` becomes a Gaussian potential on the derived R_P, multiplying the same uniform-in-(p, R_*) base prior, so the posterior is the radius coordinate's; `tests/test_fitp.py` checks that the two no-likelihood densities in (p, R_*) differ by a constant. R_P's `lower`/`upper` (its defaults.yaml range or the user's) become soft barriers on the derived value -- the log_q precedent. The Chen & Kipping potential reads the derived R_P unchanged.
+- **Bounds on p.** defaults.yaml gives p no `lower`/`upper` (a derived element with a numeric bound gets a soft barrier, and p is derived wherever R_P is sampled); a sampled p takes `Planet.RATIO_BOUNDS = (1e-6, 100)` through the manifest `"overrides"` channel (`_ratio_bounds_override`, the msini pattern), so a user's own p bound layers on top. 100 is generous on purpose (a brown dwarf transiting a white dwarf has p ~ 10); near its lower wall the logit is a log, and the startup probe measures the scale wherever the start is.
+- **The start is unchanged.** p has no `initval` in defaults.yaml: the radius's `initval` (1 RJup, or the user's value, or the BLS depth's p hint) solves p through `Eq(p, radius / star_radius)` -- a user radius on the DERIVED radius is kept and p back-solved, as a user mass is for log_q.
+- **The default** is `ratio` for a planet with Keplerian geometry whose radius a data set that MEASURES p reads -- a transit, an `rm:` key or `dopptom` (`RATIO_DATA_READERS`, a subset of `radius_consumers`) -- and whose `planet.radius` the user did not pin; `radius` otherwise. Chen and a user prior on R_P are statements about R_P, so an RV-only fit keeps R_P. So every shipped transit example now samples p.
+- **Refusals.** `fitp: true` with no Keplerian orbit, with `planet.radius` pinned (`sigma: 0`; pin `planet.<name>.p` instead), or on a planet whose radius nothing reads (it would be an unread dimension) RAISES naming the planet.
+- **Both reported.** `p` and `radius` are parameters in every mode, so the table carries both rows either way.
+
+Tests: `tests/test_fitp.py`.
 
 ## Which planets have a radius (`Planet.radius_consumers`, review 2.8.17)
 

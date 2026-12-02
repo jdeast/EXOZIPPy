@@ -121,6 +121,11 @@ def radius_base_prior_logp(star_radius):
     the call in `Planet._add_radius_prior`, which describe it): e.g. uniform
     in log R_P would be `-log R_P`, which needs the planet radius as an
     argument.  ``star_radius`` is the host radius per planet, solRad.
+
+    A planet that SAMPLES p (`fitp`, #624) needs no term at all: its logit
+    transform is already uniform in p, which is exactly this prior.  A
+    different base prior would need its own term there too (this function
+    plus log R_*), and `tests/test_fitp.py` fails until it gets one.
     """
     return -pt.log(pt.maximum(star_radius, STAR_RADIUS_LOG_FLOOR))
 
@@ -149,6 +154,15 @@ def calc_arstar(a, rstar):
 @register_physics
 def calc_p(radius, star_radius):
     return radius / star_radius
+
+
+@register_physics
+def calc_radius_from_p(p, star_radius):
+    """Planet radius from the sampled radius ratio (`fitp`, #624).
+
+    Internal units: `star_radius` in solRad, so the radius is in solRad.
+    """
+    return p * star_radius
 
 
 @register_physics

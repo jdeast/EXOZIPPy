@@ -124,6 +124,22 @@ def parse_mass_flags(entry, where):
     return flags
 
 
+# The radius coordinate (#624): one boolean, tri-state like the mass flags.
+# Unset -> the topology default (Planet._resolve_radius_parameterization),
+# true -> sample p = R_P/R_* and derive R_P, false -> sample R_P.
+RADIUS_FLAG = "fitp"
+
+
+def parse_radius_flag(entry, where):
+    """``True | False | None`` for one planet entry's ``fitp:`` key."""
+    raw = (entry or {}).get(RADIUS_FLAG)
+    if raw is not None and not isinstance(raw, bool):
+        raise ValueError(
+            f"[{where}] '{RADIUS_FLAG}:' must be true or false, got {raw!r}."
+        )
+    return raw
+
+
 def lens_companion_samples_log_q(entry, where):
     """Does a microlensing lens-companion planet sample log_q?
 
@@ -166,9 +182,43 @@ class Planet(Component):
         },
     }
 
+    # The two radius coordinates (#624), the same table machinery.  `radius`
+    # samples R_P (and adds the -log R_* Jacobian that makes the prior uniform
+    # in p, _add_radius_prior); `ratio` samples p = R_P/R_* -- what a transit
+    # depth measures -- and derives R_P = p R_*.  In a transit + SED +
+    # isochrone fit R_P and R_* are correlated at r ~ 0.999 in the R_P
+    # coordinate (the transit fixes their ratio, the SED fixes R_*), which
+    # forces NUTS into tiny steps; in (p, R_*) the two are nearly
+    # independent.  Same prior in both, uniform in (p, R_*): the logit
+    # transform of a sampled p is already uniform in p, so `ratio` needs no
+    # Jacobian.  p is reported in every mode, and so is R_P (force_node puts
+    # the derived radius in the trace).
+    RADIUS_MODE_TABLE = {
+        "radius": {"radius": None, "p": "default"},
+        "ratio": {
+            "radius": {"expr_key": "from_p", "force_node": True},
+            "p": None,
+        },
+    }
+    # Hard (logit) bounds on a SAMPLED p.  The upper end is generous on
+    # purpose -- a brown dwarf transiting a white dwarf has p ~ 10 -- and
+    # costs nothing: near the lower wall the logit is a log, and the startup
+    # probe measures the scale wherever the start is.  R_P's own lower/upper
+    # stay, as soft barriers on the derived radius.
+    RATIO_BOUNDS = (0.000001, 100.0)
+    # The readers of a radius that MEASURE p from data (radius_consumers
+    # labels).  Where one of them reads a planet's radius, p is the default
+    # coordinate.  Chen and a user prior on R_P are statements about R_P, so
+    # they leave the radius coordinate in place.
+    RATIO_DATA_READERS = ("transit", "rm", "dopptom")
+
     def __init__(self, config, config_manager):
         super().__init__(config, config_manager)
         self.label = "Planet Parameters"
+        self.radius_flags = [
+            parse_radius_flag(c, f"{self.prefix}.{nm}")
+            for c, nm in zip(self.config, self.names)
+        ]
         # The mass-coordinate booleans, validated at the config boundary (a
         # retired 'mass_parameterization:' raises here, with its migration).
         self.mass_flags = [
@@ -299,6 +349,24 @@ class Planet(Component):
                     "a negative lower bound so an RV or astrometric "
                     "amplitude can flip sign (avoids the Lucy-Sweeney "
                     "positive-definite bias)."
+                ),
+            },
+            {
+                "key": RADIUS_FLAG,
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Sample the radius ratio p = R_P/R_* and derive "
+                    "R_P = p R_*, instead of sampling R_P. Same prior "
+                    "either way (uniform in p and R_*), so the posterior "
+                    "is unchanged; what changes is the geometry the "
+                    "sampler sees -- a transit measures p and the SED or "
+                    "isochrones measure R_*, so R_P and R_* are nearly "
+                    "perfectly correlated in the R_P coordinate. Default: "
+                    "on when a transit, RM or Doppler-tomography data set "
+                    "reads the planet's radius and planet.radius is not "
+                    "pinned (sigma: 0); off otherwise. Needs an orbit."
                 ),
             },
             {
@@ -637,7 +705,9 @@ class Planet(Component):
             self._push_rv_mass_hints(system, k_ms_guess)
 
         self._resolve_chen(system)
-        # After _resolve_chen: the relation is one of the radius's readers.
+        # After _resolve_chen: the relation is one of the radius's readers,
+        # and both of these ask radius_consumers.
+        self._resolve_radius_parameterization(system, has_orbit)
         self._apply_radius_activity(system)
 
     # The planet-local parameters that read `radius` (planet/defaults.yaml):
@@ -714,6 +784,123 @@ class Planet(Component):
             for i in self.user_constrained_elements(param):
                 out[i].append(f"user prior on {param}")
         return out
+
+    def _resolve_radius_parameterization(self, system, has_orbit):
+        """Pick the sampled radius coordinate per planet (#624), stage 3.
+
+        Default `ratio` (sample p = R_P/R_*) where a data set that measures
+        p reads the planet's radius (``RATIO_DATA_READERS``), the planet has
+        Keplerian geometry, and the user did not pin planet.radius; `radius`
+        otherwise.  ``fitp:`` overrides: true selects `ratio` (and raises
+        where it cannot hold), false keeps R_P.
+
+        Rewrites the manifest's `radius` and `p` entries IN PLACE, so their
+        positions -- the build order -- are unchanged; graph.py orders the
+        derived radius after p by its deps.
+        """
+        readers = self.radius_consumers(system)
+        modes, reasons = [], []
+        for i, (flag, nm) in enumerate(zip(self.radius_flags, self.names)):
+            pinned = self._user_pinned_radius(i)
+            if flag:
+                if not has_orbit:
+                    raise ValueError(
+                        f"[{self.prefix}.{nm}] '{RADIUS_FLAG}: true' needs "
+                        "an orbit with Keplerian geometry: p = R_P/R_* is "
+                        "declared only there.  Add the orbit, or drop the "
+                        "key."
+                    )
+                if pinned:
+                    raise ValueError(
+                        f"[{self.prefix}.{nm}] '{RADIUS_FLAG}: true' with "
+                        f"{self.prefix}.{nm}.radius pinned (sigma: 0): in "
+                        "the p coordinate the radius is DERIVED (p R_*), so "
+                        "a pin on it cannot hold.  Pin "
+                        f"{self.prefix}.{nm}.p instead, or drop "
+                        f"'{RADIUS_FLAG}: true'."
+                    )
+                if not readers[i]:
+                    raise ValueError(
+                        f"[{self.prefix}.{nm}] '{RADIUS_FLAG}: true', but "
+                        "nothing in this topology reads the planet's radius "
+                        "(no transit, RM or Doppler-tomography data, no Chen "
+                        "relation, no prior on it), so it is not a parameter "
+                        f"of this fit.  Drop '{RADIUS_FLAG}: true'."
+                    )
+                modes.append("ratio")
+                reasons.append(f"{RADIUS_FLAG}: true")
+                continue
+            if flag is False:
+                modes.append("radius")
+                reasons.append(f"{RADIUS_FLAG}: false")
+                continue
+            measured = sorted(set(readers[i]) & set(self.RATIO_DATA_READERS))
+            if has_orbit and measured and not pinned:
+                modes.append("ratio")
+                reasons.append(f"{'/'.join(measured)} data measure p")
+            else:
+                modes.append("radius")
+                reasons.append(
+                    "planet.radius is pinned (sigma: 0)"
+                    if pinned
+                    else "no data set measures p"
+                )
+        self.radius_parameterizations = modes
+        if not has_orbit:
+            return
+        entries = mode_manifest(
+            modes,
+            self.RADIUS_MODE_TABLE,
+            n_elements=self.n_elements,
+            where=f"{self.prefix}.{RADIUS_FLAG}",
+        )
+        self.manifest["radius"] = entries["radius"]
+        self.manifest["p"] = self._ratio_bounds_override(entries["p"])
+        if "ratio" in modes:
+            detail = ", ".join(
+                f"'{nm}' -> {'R_P/R_*' if m == 'ratio' else 'R_P'} ({r})"
+                for nm, m, r in zip(self.names, modes, reasons)
+            )
+            logger.debug(
+                f"{self.log_tag()} radius coordinate per planet: {detail} "
+                f"(override per planet with '{RADIUS_FLAG}:')."
+            )
+
+    def _user_pinned_radius(self, index):
+        """Did the user pin planet `index`'s radius (sigma: 0)?
+
+        `_user_pinned_mass`'s rule for the radius coordinate: in the p
+        coordinate the radius is derived, where a pin cannot hold, so a pin
+        keeps the default on R_P.  Both surviving spellings (indexed and the
+        broadcast) are read.
+        """
+        up = self.config_manager.user_params
+        for key in (f"{self.prefix}.{index}.radius", f"{self.prefix}.radius"):
+            entry = user_entry(up, key)
+            if entry is not None and entry.get("sigma") == 0:
+                return True
+        return False
+
+    def _ratio_bounds_override(self, entry):
+        """Give the SAMPLED p elements their hard bounds, ``RATIO_BOUNDS``.
+
+        `_msini_bounds_override`'s pattern: p carries no lower/upper in
+        defaults.yaml, because a derived element with a numeric bound gets a
+        soft barrier and p is derived on every planet that samples R_P.  The
+        bounds go per element through the manifest "overrides" channel (NaN
+        leaves an element alone), so a user's own p bound still layers on
+        top.
+        """
+        sampled = np.array(
+            [m == "ratio" for m in self.radius_parameterizations], dtype=bool
+        )
+        if not sampled.any():
+            return entry
+        lower = np.where(sampled, self.RATIO_BOUNDS[0], np.nan)
+        upper = np.where(sampled, self.RATIO_BOUNDS[1], np.nan)
+        return merge_overrides(
+            entry, {"lower": lower.tolist(), "upper": upper.tolist()}
+        )
 
     def _apply_radius_activity(self, system):
         """Make `radius` INACTIVE on the planets nothing reads it for.
@@ -1383,8 +1570,9 @@ class Planet(Component):
 
         `Parameter.element_is_sampled` is the authoritative per-element
         answer (stage 6 wrote the mask): a user's `sigma: 0` pin and a hard
-        link (sigma 0 by construction) are excluded, and so would be a
-        derived element, though `planet.radius` has no expression today.
+        link (sigma 0 by construction) are excluded, and so is a planet that
+        samples p (`fitp`), whose radius is derived and whose logit p is
+        already uniform in p.
         """
         return [
             i
@@ -1437,6 +1625,7 @@ class Planet(Component):
         The property test (the implied prior on (p, R_*) is flat, and is off
         by exactly +log R_* without the term) is `tests/test_radius_prior.py`.
         """
+        self._add_ratio_prose(system)
         idx = self._radius_prior_indices()
         if not idx:
             return
@@ -1468,6 +1657,34 @@ class Planet(Component):
                 section="planetary",
                 key=f"{self.prefix}.radius_prior",
             )
+
+    def _add_ratio_prose(self, system):
+        """The modeling-draft sentence for the planets that sample p (#624).
+
+        No potential: a sampled p's logit transform is already uniform in
+        p, which is the base prior (`physics.radius_base_prior_logp`), so the
+        prior is the same one the radius coordinate reaches with its
+        Jacobian.
+        """
+        names = [
+            nm
+            for i, (nm, m) in enumerate(
+                zip(self.names, self.radius_parameterizations)
+            )
+            if m == "ratio" and self.p.element_is_sampled(i)
+        ]
+        collector = get_collector(system)
+        if not names or collector is None:
+            return
+        noun = "planet" if len(names) == 1 else "planets"
+        collector.add(
+            f"For {noun} "
+            + join_names(latex_escape(n) for n in names)
+            + r" we sampled $R_P/R_*$ directly with a uniform prior and "
+            r"derived $R_P$, as in EXOFASTv2 \citep{Eastman:2019}.",
+            section="planetary",
+            key=f"{self.prefix}.radius_ratio",
+        )
 
     def _msini_indices(self):
         """Indices of the planets sampling m sin i (empty for most systems)."""
