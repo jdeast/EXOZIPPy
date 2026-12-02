@@ -209,9 +209,33 @@ and use it as a template. Generically:
 
 ### Step 5 -- Helper commands for Step 4
 
-EXOZIPPy installs three commands that do much of items 1-3 of Step 4 for you. Run each
+EXOZIPPy installs commands that do much of items 1-3 of Step 4 for you. Run each
 from the directory the fit will live in (e.g. `~/modeling/toi1234`); `--help`
 lists each one's options.
+
+**Everything at once, for a named system:**
+
+```bash
+exozippy-prepplanet TOI-1234 -p ~/modeling/toi1234
+```
+
+This runs `exozippy-mkticsed` and `exozippy-getdata` (below) for the star,
+fetches its Gaia DR4 epoch astrometry, epoch radial velocities and epoch
+photometry, writes starting values (never priors) from the ExoFOP TOI table
+(period, transit time, R_P/R_* from the depth) and the Gaia DR4
+non-single-star orbit (period, e and omega, K, T_P, and the inclination and
+node where the orbit has them) into a marked block of
+`toi1234.params.yaml`, and writes a starter fit `toi1234.yaml` that fits the
+light curves, the SED and -- by default from DR4 on -- the Gaia DR4 epoch
+astrometry and epoch RVs jointly. Gaia DR4 catalogue values (parallax,
+proper motion, systemic RV, G/BP/RP) are written commented out, pending
+review of the DR4 papers and filter curves; Gaia DR3 stays the active
+source. It can be re-run: existing files are kept (`--overwrite` refetches),
+and only its own block of the params file is rewritten. It ends with a list
+of what it got and what it could not get. The Gaia archive's anonymous queue
+is shared by everyone and fills up; with an archive account, put your user
+name and password on two lines of `~/.gaia_credentials` (`chmod 600` it) and
+the commands log in (`--gaia-credentials <file>` names another file).
 
 **Download TESS/Kepler/K2 light curves** (Roman data are planned):
 
@@ -229,6 +253,7 @@ The same command fetches **epoch astrometry** for a joint Hipparcos + Gaia fit
 exozippy-getdata "HIP 64426" --hipparcos-iad          # HIP64426.Hipparcos.astrom
 exozippy-getdata "HIP 64426" --gaia-epoch-astrometry  # Gaia DR4 (from 2026-12-02)
 exozippy-getdata "HIP 64426" --gaia-epoch-astrometry --gaia-prerelease
+exozippy-getdata TOI-1234 --gaia-dr4   # DR4 epoch astrometry, RVs, photometry
 ```
 
 `--hipparcos-iad` reconstructs the Hipparcos 1997 Intermediate Astrometric
@@ -236,8 +261,12 @@ Data into a `mode: gaia` astrometry file and prints the config entry it needs
 (`reference_point:`; the frame tie `fithipframe` is on by default when Gaia data are in the fit); `--gaia-epoch-astrometry` writes the
 Gaia DR4 epoch-astrometry table as the archive delivers it, for `data_format:
 gaia_epoch` (before DR4 is public the archive refuses, and `--gaia-prerelease`
-uses the June 2026 pre-release of twelve sources instead).  Asking for
-astrometry skips the light curves unless `--lightcurves` is given too.
+uses the June 2026 pre-release of twelve sources instead).
+`--gaia-epoch-rv` writes the valid Gaia DR4 single-lined epoch RVs as an RV
+file of their own instrument (times in BJD_TCB: `time_scale: tcb`), and
+`--gaia-epoch-photometry` keeps the DR4 G/BP/RP epoch photometry (not yet
+used by any fit). Asking for astrometry or a DR4 product skips the light
+curves unless `--lightcurves` is given too.
 
 **Build an SED file and a starting params file** from the all-sky catalogs
 (broadband photometry, parallax, extinction, and starting stellar values),

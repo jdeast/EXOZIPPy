@@ -1,6 +1,6 @@
 """exozippy-getdata's epoch-astrometry downloads (utilities/getastrometry.py):
 the Hipparcos 1997 IAD -> a mode-gaia file, and Gaia DR4 epoch astrometry
--> the RAW VOTable `data_format: gaia_epoch` reads.
+-> the VOTable `data_format: gaia_epoch` reads.
 
 No network except the one test marked `network`: the Hipparcos page is the
 copy examples/HIP1349 ships, the Gaia table the DR4 pre-release
@@ -175,7 +175,9 @@ def test_dr4_not_yet_in_the_archive_says_so(monkeypatch):
 
 def test_datalink_bundle_is_unpacked_to_its_votable(monkeypatch):
     """The DataLink answer is a zip holding one VOTable; that is what is
-    returned, and the request names DR4, EPOCH_ASTROMETRY and RAW."""
+    returned, and the request names DR4, EPOCH_ASTROMETRY and
+    DATAMODEL_GAIA -- the data server refuses RAW since DR4 (HTTP 500,
+    "The 'RAW' data structure has been deprecated", 2026-12-02)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr(f"EPOCH_ASTROMETRY-Gaia DR4 {HD114762}.xml", b"<VOTABLE/>")
@@ -189,7 +191,7 @@ def test_datalink_bundle_is_unpacked_to_its_votable(monkeypatch):
     assert ga.fetch_gaia_epoch_astrometry(HD114762) == b"<VOTABLE/>"
     assert sent["RELEASE"] == "Gaia DR4"
     assert sent["RETRIEVAL_TYPE"] == "EPOCH_ASTROMETRY"
-    assert sent["DATA_STRUCTURE"] == "RAW"
+    assert sent["DATA_STRUCTURE"] == "DATAMODEL_GAIA"
 
 
 # ----------------------------------------------------------------------
@@ -274,3 +276,89 @@ def test_live_hipparcos_iad_matches_the_shipped_copy(tmp_path):
     h2, r2 = ga.parse_hipparcos_iad(HIP1349_IAD.read_text())
     assert h1["IH3"] == h2["IH3"]
     np.testing.assert_array_equal(r1["IA8"], r2["IA8"])
+
+
+# ----------------------------------------------------------------------
+# Gaia DR4 epoch RVs and photometry through the CLI
+# ----------------------------------------------------------------------
+class _FakeArchive:
+    """DataLink answers from TOI-585's real DR4 VOTables
+    (tests/fixtures/gaia_dr4); the DR3 -> DR4 match is the identity."""
+
+    FIX = Path(__file__).parent / "fixtures" / "gaia_dr4"
+
+    def __init__(self):
+        self.asked = []
+
+    def query(self, adql):
+        from astropy.table import Table
+
+        self.asked.append(adql)
+        sid = int(adql.split("=")[-1])
+        return Table(
+            {
+                "source_id": [sid],
+                "dr3_source_id": [sid],
+                "angular_distance": [0.1],
+                "magnitude_difference": [0.0],
+                "probable_match": [True],
+            }
+        )
+
+    def datalink(self, source_id, retrieval_type, release="Gaia DR4"):
+        name = {
+            "EPOCH_PARAMETERS_RVS_SINGLE": "EPOCH_PARAMETERS_RVS_SINGLE",
+            "EPOCH_PHOTOMETRY": "EPOCH_PHOTOMETRY",
+        }.get(retrieval_type)
+        if name is None:
+            return None
+        return (
+            self.FIX / f"{name}_Gaia_DR4_{source_id}_DATAMODEL_GAIA.xml"
+        ).read_bytes()
+
+
+def test_cli_writes_the_dr4_epoch_rvs_and_photometry(monkeypatch, tmp_path):
+    """
+    Given --gaia-epoch-rv --gaia-epoch-photometry for a Gaia DR3 name,
+    When getdata runs (the archive faked from TOI-585's real DR4 files),
+    Then the DR3 id is mapped to DR4 through dr3_neighbourhood, the RV file
+      and the three band light curves are written beside the archive's
+      VOTables, and no light curve is downloaded.
+    """
+    sid = 5620894588719423616
+    fake = _FakeArchive()
+    monkeypatch.setattr(getdata, "gaia_archive", lambda args: fake)
+    monkeypatch.setattr(
+        getdata, "run", lambda args: pytest.fail("light curves were fetched")
+    )
+    getdata.main(
+        [
+            f"Gaia DR3 {sid}",
+            "--gaia-epoch-rv",
+            "--gaia-epoch-photometry",
+            "-p",
+            str(tmp_path),
+        ]
+    )
+    assert "dr3_neighbourhood" in fake.asked[0]
+    rv = np.loadtxt(tmp_path / f"Gaia{sid}.DR4.GaiaRVS.rv")
+    assert rv.shape == (36, 3)
+    assert (tmp_path / f"Gaia{sid}.DR4.epoch_rvs_single.xml").is_file()
+    assert (tmp_path / f"Gaia{sid}.DR4.epoch_photometry.xml").is_file()
+    assert len(list(tmp_path.glob("n*.GaiaDR4_*.Gaia.*.dat"))) == 3
+
+
+def test_dr4_epoch_rvs_with_the_prerelease_raise():
+    with pytest.raises(SystemExit, match="epoch astrometry only"):
+        getdata.main(
+            [
+                "X",
+                "--gaia-dr4",
+                "--gaia-prerelease-file",
+                str(DR4_PRE),
+                "--source-id",
+                str(HD114762),
+                "-p",
+                "/nonexistent",
+            ]
+        )

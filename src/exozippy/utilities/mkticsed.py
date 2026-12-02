@@ -15,7 +15,10 @@ grid ([Fe/H] = 0, log g = 4.5, 4000-6500 K), BC(GAIA3) - BC(GAIA2r) is
 <= 2 mmag in G only for unreddened stars; it reaches 0.002-0.016 mag at
 A_V = 2 and 0.03-0.07 mag at A_V = 6 (0.09-0.14 mag for 3000-3500 K), and
 BP/RP differ by up to 0.016 mag unreddened and 0.02-0.025 mag at A_V = 6.
-mkticsed writes no DR2 photometry (DR2 is queried for the parallax only).
+mkticsed writes no DR2 data at all: the DR2 parallax fallback (used only
+when DR3 had no parallax) was dropped on 2026-12-02, the day DR4 became
+public.  Gaia DR4 values are written, commented out pending review, by
+exozippy-prepplanet.
 
 This is the importable home of the former scripts/mkticsed.py. The CLI is
 defined by build_parser() and driven by main(argv=None); scripts/mkticsed.py
@@ -446,8 +449,8 @@ class Catalog:
     ``max_sep`` is the positional-fallback cutoff in arcsec, used only when the
     cross-match ID misses: ``inf`` accepts the nearest row whatever the
     separation (catalogs with no ID to match on), and ``None`` declines a
-    positional fallback entirely (Gaia DR2, where an ID mismatch means the TIC
-    is pointing at a different star).
+    positional fallback entirely (for a catalog where an ID mismatch means
+    the TIC is pointing at a different star).
     """
 
     vizier: str  # Vizier catalog identifier
@@ -484,13 +487,6 @@ CATALOGS = {
             Band("GAIA/GAIA3.Gbp", "BPmag", "e_BPmag", 0.02),
             Band("GAIA/GAIA3.Grp", "RPmag", "e_RPmag", 0.02),
         ),
-    ),
-    # Parallax only -- the DR3 photometry above supersedes DR2's.
-    "gaia2": Catalog(
-        vizier="I/345/gaia2",
-        label="Gaia DR2",
-        id_col="Source",
-        max_sep=None,
     ),
     "2mass": Catalog(
         vizier="II/246/out",
@@ -847,26 +843,6 @@ def mkticsed(
         }
 
     # --- 3. Gaia DR3 parallax + photometry ------------------------------------
-    dr2_fallback_plx = float("nan")
-    dr2_fallback_uplx = float("nan")
-
-    qgaia2, dr2_row, _ = _query_catalog(
-        CATALOGS["gaia2"], tic_ra, tic_dec, dist, gaia_id
-    )
-    if dr2_row >= 0:
-        dr2_plx = _get(qgaia2, "Plx", dr2_row)
-        dr2_eplx = _get(qgaia2, "e_Plx", dr2_row)
-        dr2_gmag = _get(qgaia2, "Gmag", dr2_row)
-        if np.isfinite(dr2_plx) and np.isfinite(dr2_eplx) and dr2_plx > 0:
-            k = 1.08
-            sigma_s = (
-                0.021 if np.isfinite(dr2_gmag) and dr2_gmag <= 13 else 0.043
-            )
-            c_plx = dr2_plx + 0.030  # Lindegren+2018 offset
-            if c_plx > 0:
-                dr2_fallback_plx = c_plx
-                dr2_fallback_uplx = math.sqrt((k * dr2_eplx) ** 2 + sigma_s**2)
-
     # Matched by Gaia DR2 source ID (TICv8.2 carries it and DR3 reuses it),
     # falling back to the nearest star within 1".
     qgaia3, g3row, g3sep = _query_catalog(
@@ -876,7 +852,6 @@ def mkticsed(
     target_dec = tic_dec
     target_pmra = float("nan")
     target_pmdec = float("nan")
-    gaia_dr3_done = False
 
     if g3row >= 0:
         if np.isfinite(g3sep):
@@ -995,7 +970,6 @@ def mkticsed(
             _write_parallax_prior(
                 yaml_data, notes, key, corrected_plx, uplx, plx_citation
             )
-            gaia_dr3_done = True
 
             target_ra = _get(qgaia3, "RA_ICRS", g3row)
             target_dec = _get(qgaia3, "DE_ICRS", g3row)
@@ -1006,23 +980,6 @@ def mkticsed(
             "Gaia DR3 photometry, with the GAIA/GAIA3 (DR3) filter curves"
         )
         _add_catalog_bands(sed_entries, CATALOGS["gaia3"], qgaia3, g3row)
-
-    if not gaia_dr3_done and np.isfinite(dr2_fallback_plx):
-        notes.append(
-            "DR3 parallax unavailable; using Gaia DR2 with Lindegren+2018 correction"
-        )
-        _write_parallax_prior(
-            yaml_data,
-            notes,
-            key,
-            dr2_fallback_plx,
-            dr2_fallback_uplx,
-            [
-                "GaiaCollaboration:2016",
-                "GaiaCollaboration:2018",
-                "Lindegren:2018",
-            ],
-        )
 
     # --- 4. 2MASS photometry --------------------------------------------------
     q2m, m_row, _ = _query_catalog(
@@ -1367,6 +1324,14 @@ def mkticsed(
 
     print(f"Written: {sedfile}")
     print(f"Written: {priorfile}")
+    return {
+        "ticid": ticid,
+        "gaia_id": gaia_id,
+        "ra": tic_ra,
+        "dec": tic_dec,
+        "params": priorfile,
+        "sed": sedfile,
+    }
 
 
 def build_parser():

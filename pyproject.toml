@@ -234,6 +234,9 @@ exozippy-gui = "exozippy.gui.app:main"
 # main()s, kept for the historical `python scripts/X.py` spelling).
 exozippy-getdata = "exozippy.utilities.getdata:main"
 exozippy-mkticsed = "exozippy.utilities.mkticsed:main"
+# Runs the two above for a named system and adds the ExoFOP TOI and Gaia DR4
+# starting values and a starter fit.
+exozippy-prepplanet = "exozippy.utilities.prepplanet:main"
 exozippy-mkdust = "exozippy.utilities.mkdust:main"
 exozippy-exofast2exozippy = "exozippy.utilities.exofast2exozippy:main"
 # Example data that is NOT redistributed with EXOZIPPy (licence
