@@ -113,7 +113,11 @@ dependencies = [
     # review 2.6.12): before it MultiMag/MultiMag2 aborted with heap
     # corruption, segfaulted or looped forever on ~2e-3 of ordinary
     # three-body geometries, under both Multipoly and Nopoly.
-    "VBMicrolensing>=5.6.1,<6.0",
+    # The 5.7 floor carries the barycentric reference ephemeris and BJD_TDB
+    # input times (valboz/VBMicrolensing#82, review 8.14.16), which
+    # tests/test_ephemeris_reception_instant.py now pins, and the Multipoly
+    # Newton polish (valboz/VBMicrolensing#75) the mulens fixtures record.
+    "VBMicrolensing>=5.7,<6.0",
     "jplephem>=2.24,<3.0",
     "lightkurve>=2.6.0,<3.0.0",
     # 0.4.0 ships cp312/cp313/cp314 wheels (manylinux_2_28 -> glibc 2.28/el8,

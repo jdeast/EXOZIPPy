@@ -9,11 +9,12 @@ lookup now solves for that instant first (conventions.md C4).  Four pins:
 2. A spacecraft's delay is computed with the SPACECRAFT's position, not the
    Earth's (Spitzer trails the Earth by ~1 AU, so the two differ by minutes).
 3. The delay we remove from a BJD_TDB tag is the one VBMicrolensing removes
-   from an HJD tag -- the one code of the three compared in review 8.14.13
-   that keeps the two time arguments apart.  Run with ``t_in_HJD`` off, VBM
-   adds its light-travel term to the trajectory time, so its returned tau
-   exposes the term epoch by epoch; it matches astropy's heliocentric delay
-   to 0.2 s and ours to the Sun-barycenter difference.
+   from its own BJD_TDB tags (``t_in_BJD``, VBMicrolensing >= 5.7, whose
+   reference table is the solar-system barycenter) -- the one code of the
+   three compared in review 8.14.13 that keeps the two time arguments apart.
+   Run with ``t_in_BJD`` off, VBM adds its light-travel term to the
+   trajectory time, so its returned tau exposes the term epoch by epoch; it
+   matches astropy's barycentric delay, and ours, to a millisecond.
 4. ``MulensEvent.geocentric_frame`` anchors at the reception instant of
    ``t0_par`` with the physical velocity (C5); a data-free event gets its
    line of sight from the source star at stage 3, and before that it
@@ -158,27 +159,25 @@ def _vbm_coord_string():
 def test_reception_delay_matches_vbmicrolensings_light_travel_term():
     """
     Given a year of geocentric epochs toward the bulge,
-    When VBMicrolensing is run with t_in_HJD off and pi_E = 0 -- it then
-      ADDS its own light-travel term to the trajectory time, so its
+    When VBMicrolensing (>= 5.7) is run with t_in_BJD off and pi_E = 0 --
+      it then ADDS its own light-travel term to the trajectory time, so its
       returned tau exposes that term epoch by epoch -- and our
       reception_instant is run on the same epochs' BJD_TDB tags,
-    Then the two delays agree to the Sun-barycenter difference (< 6 s,
-      against a term that swings by more than 10 min over the year): the
-      Roemer delay we now remove from BJD_TDB tags before placing the
-      Earth is the one VBM removes from HJD tags (ComputeParallax,
-      t_in_HJD) -- the handling of the three codes in review 8.14.13 that
-      keeps the two time arguments apart.  Placing the Earth at the tag
-      is a delay of zero and fails this by minutes.
-    VBM's internal Earth VECTOR is not compared: it differs from a
-    geometric heliocentric Earth by a fixed ~8e-5 AU map that is VBM's own
-    (review 8.14.13), too large to see a 1e-4 AU effect through.
+    Then the two delays agree to a millisecond, against a term that swings
+      by more than 10 min over the year: the Roemer delay we remove from
+      BJD_TDB tags before placing the Earth is the one VBM removes from its
+      BJD_TDB tags (ComputeParallax, t_in_BJD) -- the handling of the three
+      codes in review 8.14.13 that keeps the two time arguments apart.
+      Placing the Earth at the tag is a delay of zero and fails this by
+      minutes.  VBM's term is astropy's BARYCENTRIC delay (measured
+      1.3e-5 s; before 5.7 it was the heliocentric one, 0.5 s away), and
+      ours matches it to 3.5e-5 s.
     """
     import VBMicrolensing
 
     # Arrange: geocentric epochs, and their BJD_TDB tags
     jd = 2455600.0 + np.arange(0.0, 366.0, 7.0)
     tt = Time(jd, format="jd", scale="tdb", location=GEOCENTER)
-    ltt_helio = tt.light_travel_time(COORD, kind="heliocentric").jd
     ltt_bary = tt.light_travel_time(COORD, kind="barycentric").jd
     bjd = jd + ltt_bary
 
@@ -186,7 +185,7 @@ def test_reception_delay_matches_vbmicrolensings_light_travel_term():
     vbm = VBMicrolensing.VBMicrolensing()
     vbm.SetObjectCoordinates(_vbm_coord_string())
     vbm.parallaxsystem = 1
-    vbm.t_in_HJD = False  # tags are JD: VBM adds ltt to the trajectory time
+    vbm.t_in_BJD = False  # tags are JD: VBM adds ltt to the trajectory time
     par = [u0, math.log(tE), t0, 0.0, 0.0]
 
     # Act: VBM's tau = (JD + ltt(JD) - t0 - ltt(t0)) / tE, so
@@ -206,13 +205,11 @@ def test_reception_delay_matches_vbmicrolensings_light_travel_term():
     )  # the term is real: > 10 min range
     np.testing.assert_allclose(
         delay_vbm * seconds,
-        (ltt_helio - np.interp(t0 + 2450000.0, jd, ltt_helio)) * seconds,
+        (ltt_bary - np.interp(t0 + 2450000.0, jd, ltt_bary)) * seconds,
         rtol=0,
-        atol=0.2,
-    )  # VBM's term IS the heliocentric Roemer delay, to 0.2 s
-    assert (
-        np.max(np.abs(delay_ours - delay_vbm)) * seconds < 6.0
-    )  # Sun vs barycenter
+        atol=1e-3,
+    )  # VBM's term IS the barycentric Roemer delay, to 1 ms
+    assert np.max(np.abs(delay_ours - delay_vbm)) * seconds < 1e-3  # and ours
     assert (
         np.max(np.abs(0.0 - delay_vbm)) * seconds > 300.0
     )  # the Earth-at-tag delay

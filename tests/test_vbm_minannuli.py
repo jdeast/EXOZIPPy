@@ -38,7 +38,10 @@ GEOMETRY = [
     ]
 ]
 
-A_LIMB_DARKENED = 174.6366  # minannuli = 2 at Tol 1e-3 (174.6367 at Tol 1e-5)
+# minannuli = 2 at Tol 1e-3.  VBMicrolensing 5.7's MultiMag fixes (Newton
+# polish of the accepted images) moved it from 174.6366 to 174.63675, onto
+# the Tol 1e-5 answer.
+A_LIMB_DARKENED = 174.6367
 A_UNIFORM = 170.1815  # what VBM's default returns here: the uniform source
 
 
