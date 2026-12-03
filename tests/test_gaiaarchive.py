@@ -20,6 +20,11 @@ FIX = Path(__file__).parent / "fixtures" / "gaia_dr4"
 TOI585 = 5620894588719423616
 RVS = FIX / f"EPOCH_PARAMETERS_RVS_SINGLE_Gaia_DR4_{TOI585}_DATAMODEL_GAIA.xml"
 PHOT = FIX / f"EPOCH_PHOTOMETRY_Gaia_DR4_{TOI585}_DATAMODEL_GAIA.xml"
+# A bright double-lined binary (gaiadr4.nss_two_body_orbit SB2, P = 5.51 d,
+# K1 = 74.4, K2 = 88.2 km/s): its EPOCH_PARAMETERS_RVS_DOUBLE as delivered.
+SB2 = 4589912359603418496
+RVS2 = FIX / f"EPOCH_PARAMETERS_RVS_DOUBLE_Gaia_DR4_{SB2}_DATAMODEL_GAIA.xml"
+SB2_P, SB2_K1, SB2_K2 = 5.514606978900061, 74.35820710310531, 88.15515759719321
 # Gaia DR4 nss_two_body_orbit of TOI-585 (SB1): P and K1.
 TOI585_P, TOI585_K1 = 5.54745720046746, 14.2553286177879
 
@@ -94,7 +99,7 @@ def test_epoch_photometry_writes_three_normalized_light_curves(tmp_path):
         assert np.median(d[:, 1]) == pytest.approx(1.0)
         assert np.all(np.diff(d[:, 0]) >= 0)
         assert d[0, 0] > 2456800  # BJD, not days from 2010
-        assert "pending review" in Path(fname).read_text()
+        assert "time_scale: tcb" in Path(fname).read_text()
 
 
 # ----------------------------------------------------------------------
@@ -210,3 +215,47 @@ def test_other_errors_propagate(monkeypatch):
     a._gaia = _Gaia(RuntimeError("syntax error"))
     with pytest.raises(RuntimeError, match="syntax error"):
         a.query("SELECT")
+
+
+# ----------------------------------------------------------------------
+# Double-lined epoch RVs
+# ----------------------------------------------------------------------
+def test_double_lined_epoch_rvs_give_both_components_in_m_per_s(tmp_path):
+    """
+    Given a DR4 SB2's EPOCH_PARAMETERS_RVS_DOUBLE (56 transits, both
+      components valid on each),
+    When it is written,
+    Then there is one RV file per component (_1 the primary, _2 the
+      secondary) in BJD_TCB and m/s, and sinusoids at the DR4 period have
+      the DR4 K1 and K2, in antiphase -- each file holds one star's lines.
+    """
+    out = ga.write_gaia_epoch_rvs_double(RVS2.read_bytes(), tmp_path, SB2)
+
+    assert sorted(out) == [1, 2]
+    fits = {}
+    for k, (fname, n) in out.items():
+        assert Path(fname).name == f"Gaia{SB2}.DR4.GaiaRVS_{k}.rv"
+        d = np.loadtxt(fname)
+        assert len(d) == n == 56
+        assert d[0, 0] > 2456800
+        ph = 2 * np.pi * d[:, 0] / SB2_P
+        X = np.column_stack([np.ones_like(ph), np.cos(ph), np.sin(ph)])
+        c, *_ = np.linalg.lstsq(X, d[:, 1], rcond=None)
+        fits[k] = c
+    K1 = np.hypot(*fits[1][1:]) / 1e3
+    K2 = np.hypot(*fits[2][1:]) / 1e3
+    assert K1 == pytest.approx(SB2_K1, rel=0.1)
+    assert K2 == pytest.approx(SB2_K2, rel=0.1)
+    # antiphase: the two sinusoids' unit vectors point opposite ways
+    u1 = fits[1][1:] / np.hypot(*fits[1][1:])
+    u2 = fits[2][1:] / np.hypot(*fits[2][1:])
+    assert float(u1 @ u2) < -0.95
+    assert "secondary component" in Path(out[2][0]).read_text()
+
+
+def test_the_single_lined_reader_can_return_transit_ids():
+    bjd, rv, err, n, tid = ga.read_gaia_epoch_rvs(
+        RVS.read_bytes(), TOI585, transit_ids=True
+    )
+    assert len(tid) == len(bjd) and tid.dtype == np.int64
+    assert len(set(tid.tolist())) == len(tid)

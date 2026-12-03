@@ -45,22 +45,33 @@ valid transits (``rv_validity_flag`` true, no ``emission_lines``, finite RV
 and error) and writes EXOZIPPy's RV format: ``BJD_TCB RV[m/s] err[m/s]``,
 read with ``time_scale: tcb`` (the reader converts to BJD_TDB).
 
-What the data model does NOT state is the absolute zero point of these RVs
-(gravitational redshift, convective blueshift, any magnitude trend).  The
-RV instrument's own ``gamma`` absorbs any constant offset, so a fit needs
-none of it; only an ABSOLUTE systemic velocity (``star.rv``) would, and
-that is why the catalogue systemic RV is written commented out.
+Zero point.  The RVS zero point is calibrated on ground-based RV
+standards, so these velocities are ABSOLUTE in a way most spectrographs'
+are not (an iodine cell is relative by construction; many pipelines'
+zero points depend on the template).  Policy (PR #638): when a GaiaRVS
+instrument is in a fit, it defines the absolute systemic velocity.  In a
+corrected-RV fit EXOZIPPy does not declare ``star.rv`` and every RV
+instrument has a free ``gamma`` (rvinstrument.md), so today the GaiaRVS
+``gamma`` IS the absolute systemic velocity and the other instruments'
+gammas are relative to it; tying it to ``star.rv`` by name is
+jdeast/EXOZIPPy#639.
 
-A close neighbour (within ~2 arcsec) blends the RVS spectra on some
-scans: the epoch RV then carries a term that depends on the scan angle
-relative to the pair's position angle (TOI-568, a 1.1-arcsec pair: ~15 km/s
-in cos(scan angle - pair PA), 2026-12-02).  exozippy-prepplanet looks for
-such a neighbour and warns in its summary and in the starter fit.
+A close neighbour (within ~2 arcsec) blends the RVS spectra: RVS disperses
+along scan, so the epoch RV carries a term ~ kappa f rho cos(psi - PA) in
+the scan angle psi (exozippy.utilities.rvsblend has the estimate, the
+transit_id -> scan-angle match and a least-squares fit).
+exozippy-prepplanet predicts its amplitude for a catalogued neighbour and
+keeps GaiaRVS out of the starter fit when it exceeds the RV errors.
 
-Double-lined (``EPOCH_PARAMETERS_RVS_DOUBLE``) epochs are not converted: a
-fit of an SB2 needs the secondary's velocities as a second instrument with
-a mass ratio, which is a design decision left for later (they are fetched
-and kept as delivered when the catalogue says the source is double-lined).
+Double-lined epochs (EPOCH_PARAMETERS_RVS_DOUBLE, ``rvs_epoch_parameters_
+double``) carry BOTH components' velocities per transit:
+``radial_velocity_primary`` / ``_secondary`` [km/s] with their errors and
+``rv_validity_flag_primary`` / ``_secondary``, the same ``obs_time_rv`` and
+TIMESYS, plus ``is_reordered`` ("whether the primary/secondary
+velocities have been swapped"; the columns are written as delivered) and
+``covariance_v1_v2``.  ``write_gaia_epoch_rvs_double`` writes one RV
+file per component (``..._1.rv`` the primary, ``..._2.rv`` the
+secondary), each from its own valid transits.
 
 Epoch photometry (EPOCH_PHOTOMETRY)
 -----------------------------------
@@ -70,8 +81,10 @@ One row per transit: ``g_obs_time`` / ``bp_obs_time`` / ``rp_obs_time``
 (``time flux err``; time BJD_TCB, so ``time_scale: tcb``), median-normalized,
 no clipping.  The DR4 data model has no per-transit rejection flag in this
 product (DR3's ``rejected_by_photometry`` is gone), so every finite
-transit is written.  These files are NOT enabled in any fit: the DR4
-passbands differ from DR3's and are pending review.
+transit is written.  exozippy-prepplanet puts the G file in its starter
+fit as a transit light curve when at least one G epoch falls in a
+predicted transit window (band: the DR3 G curve until a DR4 one exists);
+BP and RP stay commented out.
 """
 
 import io
@@ -351,9 +364,11 @@ def _filled(col, fill):
     return np.ma.filled(np.ma.asarray(col), fill)
 
 
-def read_gaia_epoch_rvs(xml_bytes, source_id=None):
+def read_gaia_epoch_rvs(xml_bytes, source_id=None, transit_ids=False):
     """The valid single-lined epoch RVs of a DR4 EPOCH_PARAMETERS_RVS_SINGLE
-    VOTable: ``(bjd_tcb, rv_ms, err_ms, n_rows)``."""
+    VOTable: ``(bjd_tcb, rv_ms, err_ms, n_rows)``, plus the rows'
+    ``transit_id`` as a fifth element when ``transit_ids`` (to match the
+    epoch astrometry's scan angles, exozippy.utilities.rvsblend)."""
     what = "EPOCH_PARAMETERS_RVS_SINGLE"
     t, timesys = _table(xml_bytes)
     _check_timesys(timesys, what)
@@ -387,12 +402,16 @@ def read_gaia_epoch_rvs(xml_bytes, source_id=None):
         ok &= ~_filled(t["emission_lines"], False).astype(bool)
     ok &= np.isfinite(time) & np.isfinite(rv) & np.isfinite(err) & (err > 0)
     order = np.argsort(time[ok])
-    return (
+    out = (
         time[ok][order] + GAIA_TIME_ORIGIN,
         rv[ok][order] * KMS_TO_MS,
         err[ok][order] * KMS_TO_MS,
         n,
     )
+    if transit_ids:
+        tid = np.asarray(t["transit_id"], dtype=np.int64)
+        out += (tid[ok][order],)
+    return out
 
 
 def write_gaia_epoch_rvs(xml_bytes, out_path, source_id):
@@ -407,8 +426,8 @@ def write_gaia_epoch_rvs(xml_bytes, out_path, source_id):
         f"no emission lines).\n"
         "Gaia Collaboration (2026), Gaia DR4; ESA/Gaia/DPAC.  Times are "
         "BJD in TCB (config: time_scale: tcb); RV and err in m/s\n"
-        "(radial_velocity, radial_velocity_error), barycentric; the absolute "
-        "zero point is absorbed by this instrument's gamma.\n"
+        "(radial_velocity, radial_velocity_error), barycentric, on Gaia's "
+        "absolute zero point.\n"
         "BJD_TCB  RV[m/s]  err[m/s]"
     )
     np.savetxt(
@@ -418,6 +437,88 @@ def write_gaia_epoch_rvs(xml_bytes, out_path, source_id):
         header=header,
     )
     return len(bjd)
+
+
+# The two components of EPOCH_PARAMETERS_RVS_DOUBLE: (file suffix, column
+# suffix).
+RVS_DOUBLE_COMPONENTS = ((1, "primary"), (2, "secondary"))
+
+
+def read_gaia_epoch_rvs_double(xml_bytes, source_id=None):
+    """The valid epoch RVs of both components of a DR4
+    EPOCH_PARAMETERS_RVS_DOUBLE VOTable: ``({1: (bjd_tcb, rv_ms, err_ms),
+    2: (...)}, n_rows)``, 1 the primary and 2 the secondary, each from the
+    transits valid for that component."""
+    what = "EPOCH_PARAMETERS_RVS_DOUBLE"
+    t, timesys = _table(xml_bytes)
+    _check_timesys(timesys, what)
+    cols = ["source_id", "obs_time_rv"]
+    for _, comp in RVS_DOUBLE_COMPONENTS:
+        cols += [
+            f"radial_velocity_{comp}",
+            f"radial_velocity_{comp}_error",
+            f"rv_validity_flag_{comp}",
+        ]
+    _require(t, cols, what)
+    for col in cols:
+        have = t[col].unit
+        want = "d" if col == "obs_time_rv" else "km / s"
+        if col.startswith(("radial", "obs")) and have is not None:
+            if str(have) != want:
+                raise ValueError(f"{what}: {col} is in {have}, not {want}.")
+    if source_id is not None:
+        t = t[np.asarray(t["source_id"], dtype=np.int64) == int(source_id)]
+    n = len(t)
+    time = _filled(t["obs_time_rv"], np.nan).astype(float)
+    out = {}
+    for k, comp in RVS_DOUBLE_COMPONENTS:
+        rv = _filled(t[f"radial_velocity_{comp}"], np.nan).astype(float)
+        err = _filled(t[f"radial_velocity_{comp}_error"], np.nan).astype(float)
+        ok = _filled(t[f"rv_validity_flag_{comp}"], False).astype(bool)
+        ok &= np.isfinite(time) & np.isfinite(rv) & np.isfinite(err)
+        ok &= err > 0
+        order = np.argsort(time[ok])
+        out[k] = (
+            time[ok][order] + GAIA_TIME_ORIGIN,
+            rv[ok][order] * KMS_TO_MS,
+            err[ok][order] * KMS_TO_MS,
+        )
+    return out, n
+
+
+def rvs_double_name(source_id, k):
+    """The RV file name of component ``k`` (1 primary, 2 secondary)."""
+    return f"Gaia{source_id}.DR4.GaiaRVS_{k}.rv"
+
+
+def write_gaia_epoch_rvs_double(xml_bytes, path, source_id):
+    """Write one EXOZIPPy RV file per component of a double-lined source;
+    returns ``{k: (file, n)}`` for the components with valid epochs."""
+    comps, n = read_gaia_epoch_rvs_double(xml_bytes, source_id)
+    out = {}
+    for k, comp in RVS_DOUBLE_COMPONENTS:
+        bjd, rv, err = comps[k]
+        if len(bjd) == 0:
+            continue
+        fname = os.path.join(path, rvs_double_name(source_id, k))
+        header = (
+            f"Gaia DR4 epoch radial velocities (RVS, double-lined) of Gaia "
+            f"DR4 {source_id}, the {comp} component: {len(bjd)} of {n} "
+            f"transits (rv_validity_flag_{comp} true).\n"
+            "Gaia Collaboration (2026), Gaia DR4; ESA/Gaia/DPAC.  Times are "
+            "BJD in TCB (config: time_scale: tcb); RV and err in m/s\n"
+            f"(radial_velocity_{comp}, radial_velocity_{comp}_error), "
+            "barycentric.\n"
+            "BJD_TCB  RV[m/s]  err[m/s]"
+        )
+        np.savetxt(
+            fname,
+            np.column_stack([bjd, rv, err]),
+            fmt=["%.6f", "%.2f", "%.2f"],
+            header=header,
+        )
+        out[k] = (fname, len(bjd))
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -483,7 +584,7 @@ def write_gaia_epoch_photometry(xml_bytes, path, source_id):
                 f"Gaia DR4 epoch photometry, {band.upper()} band, of Gaia "
                 f"DR4 {source_id}; transit-averaged fluxes / their median.  "
                 f"BJD_TCB (config: time_scale: tcb).\n"
-                f"{DR4_PENDING}: not enabled in any fit.\n"
+                "Passband: the DR4 G/BP/RP curves (not in EXOZIPPy yet).\n"
                 "BJD_TCB  flux  err"
             ),
         )

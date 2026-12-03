@@ -298,7 +298,9 @@ def build_parser():
         default=False,
         action="store_true",
         dest="gaia_epoch_rv",
-        help="Gaia DR4 epoch RVs -> Gaia<id>.DR4.GaiaRVS.rv (time_scale: tcb)",
+        help="Gaia DR4 epoch RVs -> Gaia<id>.DR4.GaiaRVS.rv, and for a "
+        "double-lined source Gaia<id>.DR4.GaiaRVS_1.rv / _2.rv (primary / "
+        "secondary); time_scale: tcb",
     )
     parser.add_argument(
         "--gaia-epoch-photometry",
@@ -306,7 +308,7 @@ def build_parser():
         action="store_true",
         dest="gaia_epoch_photometry",
         help="Gaia DR4 G/BP/RP epoch photometry (kept, plus normalized "
-        "light curves; not enabled in fits pending DR4 passband review)",
+        "light curves, time_scale: tcb)",
     )
     parser.add_argument(
         "--gaia-dr4",
@@ -794,6 +796,37 @@ def get_gaia_epoch_rvs(dr4_id, path, archive, overwrite=False):
     return out
 
 
+def get_gaia_epoch_rvs_double(dr4_id, path, archive, overwrite=False):
+    """Fetch the DR4 double-lined epoch RVs of ``dr4_id`` (kept as
+    delivered) and write one RV file per component,
+    ``Gaia<id>.DR4.GaiaRVS_1.rv`` (primary) and ``..._2.rv`` (secondary).
+    Returns ``{k: file}``; empty when DR4 has no such product."""
+    from exozippy.utilities import gaiaarchive
+
+    names = {
+        k: os.path.join(path, gaiaarchive.rvs_double_name(dr4_id, k))
+        for k, _ in gaiaarchive.RVS_DOUBLE_COMPONENTS
+    }
+    xml_path = os.path.join(path, f"Gaia{dr4_id}.DR4.epoch_rvs_double.xml")
+    if not overwrite and os.path.isfile(xml_path):
+        have = {k: f for k, f in names.items() if os.path.isfile(f)}
+        print(f"{xml_path} exists; kept (-o to refetch).")
+        return have
+    xml = archive.datalink(dr4_id, "EPOCH_PARAMETERS_RVS_DOUBLE")
+    if xml is None:
+        print(f"Gaia DR4 has no double-lined epoch RVs for {dr4_id}.")
+        return {}
+    with open(xml_path, "wb") as f:
+        f.write(xml)
+    written = gaiaarchive.write_gaia_epoch_rvs_double(xml, path, dr4_id)
+    for k, (fname, n) in written.items():
+        print(
+            f"Wrote {fname}: {n} valid Gaia DR4 double-lined epoch RVs "
+            f"({'primary' if k == 1 else 'secondary'})."
+        )
+    return {k: fname for k, (fname, n) in written.items()}
+
+
 def get_gaia_epoch_photometry(dr4_id, path, archive, overwrite=False):
     """Fetch the DR4 epoch photometry of ``dr4_id``: the VOTable as
     delivered plus one normalized light curve per band.  Returns {band:
@@ -815,7 +848,7 @@ def get_gaia_epoch_photometry(dr4_id, path, archive, overwrite=False):
     for band, (fname, n) in written.items():
         print(
             f"Wrote {fname}: {n} Gaia DR4 {band.upper()} epochs "
-            f"({gaiaarchive.DR4_PENDING}; not for fits yet)."
+            "(time_scale: tcb)."
         )
     return {band: fname for band, (fname, n) in written.items()}
 
@@ -873,6 +906,7 @@ def run_astrometry(args):
             raise SystemExit(str(e)) from e
     if want_rv:
         get_gaia_epoch_rvs(dr4_id, args.path, archive, args.overwrite)
+        get_gaia_epoch_rvs_double(dr4_id, args.path, archive, args.overwrite)
     if want_phot:
         get_gaia_epoch_photometry(dr4_id, args.path, archive, args.overwrite)
 
