@@ -227,10 +227,16 @@ non-single-star orbit (period, e and omega, K, T_P, and the inclination and
 node where the orbit has them) into a marked block of
 `toi1234.params.yaml`, and writes a starter fit `toi1234.yaml` that fits the
 light curves, the SED and -- by default from DR4 on -- the Gaia DR4 epoch
-astrometry and epoch RVs jointly. Gaia DR4 catalogue values (parallax,
-proper motion, systemic RV, G/BP/RP) are written commented out, pending
-review of the DR4 papers and filter curves; Gaia DR3 stays the active
-source. It can be re-run: existing files are kept (`--overwrite` refetches),
+astrometry and epoch RVs jointly. The proper-motion start is Gaia DR4's,
+and the Gaia RV instrument's offset starts at the DR4 systemic velocity:
+Gaia's RV zero point is calibrated on RV standards, so it is the absolute
+reference and other RV instruments are offsets from it. A companion that is
+a star (double-lined, or above 0.08 Msun) is written as a star on a
+Keplerian orbit. The Gaia G epoch photometry joins the fit when it covers a
+predicted transit. A neighbour within 2 arcsec that would pull the Gaia RVs
+by more than their errors (`exozippy.utilities.rvsblend`) keeps them out.
+The DR4 parallax and G/BP/RP are written commented out, pending review of
+the DR4 papers and filter curves; Gaia DR3's stay active. It can be re-run: existing files are kept (`--overwrite` refetches),
 and only its own block of the params file is rewritten. It ends with a list
 of what it got and what it could not get. The Gaia archive's anonymous queue
 is shared by everyone and fills up; with an archive account, put your user
@@ -263,9 +269,10 @@ Gaia DR4 epoch-astrometry table as the archive delivers it, for `data_format:
 gaia_epoch` (before DR4 is public the archive refuses, and `--gaia-prerelease`
 uses the June 2026 pre-release of twelve sources instead).
 `--gaia-epoch-rv` writes the valid Gaia DR4 single-lined epoch RVs as an RV
-file of their own instrument (times in BJD_TCB: `time_scale: tcb`), and
-`--gaia-epoch-photometry` keeps the DR4 G/BP/RP epoch photometry (not yet
-used by any fit). Asking for astrometry or a DR4 product skips the light
+file of their own instrument (times in BJD_TCB: `time_scale: tcb`), and for
+a double-lined source one file per component (`..._GaiaRVS_1.rv`,
+`..._GaiaRVS_2.rv`); `--gaia-epoch-photometry` keeps the DR4 G/BP/RP epoch
+photometry and writes each band as a normalized light curve. Asking for astrometry or a DR4 product skips the light
 curves unless `--lightcurves` is given too.
 
 **Build an SED file and a starting params file** from the all-sky catalogs

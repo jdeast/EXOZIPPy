@@ -22,6 +22,8 @@ FIX = Path(__file__).parent / "fixtures" / "gaia_dr4"
 TOI585 = 5620894588719423616
 TIC585 = "190990336"
 RVS = FIX / f"EPOCH_PARAMETERS_RVS_SINGLE_Gaia_DR4_{TOI585}_DATAMODEL_GAIA.xml"
+SB2 = 4589912359603418496
+RVS2 = FIX / f"EPOCH_PARAMETERS_RVS_DOUBLE_Gaia_DR4_{SB2}_DATAMODEL_GAIA.xml"
 PHOT = FIX / f"EPOCH_PHOTOMETRY_Gaia_DR4_{TOI585}_DATAMODEL_GAIA.xml"
 
 TOI_CSV = (
@@ -91,7 +93,16 @@ class FakeArchive:
         nss=(NSS_585,),
         neighbours=(),
         rvs=(),
+        pairs=(),
+        source=None,
+        double=None,
     ):
+        """``neighbours``: (source_id, sep [arcsec], G, PA [deg]) of
+        gaia_source rows near the target; ``pairs``: nss_resolved_pair rows
+        (their other member's G from ``neighbours``)."""
+        self.source = dict(SOURCE_585, **(source or {}))
+        self.pairs = list(pairs)
+        self.double = double
         self.neighbours = list(neighbours)
         self.rvs = list(rvs)
         self.dr4 = dr4
@@ -113,17 +124,41 @@ class FakeArchive:
                 }
             )
         if "CONTAINS" in adql:
+            ra0, dec0 = self.source["ra"], self.source["dec"]
+            ras, decs = [], []
+            for n in self.neighbours:
+                pa = math.radians(n[3])
+                ras.append(
+                    ra0
+                    + n[1] / 3600 * math.sin(pa) / math.cos(math.radians(dec0))
+                )
+                decs.append(dec0 + n[1] / 3600 * math.cos(pa))
             return Table(
                 {
                     "source_id": np.array(
                         [n[0] for n in self.neighbours], dtype=np.int64
                     ),
-                    "phot_g_mean_mag": [n[2] for n in self.neighbours],
-                    "sep": [n[1] for n in self.neighbours],
+                    "ra": np.array(ras, dtype=float),
+                    "dec": np.array(decs, dtype=float),
+                    "phot_g_mean_mag": np.array(
+                        [n[2] for n in self.neighbours], dtype=float
+                    ),
                 }
             )
+        if "nss_resolved_pair" in adql:
+            if not self.pairs:
+                return Table({"source_id": np.array([], dtype=np.int64)})
+            return Table(
+                rows=[list(r.values()) for r in self.pairs],
+                names=list(self.pairs[0]),
+            )
         if "gaiadr4.gaia_source" in adql:
-            return _table(SOURCE_585)
+            for n in self.neighbours:
+                if f"source_id = {n[0]}" in adql:
+                    return Table(
+                        {"source_id": [n[0]], "phot_g_mean_mag": [n[2]]}
+                    )
+            return _table(self.source)
         if "nss_two_body_orbit" in adql:
             if not self.nss:
                 return Table({"source_id": np.array([], dtype=np.int64)})
@@ -146,6 +181,7 @@ class FakeArchive:
             "EPOCH_PARAMETERS_RVS_SINGLE": RVS.read_bytes(),
             "EPOCH_PHOTOMETRY": PHOT.read_bytes(),
             "EPOCH_ASTROMETRY": self.astrometry,
+            "EPOCH_PARAMETERS_RVS_DOUBLE": self.double,
         }.get(retrieval_type)
 
 
@@ -158,6 +194,7 @@ def offline(monkeypatch, tmp_path):
         calls["mkticsed"] += 1
         Path(priorfile).write_text(
             "# mkticsed\nstar.Host.teff:\n    initval: 6100\n\n"
+            "star.Host.logmass:\n    initval: 0.0\n\n"
             "star.Host.parallax:\n    mu: 6.33\n    sigma: 0.02\n"
         )
         Path(sedfile).write_text("model: NextGen\nnstars: 1\nfilters:\n")
@@ -269,8 +306,9 @@ def test_toi585_gets_toi_and_nss_starts_and_a_joint_starter_fit(
     Then the params block seeds b's period/tc/p from the TOI and e/omega/K
       from the NSS orbit (tp only as a comment: tc fixes the phase), the DR4
       catalogue values are all commented out, the SED gets commented DR4
-      rows, and the starter fit has the transit, the SED and the GaiaRVS
-      instrument (time_scale tcb), the DR4 photometry commented out.
+      rows, and the starter fit has the transit, the SED, the GaiaRVS
+      instrument (time_scale tcb) and the Gaia G epoch photometry (it covers
+      transits), BP/RP commented out.
     """
     calls, toi = offline
     rep = _run(tmp_path, toi, FakeArchive())
@@ -313,7 +351,26 @@ def test_toi585_gets_toi_and_nss_starts_and_a_joint_starter_fit(
     assert "astrometryinstrument" not in fit
     assert fit["transit"][0]["band"] == "TESS"
     assert fit["transit"][0]["exptime_s"] == 120
-    assert "GaiaDR4_G" in (d / "toi585.yaml").read_text()  # commented
+    # The G epoch photometry covers transits of 585.01 (6 of 101 epochs
+    # within duration/2 + 0.05 d): in the fit, on the DR3 G curve with
+    # Kepler limb darkening; BP and RP stay commented out.
+    g = [t for t in fit["transit"] if t["name"] == "GaiaDR4_G"]
+    assert g == [
+        {
+            "name": "GaiaDR4_G",
+            "file": f"n20141103.GaiaDR4_G.Gaia.Gaia{TOI585}.dat",
+            "band": "GaiaG",
+            "time_scale": "tcb",
+        }
+    ]
+    assert {
+        "name": "GaiaG",
+        "filter": "GAIA/GAIA3.G",
+        "claret_filter": "Kepler",
+    } in fit["band"]
+    fit_text = (d / "toi585.yaml").read_text()
+    assert '# - name: "GaiaDR4_BP"' in fit_text
+    assert "6 of 101 epochs in a predicted transit window" in fit_text
     assert any("epoch astrometry" in m for m in rep.missed)
     assert calls == {"mkticsed": 1, "getdata": 1}
 
@@ -344,7 +401,7 @@ def test_an_unmatched_nss_orbit_is_its_own_companion(offline, tmp_path):
     rvs = {
         "source_id": TOI585,
         "period": 1191.18,
-        "semi_amplitude_primary": 7.0643573,
+        "semi_amplitude_primary": 0.070643573,  # a planet: m sin i ~ 4 MJ
     }
     _run(tmp_path, toi, FakeArchive(nss=[nss], rvs=[rvs]))
     d = tmp_path / "toi585"
@@ -356,9 +413,14 @@ def test_an_unmatched_nss_orbit_is_its_own_companion(offline, tmp_path):
     assert params["orbit.B.bigomega"]["initval"] == 96.96
     assert "orbit.B.tp" in params
     # K from the RVS-only orbit at the same period (astrometry has none)
-    assert params["planet.B.K"]["initval"] == pytest.approx(7064.3573)
+    assert params["planet.B.K"]["initval"] == pytest.approx(70.643573)
     fit = yaml.safe_load((d / "toi585.yaml").read_text())
     assert [p["name"] for p in fit["planet"]] == ["b", "B"]
+    assert fit["orbit"][1] == {
+        "name": "B",
+        "primary": ["Host"],
+        "companion": ["B"],
+    }
 
 
 def test_dr4_epoch_astrometry_goes_in_the_starter_fit(offline, tmp_path):
@@ -386,7 +448,9 @@ def test_dr4_epoch_astrometry_goes_in_the_starter_fit(offline, tmp_path):
     assert ast["epoch"] == pytest.approx(2457936.875 - 19.9 / 86400, abs=2e-5)
     params = yaml.safe_load((d / "toi585.params.yaml").read_text())
     assert params["star.Host.ra"]["initval"] == pytest.approx(198.0793, 1e-4)
-    assert params["star.Host.pm_ra"]["initval"] == -15.209
+    # DR4 before DR3: the gaia_source pm (the SB1 orbit has no astrometry)
+    assert params["star.Host.pm_ra"]["initval"] == -15.2
+    assert params["star.Host.pm_dec"]["initval"] == 0.24
 
 
 def test_the_cli_parses(monkeypatch):
@@ -397,15 +461,271 @@ def test_the_cli_parses(monkeypatch):
     assert seen["tic"] == "165297570" and seen["path"] == "x"
 
 
-def test_a_close_neighbour_warns_that_the_gaia_rvs_may_be_blended(
+def test_a_faint_neighbour_warns_but_keeps_the_gaia_rvs(offline, tmp_path):
+    """A DR4 source within 2 arcsec whose predicted pull (kappa f rho) is
+    below the RV errors keeps GaiaRVS in the fit, with the amplitude in
+    the summary and above the instrument."""
+    calls, toi = offline
+    rep = _run(
+        tmp_path, toi, FakeArchive(neighbours=[(42, 1.9, 9.33 + 8.0, 30.0)])
+    )
+    warn = [m for m in rep.missed if "may be blended" in m]
+    assert len(warn) == 1 and "Gaia DR4 42 at 1900 mas, PA 30.0" in warn[0]
+    assert "below the RV errors" in warn[0]
+    text = (tmp_path / "toi585" / "toi585.yaml").read_text()
+    assert "# WARNING: Gaia DR4 epoch RVs may be blended" in text
+    assert "predicted RV term 0.17 km/s" in text
+    assert yaml.safe_load(text)["rvinstrument"][0]["name"] == "GaiaRVS"
+
+
+def test_a_bright_close_neighbour_takes_the_gaia_rvs_out(offline, tmp_path):
+    """
+    Given a resolved pair (nss_resolved_pair: 291 mas, the target the
+      SECONDARY, so the PA flips) 0.84 mag fainter,
+    When prepplanet runs,
+    Then the predicted kappa f rho ~ 13.3 km/s exceeds the epoch errors, so
+      GaiaRVS is written commented out with why, its gamma is not seeded
+      (the config would refuse a key for an undeclared instrument), and the
+      summary says so.
+    """
+    calls, toi = offline
+    pair = {
+        "source_id": 77,
+        "source_id_secondary": TOI585,
+        "separation": 291.0,
+        "position_angle": 10.6,
+    }
+    rep = _run(
+        tmp_path,
+        toi,
+        FakeArchive(
+            pairs=[pair], neighbours=[(77, 0.291, 9.33 + 0.84, 190.6)]
+        ),
+    )
+    warn = [m for m in rep.missed if "may be blended" in m]
+    assert len(warn) == 1 and "PA 190.6 deg" in warn[0]  # 10.6 + 180
+    assert "13.3" in warn[0] and "left OUT" in warn[0]
+    d = tmp_path / "toi585"
+    text = (d / "toi585.yaml").read_text()
+    assert "rvinstrument" not in yaml.safe_load(text)
+    assert '#   - name: "GaiaRVS"' in text or '# - name: "GaiaRVS"' in text
+    assert "jdeast/EXOZIPPy#640" in text
+    params = (d / "toi585.params.yaml").read_text()
+    assert "rvinstrument.GaiaRVS.gamma:" not in params
+
+
+def test_gaia_is_the_absolute_rv_reference(offline, tmp_path):
+    """GaiaRVS's gamma is seeded from the DR4 systemic velocity (the NSS
+    center_of_mass_velocity) and said to be the absolute systemic
+    velocity; star.rv stays a comment pointing at the issue that would
+    declare it."""
+    calls, toi = offline
+    _run(tmp_path, toi, FakeArchive())
+    d = tmp_path / "toi585"
+    params = yaml.safe_load((d / "toi585.params.yaml").read_text())
+    assert params["rvinstrument.GaiaRVS.gamma"] == {"initval": -4723.0}
+    text = (d / "toi585.params.yaml").read_text()
+    assert "IS the systemic velocity (jdeast/EXOZIPPy#639)" in text
+    assert "star.Host.rv" not in params
+    assert "gamma IS the systemic velocity" in (d / "toi585.yaml").read_text()
+
+
+def test_the_nss_proper_motion_is_preferred(offline, tmp_path):
+    """An NSS orbit with an astrometric solution gives the pm start (it
+    models the orbit), before gaia_source and DR3."""
+    calls, toi = offline
+    pre = (
+        Path(__file__).parent.parent
+        / "examples"
+        / "HD114762"
+        / ("Gaia3937211745905473024.DR4prerelease.epoch_astrometry.xml")
+    )
+    nss = dict(NSS_585, pmra=-6.43, pmdec=1.5)
+    _run(
+        tmp_path,
+        toi,
+        FakeArchive(
+            dr4=3937211745905473024, astrometry=pre.read_bytes(), nss=[nss]
+        ),
+        lightcurves=False,
+    )
+    d = tmp_path / "toi585"
+    params = yaml.safe_load((d / "toi585.params.yaml").read_text())
+    assert params["star.Host.pm_ra"]["initval"] == -6.43
+    assert params["star.Host.pm_dec"]["initval"] == 1.5
+    assert (
+        "nss_two_body_orbit SB1 pmra" in (d / "toi585.params.yaml").read_text()
+    )
+
+
+def test_toi585s_companion_is_a_star_but_stays_a_planet_body(
     offline, tmp_path
 ):
-    """A DR4 source within 2 arcsec (TOI-568's case: a scan-angle term in
-    the epoch RVs) keeps GaiaRVS in the fit but warns, in the summary and
-    above the instrument."""
+    """K1 = 14.26 km/s at 5.55 d about a 1 Msun host is m sin i = 0.13 Msun:
+    a star.  It is also the TOI's transiting body, and a star cannot eclipse
+    a star yet, so it stays planet b with a prominent warning."""
     calls, toi = offline
-    rep = _run(tmp_path, toi, FakeArchive(neighbours=[(42, 1.1, 10.5)]))
-    assert any("may be blended" in m for m in rep.missed)
+    rep = _run(tmp_path, toi, FakeArchive())
+    d = tmp_path / "toi585"
+    fit = (d / "toi585.yaml").read_text()
+    assert "# WARNING: b IS A STAR" in fit and "jdeast/EXOZIPPy#630" in fit
+    assert [p["name"] for p in yaml.safe_load(fit)["planet"]] == ["b"]
+    assert any("b IS A STAR" in m for m in rep.missed)
+
+
+def test_an_unmatched_stellar_companion_is_a_star_body(offline, tmp_path):
+    """
+    Given a DR4 orbit at no TOI's period whose K implies a stellar mass
+      (K = 7.06 km/s at 1191 d, i = 78 deg, host 1 Msun: 0.45 Msun),
+    When prepplanet runs,
+    Then the companion is star B (mist off) on orbit B about the host, its
+      mass seeds star.B.logmass, and there is no planet B and no K start.
+    """
+    calls, toi = offline
+    nss = dict(
+        NSS_585,
+        period=1190.84,
+        solution_type="Orbital",
+        inclination=77.97,
+        pos_ascending_node=96.96,
+        semi_amplitude_primary=np.nan,
+    )
+    rvs = {
+        "source_id": TOI585,
+        "period": 1191.18,
+        "semi_amplitude_primary": 7.0643573,
+    }
+    _run(tmp_path, toi, FakeArchive(nss=[nss], rvs=[rvs]))
+    d = tmp_path / "toi585"
+    fit = yaml.safe_load((d / "toi585.yaml").read_text())
+    assert fit["star"] == [{"name": "Host"}, {"name": "B", "mist": False}]
+    assert [p["name"] for p in fit["planet"]] == ["b"]
+    assert {"name": "B", "primary": ["Host"], "companion": ["B"]} in fit[
+        "orbit"
+    ]
+    params = yaml.safe_load((d / "toi585.params.yaml").read_text())
+    assert "planet.B.K" not in params and "orbit.B.K" not in params
+    m2 = 10 ** params["star.B.logmass"]["initval"]
+    assert m2 == pytest.approx(0.45, abs=0.03)
+    assert params["orbit.B.period"]["initval"] == 1190.84
+
+
+def test_companion_mass_inverts_the_mass_function():
+    # Jupiter about the Sun: K = 12.5 m/s at 11.86 yr
+    m = pp.companion_mass(0.0125, 4332.6, 0.048, 1.0)
+    assert m == pytest.approx(9.55e-4, rel=0.02)
+    # and an equal-mass pair: K = 2 pi a sin i / (2 P) ...
+    m2 = pp.companion_mass(14.255, 5.5475, 0.0, 1.0)
+    fm = pp.MASS_FUNCTION_MSUN * 5.5475 * 14.255**3
+    assert m2**3 / (1 + m2) ** 2 == pytest.approx(fm, rel=1e-9)
+
+
+def test_a_double_lined_source_gets_both_components(offline, tmp_path):
+    """
+    Given a DR4 SB2 orbit at no TOI's period and the double-lined epoch
+      RVs,
+    When prepplanet runs,
+    Then getdata writes GaiaRVS_1 and GaiaRVS_2, the companion is star B
+      with m2 = m1 K1/K2, GaiaRVS_1 is in the fit, and GaiaRVS_2 is written
+      on star B but commented out (one RV star per fit for now, #499),
+      with the blended single-lined GaiaRVS off.
+    """
+    calls, toi = offline
+    nss = dict(
+        NSS_585,
+        period=5.514606978900061,
+        solution_type="SB2",
+        semi_amplitude_primary=74.35820710310531,
+        semi_amplitude_secondary=88.15515759719321,
+    )
+    toi.write_text(TOI_CSV.replace("5.547255", "3.1"))
+    rep = _run(
+        tmp_path,
+        toi,
+        FakeArchive(nss=[nss], double=RVS2.read_bytes(), dr4=SB2),
+    )
+    d = tmp_path / "toi585"
+    assert any("GaiaRVS_1.rv" in m and "GaiaRVS_2.rv" in m for m in rep.got)
+    assert (d / f"Gaia{SB2}.DR4.GaiaRVS_2.rv").exists()
+    fit_text = (d / "toi585.yaml").read_text()
+    fit = yaml.safe_load(fit_text)
+    assert fit["star"][1] == {"name": "B", "mist": False}
+    params = yaml.safe_load((d / "toi585.params.yaml").read_text())
+    assert 10 ** params["star.B.logmass"]["initval"] == pytest.approx(
+        74.358 / 88.155, rel=1e-3
+    )
+    assert fit["rvinstrument"] == [
+        {
+            "name": "GaiaRVS_1",
+            "file": f"Gaia{SB2}.DR4.GaiaRVS_1.rv",
+            "time_scale": "tcb",
+        }
+    ]
+    assert "jdeast/EXOZIPPy#499" in fit_text
+    assert '  #   star_ndx: "B"' in fit_text
+    assert params["rvinstrument.GaiaRVS_1.gamma"]["initval"] == -4723.0
+
+
+def test_gaia_g_epochs_outside_every_transit_stay_out(offline, tmp_path):
+    """With an ephemeris whose windows miss every G epoch, the G file is
+    listed commented out with the count."""
+    calls, toi = offline
+    toi.write_text(
+        TOI_CSV.replace("5.547255", "400.0").replace("4.835", "0.5")
+    )
+    rep = _run(tmp_path, toi, FakeArchive())
     text = (tmp_path / "toi585" / "toi585.yaml").read_text()
-    assert "# WARNING: a neighbour within ~2.0 arcsec: Gaia DR4 42" in text
-    assert yaml.safe_load(text)["rvinstrument"][0]["name"] == "GaiaRVS"
+    fit = yaml.safe_load(text)
+    assert all(t["name"] != "GaiaDR4_G" for t in fit["transit"])
+    assert "0 of 101 epochs in a predicted transit window" in text
+    assert '# - name: "GaiaDR4_G"' in text
+    assert "GaiaG" not in str(fit.get("band"))
+    assert any("0 of 101" in m for m in rep.missed)
+
+
+def test_the_transit_window_grows_with_the_propagated_ephemeris():
+    """
+    Given one TOI (P = 10 d, tc = 2459000, duration 2.4 h, sigma_P = 1e-3
+      d, sigma_tc = 1e-3 d) and epochs 0.06 d from a transit 100 cycles
+      back,
+    When the epochs in a window are counted,
+    Then the window is 0.05 d + 3 x sqrt(1e-6 + (100 x 1e-3)^2) ~ 0.35 d,
+      so they count; without the errors the 0.05-d margin gives 0.1 d, and
+      an epoch 0.2 d off does not.
+    """
+    # TCB times: the TDB conversion moves them by ~20 s.
+    tdb_minus_tcb = -19.9 / 86400
+    t = np.array([2458000.06, 2458000.2]) - tdb_minus_tcb
+    row = {
+        "toi": "1.01",
+        "period": 10.0,
+        "epoch": 2459000.0,
+        "duration_hr": 2.4,
+        "period_err": 1e-3,
+        "epoch_err": 1e-3,
+    }
+    n, notes = pp.gaia_transit_epochs(t, [row])
+    assert n == 2 and "3-sigma ephemeris" in notes[0]
+    row.update(period_err=float("nan"), epoch_err=float("nan"))
+    n, notes = pp.gaia_transit_epochs(t, [row])
+    assert n == 1 and "0.05 d margin" in notes[0]
+
+
+def test_a_kept_fit_without_the_instance_comments_the_start_out(
+    offline, tmp_path
+):
+    """A start naming an instance the user's (kept) fit config does not
+    declare is written commented out: the config would raise on it."""
+    calls, toi = offline
+    d = tmp_path / "toi585"
+    d.mkdir()
+    (d / "toi585.yaml").write_text(
+        'star:\n  - name: "Host"\nplanet:\n  - name: "b"\n'
+    )
+    _run(tmp_path, toi, FakeArchive())
+    text = (d / "toi585.params.yaml").read_text()
+    params = yaml.safe_load(text)
+    assert "rvinstrument.GaiaRVS.gamma" not in params
+    assert "the fit config declares no rvinstrument.GaiaRVS" in text
+    assert "orbit.b.period" not in params  # no orbit block either
+    assert "planet.b.p" in params

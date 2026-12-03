@@ -14,9 +14,9 @@ What it does, in order (each step says what it got and what it could not):
    clobbered.
 3. **Data** (exozippy-getdata): the TESS/Kepler/K2 light curves, and the Gaia
    DR4 epoch products -- epoch astrometry (``data_format: gaia_epoch``),
-   single-lined epoch RVs (``Gaia<id>.DR4.GaiaRVS.rv``) and G/BP/RP epoch
-   photometry (kept, and written as light curves that no fit uses yet).
-   Existing files are kept (``--overwrite`` refetches).
+   single-lined epoch RVs (``Gaia<id>.DR4.GaiaRVS.rv``), for a double-lined
+   source both components' (``..._1.rv`` / ``..._2.rv``), and G/BP/RP
+   epoch photometry.  Existing files are kept (``--overwrite`` refetches).
 4. **Starting values** (initval only -- never priors), each commented with
    its provenance:
 
@@ -31,25 +31,49 @@ What it does, in order (each step says what it got and what it could not):
      The TOI period and epoch win over the NSS ones where both exist (a
      transit times the orbit far better); the NSS values are then written
      as comments.
+   * **A stellar companion is a star** (JDE, PR #638): double-lined, or a
+     mass (at the orbit's inclination, else the minimum mass from K, P, e
+     and the host's TIC mass) above 0.08 Msun.  An unmatched one becomes
+     ``star B`` (``mist: False``; every SED row blends both stars) on a
+     Keplerian orbit about the host, seeded by ``star.B.logmass``.  One that
+     IS the TOI's transiting body stays planet ``b`` with a warning:
+     EXOZIPPy cannot make a star eclipse a star (jdeast/EXOZIPPy#630).
    * the star's position at the DR4 epoch-astrometry reference point and
-     its Gaia DR3 proper motion, when the DR4 epoch astrometry is in hand.
+     its Gaia DR4 proper motion (the NSS orbit's astrometric solution when
+     it has one, else gaia_source; DR3 only when DR4 has none), when the
+     DR4 epoch astrometry is in hand.
+   * the Gaia RV instrument's ``gamma`` from the DR4 systemic velocity: the
+     RVS zero point is calibrated on RV standards, so Gaia is the ABSOLUTE
+     reference and its ``gamma`` is the systemic velocity; any other RV
+     instrument keeps a free, relative one.  Declaring it as ``star.rv`` is
+     jdeast/EXOZIPPy#639.
 
    They go in a block of the params file delimited by ``# >>>
    exozippy-prepplanet`` / ``# <<< exozippy-prepplanet`` that every run
-   regenerates; nothing outside it is touched, and a key already set outside
-   it is written commented out instead of twice.
+   regenerates; nothing outside it is touched.  A key already set outside
+   it, or naming an instance the fit config does not declare, is written
+   commented out.
 5. **Gaia DR4 catalogue values, commented out** -- the parallax (corrected
    by the catalogue's ``tentative_parallax_bias``, as the DR4 parallax-bias
-   recipe says: parallax - tentative_parallax_bias), proper motion, systemic
-   RV and G/BP/RP photometry -- in the same block of the params file and a
-   like block of the SED file, each marked "DR4 -- pending review of the DR4
-   papers and filter curves".  Gaia DR3 stays the active source.
+   recipe says: parallax - tentative_parallax_bias) and G/BP/RP photometry
+   -- in the same block of the params file and a like block of the SED
+   file, each marked "DR4 -- pending review of the DR4 papers and filter
+   curves".  Gaia DR3 (mkticsed) stays the active parallax and G/BP/RP
+   photometry until EXOZIPPy has the DR4 filter curves.
 6. **A starter fit** ``<name>.yaml`` (written only if absent, or with
-   ``--overwrite``): the star, one planet and orbit per TOI (and the NSS
+   ``--overwrite``): the star(s), one planet and orbit per TOI (and the NSS
    companion), the SED, every light curve, and -- the default from DR4 on --
    the joint DR4 epoch astrometry (``GaiaDR4``) and DR4 epoch RVs
-   (``GaiaRVS``) whenever their files exist.  The DR4 epoch photometry is
-   listed commented out.
+   (``GaiaRVS``) whenever their files exist.  The G epoch photometry is in
+   it when at least one G epoch falls in a predicted transit window
+   (duration/2 + 3 sigma of the ephemeris propagated to that epoch);
+   otherwise, and for BP/RP always, it is listed commented out.
+
+A neighbour within 2 arcsec (``nss_resolved_pair`` or a DR4 source) blends
+the RVS spectra: prepplanet predicts the scan-angle term's amplitude, kappa
+f rho (exozippy.utilities.rvsblend), prints it in the summary and above the
+Gaia RVs, and leaves them out of the starter fit when it exceeds their
+errors (an in-model blend term is jdeast/EXOZIPPy#640).
 
 Archive login: see exozippy.utilities.gaiaarchive (``--gaia-credentials``,
 default ``~/.gaia_credentials``; ``--no-gaia-login``).  Every step that
@@ -87,6 +111,31 @@ TOI_REJECTED = ("FP", "FA")
 NSS_PERIOD_MATCH = 0.01
 NSS_COMPANION = "B"
 J2000_JD = 2451545.0
+RVS_INSTRUMENT = "GaiaRVS"
+# A companion above the hydrogen-burning limit is a star (JDE, PR #638).
+STELLAR_MASS_MSUN = 0.08
+# The mass function in solar masses: P [d] K^3 [km/s] (1 - e^2)^1.5 times
+# this, 1 / (2 pi G) in those units.
+MASS_FUNCTION_MSUN = 1.0361e-7
+# Gaia G epochs inside a predicted transit window needed to put the G
+# epoch photometry in the starter fit.
+GAIA_TRANSIT_MIN_EPOCHS = 1
+# The window: +/- (duration / 2 + EPHEMERIS_NSIGMA x the ephemeris
+# uncertainty propagated to that epoch), or + EPHEMERIS_MARGIN_D when the
+# TOI table gives no uncertainty.
+EPHEMERIS_NSIGMA = 3.0
+EPHEMERIS_MARGIN_D = 0.05
+# The Gaia G band for a transit file: the DR3 curve until EXOZIPPy has the
+# DR4 one, limb darkening from the nearest Claret table in effective
+# wavelength (GAIA3.G 5822 A; Kepler 5978 A).
+GAIA_G_BAND = "GaiaG"
+GAIA_G_FILTER = "GAIA/GAIA3.G"
+GAIA_G_CLARET = "Kepler"
+# The issues the starter fit points at.
+ISSUE_STAR_ECLIPSE = "jdeast/EXOZIPPy#630"
+ISSUE_ABSOLUTE_RV = "jdeast/EXOZIPPy#639"
+ISSUE_RVS_BLEND = "jdeast/EXOZIPPy#640"
+ISSUE_SB2 = "jdeast/EXOZIPPy#499"
 
 
 class Report:
@@ -201,8 +250,8 @@ def _num(x):
 
 def parse_toi_table(text, tic):
     """The TOI rows of TIC ``tic`` from the ExoFOP TOI CSV (text), sorted
-    by TOI: dicts with toi, period [d], epoch [BJD_TDB], depth_ppm,
-    duration_hr and disposition."""
+    by TOI: dicts with toi, period [d], period_err, epoch [BJD_TDB],
+    epoch_err, depth_ppm, duration_hr and disposition."""
     rows = []
     for r in csv.DictReader(io.StringIO(text)):
         if str(r.get("TIC ID", "")).strip() != str(tic):
@@ -211,7 +260,9 @@ def parse_toi_table(text, tic):
             {
                 "toi": str(r["TOI"]).strip(),
                 "period": _num(r.get("Period (days)")),
+                "period_err": _num(r.get("Period (days) err")),
                 "epoch": _num(r.get("Epoch (BJD)")),
+                "epoch_err": _num(r.get("Epoch (BJD) err")),
                 "depth_ppm": _num(r.get("Depth (ppm)")),
                 "duration_hr": _num(r.get("Duration (hours)")),
                 "disposition": (
@@ -252,14 +303,16 @@ DR4_SOURCE_COLUMNS = (
 
 
 NSS_COLUMNS = (
-    "source_id, solution_type, significance, period, period_error, "
+    "source_id, solution_type, significance, ra, dec, pmra, pmra_error, "
+    "pmdec, pmdec_error, period, period_error, "
     "t_periastron, t_periastron_error, eccentricity, eccentricity_error, "
     "arg_periastron, arg_periastron_error, inclination, inclination_error, "
     "pos_ascending_node, pos_ascending_node_error, semi_major_axis, "
     "a_thiele_innes, b_thiele_innes, f_thiele_innes, g_thiele_innes, "
     "semi_amplitude_primary, semi_amplitude_primary_error, "
     "semi_amplitude_secondary, center_of_mass_velocity, "
-    "center_of_mass_velocity_error"
+    "center_of_mass_velocity_error, velocity_scan_angle_cosine1, "
+    "velocity_scan_angle_sine1"
 )
 
 
@@ -325,65 +378,151 @@ def fetch_dr4_catalogue(archive, dr4_id, report):
     return out
 
 
-# A neighbour this close shares the RVS window on some scans: its spectrum
-# then pulls the epoch RV by an amount that depends on the scan angle
-# relative to the pair's position angle (TOI-568, a 1.1" pair: a ~15 km/s
-# term in cos(scan angle - pair PA), measured 2026-12-02).
+# A neighbour this close shares the RVS window on some scans.  RVS
+# disperses along scan, so its spectrum pulls the epoch RV by ~ kappa f rho
+# cos(psi - PA) in the scan angle psi (exozippy.utilities.rvsblend).
 RVS_BLEND_ARCSEC = 2.0
 
 
-def rvs_blend_warning(archive, dr4_id, source, report):
-    """Lines warning that the DR4 epoch RVs may be blended -- a resolved
-    pair in gaiadr4.nss_resolved_pair, or a gaiadr4.gaia_source neighbour
-    within RVS_BLEND_ARCSEC -- or None.  Failures are reported, not
-    raised."""
-    found = []
+def rvs_neighbours(archive, dr4_id, source, report):
+    """The sources that can blend the DR4 epoch RVs: a resolved pair in
+    gaiadr4.nss_resolved_pair, or a gaiadr4.gaia_source neighbour within
+    RVS_BLEND_ARCSEC.  A list of dicts ``{source_id, sep_mas, pa_deg,
+    delta_g, amplitude_kms, how}`` (PA east of north from the target;
+    delta_g = G(neighbour) - G(target); amplitude kappa f rho, None when
+    the contrast is unknown).  Failures are reported, not raised."""
+    from exozippy.utilities import rvsblend
+
+    g0 = (source or {}).get("phot_g_mean_mag")
+    found = {}
+
+    def add(sid, sep, pa, g, how):
+        dg = g - g0 if _finite(g, g0) else None
+        amp = (
+            float(rvsblend.predicted_amplitude(sep, dg))
+            if dg is not None and _finite(sep)
+            else None
+        )
+        found.setdefault(
+            int(sid),
+            {
+                "source_id": int(sid),
+                "sep_mas": sep,
+                "pa_deg": pa,
+                "delta_g": dg,
+                "amplitude_kms": amp,
+                "how": how,
+            },
+        )
+
     try:
         t = archive.query(
-            "SELECT source_id, source_id_secondary, separation FROM "
-            f"gaiadr4.nss_resolved_pair WHERE source_id = {int(dr4_id)} OR "
-            f"source_id_secondary = {int(dr4_id)}"
+            "SELECT source_id, source_id_secondary, separation, "
+            "position_angle FROM gaiadr4.nss_resolved_pair WHERE source_id "
+            f"= {int(dr4_id)} OR source_id_secondary = {int(dr4_id)}"
         )
         for r in _row(t):
-            found.append(
-                f"gaiadr4.nss_resolved_pair: {r['source_id']} + "
-                f"{r['source_id_secondary']} (separation "
-                f"{_fmt_num(r['separation'], '.1f')} mas)"
-            )
+            primary = int(r["source_id"]) == int(dr4_id)
+            other = r["source_id_secondary"] if primary else r["source_id"]
+            pa = r.get("position_angle")
+            if _finite(pa) and not primary:
+                pa = (pa + 180.0) % 360.0
+            g = None
+            try:
+                gt = _row(
+                    archive.query(
+                        "SELECT source_id, phot_g_mean_mag FROM "
+                        "gaiadr4.gaia_source WHERE source_id = "
+                        f"{int(other)}"
+                    )
+                )
+                g = gt[0].get("phot_g_mean_mag") if gt else None
+            except Exception as e:
+                report.miss(f"the G magnitude of Gaia DR4 {other} ({_why(e)})")
+            add(other, r.get("separation"), pa, g, "gaiadr4.nss_resolved_pair")
     except Exception as e:
         report.miss(f"gaiadr4.nss_resolved_pair ({_why(e)})")
     if source is not None and _finite(source.get("ra"), source.get("dec")):
         ra, dec = source["ra"], source["dec"]
         try:
             t = archive.query(
-                "SELECT source_id, phot_g_mean_mag, DISTANCE(POINT(ra, dec), "
-                f"POINT({ra:.8f}, {dec:.8f})) * 3600 AS sep FROM "
+                "SELECT source_id, ra, dec, phot_g_mean_mag FROM "
                 "gaiadr4.gaia_source WHERE 1 = CONTAINS(POINT(ra, dec), "
                 f"CIRCLE({ra:.8f}, {dec:.8f}, {RVS_BLEND_ARCSEC / 3600:.8f}))"
                 f" AND source_id != {int(dr4_id)}"
             )
             for r in _row(t):
-                found.append(
-                    f"Gaia DR4 {r['source_id']} at {r['sep']:.2f} arcsec "
-                    f"(G = {_fmt_num(r['phot_g_mean_mag'], '.2f')})"
+                sep, pa = rvsblend.separation_pa(ra, dec, r["ra"], r["dec"])
+                add(
+                    r["source_id"],
+                    sep,
+                    pa,
+                    r.get("phot_g_mean_mag"),
+                    f"gaiadr4.gaia_source within {RVS_BLEND_ARCSEC} arcsec",
                 )
         except Exception as e:
             report.miss(
                 f"the {RVS_BLEND_ARCSEC}-arcsec neighbour search ({_why(e)})"
             )
-    if not found:
-        return None
+    return sorted(found.values(), key=lambda n: n["sep_mas"] or 0.0)
+
+
+def rvs_blend(neighbours, rv_err_ms, report):
+    """``(lines, drop)``: what to say about the neighbours' pull on the
+    Gaia epoch RVs, and whether the predicted amplitude exceeds the RV
+    errors (``rv_err_ms``, the files' median error; then GaiaRVS stays out
+    of the starter fit).  ``(None, False)`` with no neighbour."""
+    from exozippy.utilities import rvsblend
+
+    if not neighbours:
+        return None, False
+    parts = []
+    amps = []
+    for n in neighbours:
+        desc = (
+            f"Gaia DR4 {n['source_id']} at {_fmt_num(n['sep_mas'], '.0f')} "
+            f"mas, PA {_fmt_num(n['pa_deg'], '.1f')} deg, dG = "
+            f"{_fmt_num(n['delta_g'], '+.2f')} mag ({n['how']})"
+        )
+        if n["amplitude_kms"] is not None:
+            amps.append(n["amplitude_kms"])
+            desc += (
+                f": predicted RV term {n['amplitude_kms']:.2f} km/s x "
+                "cos(scan angle - PA)"
+            )
+        parts.append(desc)
+    amp = max(amps) if amps else None
+    drop = amp is not None and _finite(rv_err_ms) and amp * 1e3 > rv_err_ms
+    head = "Gaia DR4 epoch RVs may be blended -- " + "; ".join(parts) + "."
     lines = [
-        f"a neighbour within ~{RVS_BLEND_ARCSEC} arcsec: "
-        + "; ".join(found)
-        + ".",
-        "Its light can fall in the RVS window on some scans and add a "
-        "scan-angle-dependent term to the Gaia epoch RVs (tens of km/s for "
-        "a bright neighbour).  Check the GaiaRVS residuals against scan "
-        "angle, or drop the instrument.",
+        head,
+        "RVS disperses along scan: a neighbour at separation rho, PA "
+        "(east of north) and flux fraction f shifts each epoch by ~ kappa f "
+        f"rho cos(psi - PA), kappa = {rvsblend.RVS_KAPPA_KMS_PER_MAS:.3f} "
+        "km/s/mas (exozippy.utilities.rvsblend; f from the G contrast, an "
+        "estimate good to ~15%).",
     ]
-    report.miss("WARNING: Gaia DR4 epoch RVs may be blended -- " + lines[0])
-    return lines
+    if amp is None:
+        lines.append(
+            "The contrast is unknown, so the amplitude is too: check the "
+            "GaiaRVS residuals against scan angle (rvsblend.fit_blend_term)."
+        )
+    elif drop:
+        lines.append(
+            f"The predicted {amp:.2f} km/s exceeds the RV errors (median "
+            f"{rv_err_ms / 1e3:.2f} km/s), so the Gaia RVs are left OUT of "
+            f"the starter fit; fitting the term in the model is "
+            f"{ISSUE_RVS_BLEND}."
+        )
+    else:
+        lines.append(
+            f"The predicted {amp:.2f} km/s is below the RV errors (median "
+            f"{_fmt_num(rv_err_ms / 1e3 if _finite(rv_err_ms) else None, '.2f')}"
+            " km/s); the Gaia RVs stay in the fit -- check their residuals "
+            "against scan angle (rvsblend.fit_blend_term)."
+        )
+    report.miss("WARNING: " + " ".join(lines[:1] + lines[2:]))
+    return lines, drop
 
 
 def _fmt_num(v, spec):
@@ -399,6 +538,179 @@ def fetch_dr3_pm(archive, dr3_id):
     if len(t) == 0 or np.ma.is_masked(t["pmra"][0]):
         return None
     return float(t["pmra"][0]), float(t["pmdec"][0])
+
+
+def dr4_pm(sol, sol_table, source):
+    """``(pmra, pmdec, why)`` [mas/yr] from Gaia DR4: the NSS orbit's
+    astrometric solution when it has one (it models the orbit, so its pm
+    is the barycentre's), else gaia_source; None when DR4 has neither."""
+    if (
+        sol is not None
+        and sol_table == "nss_two_body_orbit"
+        and _finite(sol.get("pmra"), sol.get("pmdec"))
+    ):
+        return (
+            sol["pmra"],
+            sol["pmdec"],
+            f"Gaia DR4 nss_two_body_orbit {sol.get('solution_type')}",
+        )
+    if source is not None and _finite(source.get("pmra"), source.get("pmdec")):
+        return source["pmra"], source["pmdec"], "Gaia DR4 gaia_source"
+    return None
+
+
+def systemic_rv(sol, cat):
+    """``(rv_kms, err_kms, why)``: the DR4 systemic velocity -- the chosen
+    NSS orbit's center_of_mass_velocity, else any NSS / RVS orbit's, else
+    gaia_source radial_velocity -- or None."""
+    rows = ([sol] if sol is not None else []) + cat["nss"] + cat["rvs_orbit"]
+    for r in rows:
+        if _finite(r.get("center_of_mass_velocity")):
+            return (
+                r["center_of_mass_velocity"],
+                r.get("center_of_mass_velocity_error"),
+                "Gaia DR4 center_of_mass_velocity of the "
+                f"{r.get('solution_type') or 'rvs_two_body_orbit'} orbit",
+            )
+    src = cat["source"] or {}
+    if _finite(src.get("radial_velocity")):
+        return (
+            src["radial_velocity"],
+            src.get("radial_velocity_error"),
+            "Gaia DR4 gaia_source radial_velocity (has_systemic_rv = "
+            f"{src.get('has_systemic_rv')})",
+        )
+    return None
+
+
+# ----------------------------------------------------------------------
+# Companion mass
+# ----------------------------------------------------------------------
+def companion_mass(K_kms, P_d, e, m1, sini=1.0):
+    """The companion mass [Msun] that gives the primary a semi-amplitude
+    ``K_kms`` on a ``P_d``-day orbit of eccentricity ``e`` about a primary
+    of ``m1`` Msun, at inclination sin i = ``sini`` (1: the minimum mass).
+    Solves m2^3 sin^3 i / (m1 + m2)^2 = f(M) by bisection."""
+    fm = MASS_FUNCTION_MSUN * P_d * K_kms**3 * (1.0 - e * e) ** 1.5
+    lo, hi = 0.0, 1.0
+    g = lambda m2: (m2 * sini) ** 3 / (m1 + m2) ** 2 - fm  # noqa: E731
+    while g(hi) < 0:
+        hi *= 2.0
+        if hi > 1e6:
+            return float("inf")
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if g(mid) < 0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def host_mass(params_text, star):
+    """The host's mass [Msun] from the params file (mkticsed's TIC
+    ``star.<star>.logmass`` start, or a ``mass`` / ``logmass`` entry), or
+    None."""
+    import yaml
+
+    try:
+        d = yaml.safe_load(params_text) or {}
+    except Exception:
+        return None
+    for key, log in (
+        (f"star.{star}.logmass", True),
+        (f"star.{star}.mass", False),
+    ):
+        v = d.get(key)
+        if isinstance(v, dict):
+            v = v.get("initval", v.get("mu"))
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            return 10.0**v if log else float(v)
+    return None
+
+
+def classify_companion(sol, K_kms, m1):
+    """``(is_star, mass, why)`` for the NSS companion: a star when it is
+    double-lined (it has its own lines) or when its mass -- at the orbit's
+    inclination where the solution has one, else the minimum mass --
+    exceeds STELLAR_MASS_MSUN.  ``mass`` [Msun] or None."""
+    st = str(sol.get("solution_type") or "")
+    K2 = sol.get("semi_amplitude_secondary")
+    if "SB2" in st and _finite(K_kms, K2, m1) and K2 > 0:
+        m2 = m1 * K_kms / K2
+        return (
+            True,
+            m2,
+            (
+                f"double-lined ({st}): m2 = m1 K1/K2 = {m1:.3f} x "
+                f"{K_kms:.3f}/{K2:.3f} = {m2:.3f} Msun"
+            ),
+        )
+    if "SB2" in st:
+        return True, None, f"double-lined ({st})"
+    if not _finite(K_kms, m1, sol.get("period")):
+        return (
+            False,
+            None,
+            (
+                "no K or no host mass: its mass is unknown, so it is seeded as "
+                "a planet"
+            ),
+        )
+    inc = sol.get("inclination")
+    e = sol.get("eccentricity") if _finite(sol.get("eccentricity")) else 0.0
+    sini = math.sin(math.radians(inc)) if _finite(inc) else 1.0
+    m2 = companion_mass(K_kms, sol["period"], e, m1, sini)
+    what = (
+        f"m2 = {m2:.4f} Msun at i = {inc:.1f} deg"
+        if _finite(inc)
+        else f"m2 sin i >= {m2:.4f} Msun"
+    )
+    return (
+        m2 > STELLAR_MASS_MSUN,
+        m2,
+        f"{what} (K = {K_kms:.3f} km/s, P = {sol['period']:.4f} d, e = "
+        f"{e:.3f}, host {m1:.3f} Msun)",
+    )
+
+
+# ----------------------------------------------------------------------
+# Gaia epoch photometry in transit
+# ----------------------------------------------------------------------
+def gaia_transit_epochs(bjd_tcb, toi_rows):
+    """``(n_in, notes)``: the number of epochs (BJD_TCB) inside a predicted
+    transit window of any TOI in ``toi_rows``, and one note per TOI.  The
+    window is +/- (duration / 2 + EPHEMERIS_NSIGMA x sqrt(sigma_tc^2 + (n
+    sigma_P)^2)) about the n-th transit, or + EPHEMERIS_MARGIN_D when the
+    table gives no uncertainty."""
+    t = np.asarray(bjd_tcb, dtype=float)
+    if t.size:
+        # TCB - TDB is ~20 s here: converted anyway, it is cheap.
+        from astropy.time import Time
+
+        t = Time(t, format="jd", scale="tcb").tdb.jd
+    hit = np.zeros(t.shape, dtype=bool)
+    notes = []
+    for r in toi_rows:
+        P, tc, dur = r.get("period"), r.get("epoch"), r.get("duration_hr")
+        if not (_finite(P, tc, dur) and P > 0 and dur > 0):
+            notes.append(f"TOI {r['toi']}: no period, epoch or duration")
+            continue
+        n = np.round((t - tc) / P)
+        eP, etc = r.get("period_err"), r.get("epoch_err")
+        if _finite(eP, etc):
+            margin = EPHEMERIS_NSIGMA * np.sqrt(etc**2 + (n * eP) ** 2)
+            how = f"{EPHEMERIS_NSIGMA:g}-sigma ephemeris"
+        else:
+            margin = EPHEMERIS_MARGIN_D
+            how = f"{EPHEMERIS_MARGIN_D} d margin (no ephemeris errors)"
+        inside = np.abs(t - tc - n * P) <= dur / 48.0 + margin
+        hit |= inside
+        notes.append(
+            f"TOI {r['toi']}: {int(inside.sum())} G epoch(s) in transit "
+            f"(duration {dur:.2f} h + {how})"
+        )
+    return int(hit.sum()), notes
 
 
 # ----------------------------------------------------------------------
@@ -604,9 +916,23 @@ def write_block(path, block_lines):
     path.write_text(new)
 
 
-def params_block(starts, comments, existing_keys):
+# The components whose instance a params key names (comp.instance.param).
+_INSTANCE_COMPONENTS = (
+    "star",
+    "planet",
+    "orbit",
+    "rvinstrument",
+    "transit",
+    "band",
+    "astrometryinstrument",
+)
+
+
+def params_block(starts, comments, existing_keys, declared=None):
     """Lines of the params block: active starts (``(key, value,
-    comment)``), or commented when ``key`` is set outside the block."""
+    comment)``), or commented when ``key`` is set outside the block, or
+    names an instance the fit config (``declared``, from
+    declared_instances) does not declare -- the config would raise on it."""
     lines = []
     for c in comments:
         lines.append(f"# {c}" if c else "")
@@ -615,6 +941,17 @@ def params_block(starts, comments, existing_keys):
             lines.append(
                 f"# {key}: {{initval: {_fmt(val)}}}  # {why} "
                 "-- already set above, not repeated"
+            )
+            continue
+        inst = ".".join(key.split(".")[:2])
+        if (
+            declared is not None
+            and key.split(".")[0] in _INSTANCE_COMPONENTS
+            and inst not in declared
+        ):
+            lines.append(
+                f"# {key}: {{initval: {_fmt(val)}}}  # {why} "
+                f"-- the fit config declares no {inst}"
             )
             continue
         lines.append(f"{key}:")
@@ -631,7 +968,9 @@ def dr4_params_comments(src, star, nss):
         "",
         f"Gaia DR4 catalogue values of Gaia DR4 {src['source_id']} "
         f"(ref_epoch J{src.get('ref_epoch')}, TCB).",
-        f"{DR4_PENDING}.  Gaia DR3 (above) stays the active source.",
+        f"Parallax and photometry: {DR4_PENDING}; Gaia DR3 (mkticsed, "
+        "above) stays their active source.  The DR4 proper motion and "
+        "systemic RV are the active starts above.",
     ]
     plx, eplx, bias = (
         src.get("parallax"),
@@ -657,27 +996,30 @@ def dr4_params_comments(src, star, nss):
         v, e = src.get(col), src.get(col + "_error")
         if _finite(v, e):
             out.append(
-                f"{k}.{par}: {{initval: {v:.5f}, sigma: {e:.5f}}}   # "
-                f"{DR4_PENDING} (mas/yr)"
+                f"{k}.{par}: {{mu: {v:.5f}, sigma: {e:.5f}}}   # "
+                f"gaia_source (mas/yr); as a prior: {DR4_PENDING}"
             )
     sysrv = [r for r in nss if _finite(r.get("center_of_mass_velocity"))]
+    why = (
+        f"not declared in a corrected-RV fit ({ISSUE_ABSOLUTE_RV}); the "
+        f"{RVS_INSTRUMENT} gamma start above carries it"
+    )
     if sysrv:
         v = sysrv[0]["center_of_mass_velocity"]
         e = sysrv[0].get("center_of_mass_velocity_error")
         out.append(
             f"{k}.rv: {{mu: {v * 1000:.1f}, sigma: "
-            f"{(e or 0.0) * 1000:.1f}}}   # {DR4_PENDING}; "
-            "center_of_mass_velocity of the "
+            f"{(e or 0.0) * 1000:.1f}}}   # center_of_mass_velocity of the "
             f"{sysrv[0].get('solution_type') or 'rvs_two_body_orbit'} "
-            "orbit (m/s); TODO: absolute RV zero point"
+            f"orbit (m/s); {why}"
         )
     elif _finite(src.get("radial_velocity"), src.get("radial_velocity_error")):
         rv, erv = src["radial_velocity"], src["radial_velocity_error"]
         sysflag = src.get("has_systemic_rv")
         out.append(
             f"{k}.rv: {{mu: {rv * 1000:.1f}, sigma: {erv * 1000:.1f}}}   # "
-            f"{DR4_PENDING}; gaia_source radial_velocity (m/s, "
-            f"has_systemic_rv = {sysflag}); TODO: absolute RV zero point"
+            f"gaia_source radial_velocity (m/s, has_systemic_rv = "
+            f"{sysflag}); {why}"
         )
     return [f"# {line}" if line else "" for line in out]
 
@@ -700,6 +1042,8 @@ def dr4_sed_lines(src):
         "# official DR4 (v3.5) system adds the offset noted on each row",
         "# (Gaia DR4 passband documentation).  No GAIA4 curve is in the",
         "# bolometric-correction grid yet -- TODO before enabling these.",
+        "# Until then the Gaia DR3 G/BP/RP rows (GAIA/GAIA3.*, from mkticsed)",
+        "# are the active Gaia photometry (JDE, PR #638).",
     ]
     for band, magcol, foecol, off in GAIA_DR4_BANDS:
         mag, foe = src.get(magcol), src.get(foecol)
@@ -735,6 +1079,15 @@ def light_curves(path):
     return out
 
 
+def _entry(lines, active, indent="  "):
+    """A YAML list entry (``lines`` = its 'key: value' lines, the first
+    one the ``name:``), commented out unless ``active``."""
+    c = "" if active else "# "
+    out = [f"{indent}{c}- {lines[0]}"]
+    out += [f"{indent}{c}  {line}" for line in lines[1:]]
+    return out
+
+
 def starter_fit(
     name,
     star,
@@ -742,13 +1095,21 @@ def starter_fit(
     sed_file,
     params_file,
     lcs,
-    rv_file,
+    rv_entries,
     ast,
-    phot_files,
-    rv_blend=None,
+    phot_entries,
+    companion_stars=(),
+    body_notes=(),
 ):
-    """The text of a starter fit config.  ``rv_blend``: a warning that the
-    Gaia RVs may carry a neighbour's light (written above the instrument)."""
+    """The text of a starter fit config.
+
+    ``planets``: planet bodies, each on its own Keplerian orbit about
+    ``star``; ``companion_stars``: star bodies, likewise (a stellar
+    companion is a star, KELT-4's way; components/orbit/orbit.md).
+    ``rv_entries``: ``{name, file, active, notes, star_ndx?}`` per RV file;
+    ``phot_entries``: ``{band, file, active, notes}`` per Gaia epoch
+    photometry file (an active one gets the Gaia G band block);
+    ``body_notes``: comment lines written above the bodies."""
     L = [
         "# Starter fit written by exozippy-prepplanet.  Review before running:",
         "# planets come from the ExoFOP TOI table / the Gaia DR4 NSS orbit,",
@@ -759,59 +1120,94 @@ def starter_fit(
         f'prefix: "fitresults/{name}"',
         "logger_level: INFO",
         "",
-        "star:",
-        f'  - name: "{star}"',
-        "",
     ]
+    L += [f"# {line}" for line in body_notes]
+    L += ["star:", f'  - name: "{star}"']
+    for s in companion_stars:
+        L += [f'  - name: "{s}"', "    mist: False"]
+    L.append("")
     if sed_file:
+        if companion_stars:
+            L.append(
+                "# Every SED row with no photType is the blend of all the "
+                "stars (sed.md)."
+            )
         L += ["sed:", f'  file: "{sed_file}"', ""]
     if planets:
         L.append("planet:")
         L += [f'  - name: "{p}"' for p in planets]
-        L += ["", "orbit:"]
-        L += [f'  - name: "{p}"' for p in planets]
         L.append("")
-    if lcs:
-        L.append("transit:")
-        for f, filt, sector, exptime in lcs:
+    bodies = list(planets) + list(companion_stars)
+    if bodies:
+        L.append("orbit:")
+        for b in bodies:
             L += [
-                f'  - name: "{filt}_{sector}"',
-                f'    file: "{f}"',
-                f'    band: "{filt}"',
-                f"    exptime_s: {exptime}",
+                f'  - name: "{b}"',
+                f'    primary: ["{star}"]',
+                f'    companion: ["{b}"]',
             ]
-    if phot_files:
-        if not lcs:
-            L.append("# transit:")
-        L.append(f"  # Gaia DR4 epoch photometry -- {DR4_PENDING}:")
-        for band, f in sorted(phot_files.items()):
-            L += [
-                f'  # - name: "GaiaDR4_{band.upper()}"',
-                f'  #   file: "{os.path.basename(f)}"',
-                f'  #   band: "GaiaDR4_{band.upper()}"   # TODO: DR4 passband',
-                "  #   time_scale: tcb",
-            ]
-    if lcs or phot_files:
         L.append("")
-    if lcs:
+    live_phot = [p for p in phot_entries if p["active"]]
+    if lcs or phot_entries:
+        L.append("transit:" if (lcs or live_phot) else "# transit:")
+    for f, filt, sector, exptime in lcs:
+        L += [
+            f'  - name: "{filt}_{sector}"',
+            f'    file: "{f}"',
+            f'    band: "{filt}"',
+            f"    exptime_s: {exptime}",
+        ]
+    for p in phot_entries:
+        L += [f"  # {line}" for line in p["notes"]]
+        L += _entry(
+            [
+                f'name: "GaiaDR4_{p["band"].upper()}"',
+                f'file: "{os.path.basename(p["file"])}"',
+                f'band: "{GAIA_G_BAND if p["band"] == "g" else "GaiaDR4_" + p["band"].upper()}"',
+                'time_scale: "tcb"',
+            ],
+            p["active"],
+        )
+    if lcs or phot_entries:
+        L.append("")
+    if lcs or live_phot:
         L.append("band:")
         for filt in sorted({x[1] for x in lcs}):
             L += [f'  - name: "{filt}"', f'    filter: "{filt}"']
+        if live_phot:
+            L += [
+                f'  - name: "{GAIA_G_BAND}"',
+                f'    filter: "{GAIA_G_FILTER}"   # TODO: the DR4 G passband '
+                "once EXOZIPPy has it",
+                f'    claret_filter: "{GAIA_G_CLARET}"   # nearest Claret '
+                "table in effective wavelength",
+            ]
         L.append("")
-    if rv_file:
+    if rv_entries:
         L += [
-            "# Gaia DR4 epoch RVs: their own instrument, so gamma absorbs the",
-            "# RVS zero point (BJD in TCB, converted by the reader).",
+            "# Gaia DR4 epoch RVs (BJD in TCB, converted by the reader).  The "
+            "RVS zero",
+            "# point is calibrated on ground-based RV standards, so Gaia is "
+            "the ABSOLUTE",
+            "# reference: the Gaia instrument's gamma IS the systemic "
+            "velocity (seeded in the params",
+            "# file), and any other RV instrument you add keeps a free gamma "
+            "relative to it.",
+            f"# Naming it star.rv is {ISSUE_ABSOLUTE_RV}.",
         ]
-        if rv_blend:
-            L += [f"# WARNING: {line}" for line in rv_blend]
-        L += [
-            "rvinstrument:",
-            '  - name: "GaiaRVS"',
-            f'    file: "{rv_file}"',
-            '    time_scale: "tcb"',
-            "",
-        ]
+        live = any(e["active"] for e in rv_entries)
+        L.append("rvinstrument:" if live else "# rvinstrument:")
+        for e in rv_entries:
+            L += [f"  # {line}" for line in e.get("notes", ())]
+            body = [
+                f'name: "{e["name"]}"',
+                f'file: "{e["file"]}"',
+                'time_scale: "tcb"',
+            ]
+            if e.get("star_ndx"):
+                body.append(f'star_ndx: "{e["star_ndx"]}"')
+            L += _entry(body, e["active"])
+        L.append("")
     if ast:
         f, sid, epoch = ast
         L += [
@@ -837,6 +1233,25 @@ def starter_fit(
         "  recompute_trace: True",
     ]
     return "\n".join(L) + "\n"
+
+
+def declared_instances(fit_text):
+    """``{"star.Host", "orbit.b", "rvinstrument.GaiaRVS", ...}``: the named
+    instances a fit config declares (uncommented), or None when it does
+    not parse."""
+    import yaml
+
+    try:
+        d = yaml.safe_load(fit_text) or {}
+    except Exception:
+        return None
+    out = set()
+    for comp, entries in d.items():
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict) and e.get("name") is not None:
+                    out.add(f"{comp}.{e['name']}")
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -1029,8 +1444,7 @@ def prepplanet(
             (report.ok if phot_files else report.miss)(
                 "Gaia DR4 epoch photometry ("
                 + ", ".join(sorted(phot_files))
-                + "; not in the fit, "
-                "pending review)"
+                + ")"
                 if phot_files
                 else "Gaia DR4 epoch photometry (none)"
             )
@@ -1056,28 +1470,44 @@ def prepplanet(
         except Exception as e:
             report.miss(f"the ExoFOP TOI table ({_why(e)})")
     cat = {"source": None, "nss": [], "rvs_orbit": [], "accel": []}
-    rv_blend = None
+    neighbours = []
     if dr4 is not None:
         cat = fetch_dr4_catalogue(archive, dr4, report)
-        rv_blend = rvs_blend_warning(archive, dr4, cat["source"], report)
-        if cat["source"] and (
-            cat["source"].get("rv_assumed_sb2")
-            or (cat["source"].get("fraction_double_lined") or 0) > 0
-        ):
-            try:
-                xml = archive.datalink(dr4, "EPOCH_PARAMETERS_RVS_DOUBLE")
-                if xml is not None:
-                    f = path / f"Gaia{dr4}.DR4.epoch_rvs_double.xml"
-                    f.write_bytes(xml)
-                    report.ok(
-                        f"Gaia DR4 double-lined epoch RVs kept as delivered "
-                        f"({f.name}; not converted -- an SB2 fit is a "
-                        "design decision)"
-                    )
-            except Exception as e:
-                report.miss(f"Gaia DR4 double-lined epoch RVs ({_why(e)})")
+        neighbours = rvs_neighbours(archive, dr4, cat["source"], report)
+    sol = choose_nss(cat["nss"]) or choose_nss(cat["rvs_orbit"])
+    where = None
+    if sol is not None:
+        where = (
+            "nss_two_body_orbit" if sol in cat["nss"] else "rvs_two_body_orbit"
+        )
 
-    planets, starts, comments = [], [], []
+    # Double-lined epoch RVs: one file per component.
+    rv_double = {}
+    src0 = cat["source"] or {}
+    if (
+        gaia_epoch
+        and dr4 is not None
+        and (
+            src0.get("rv_assumed_sb2")
+            or (src0.get("fraction_double_lined") or 0) > 0
+            or "SB2" in str((sol or {}).get("solution_type") or "")
+        )
+    ):
+        try:
+            rv_double = getdata.get_gaia_epoch_rvs_double(
+                dr4, str(path), archive, overwrite
+            )
+            (report.ok if rv_double else report.miss)(
+                "Gaia DR4 double-lined epoch RVs: "
+                + ", ".join(Path(f).name for _, f in sorted(rv_double.items()))
+                if rv_double
+                else "Gaia DR4 double-lined epoch RVs (none valid)"
+            )
+        except Exception as e:
+            report.miss(f"Gaia DR4 double-lined epoch RVs ({_why(e)})")
+
+    planets, companion_stars, starts, comments = [], [], [], []
+    body_notes = []
     modeled = [r for r in toi_rows if r["disposition"] not in TOI_REJECTED]
     for r in toi_rows:
         if r["disposition"] in TOI_REJECTED:
@@ -1103,14 +1533,23 @@ def prepplanet(
                     f"{src}: sqrt(depth = {r['depth_ppm']:.0f} ppm)",
                 )
             )
-    sol = choose_nss(cat["nss"]) or choose_nss(cat["rvs_orbit"])
+    outside = split_block(params.read_text())[0] if params.exists() else ""
+    companion = None  # (body name, is_star)
     if sol is not None:
-        where = (
-            "nss_two_body_orbit" if sol in cat["nss"] else "rvs_two_body_orbit"
-        )
         ref = (cat["source"] or {}).get("ref_epoch") or 2017.5
         sstarts, notes = nss_starts(sol, ref, where)
         comments += notes
+        c1, s1 = (
+            sol.get("velocity_scan_angle_cosine1"),
+            sol.get("velocity_scan_angle_sine1"),
+        )
+        if _finite(c1, s1):
+            comments.append(
+                f"Gaia DR4 {where} ({sol.get('solution_type')}) fitted an RV "
+                f"scan-angle term of {math.hypot(c1, s1):.2f} km/s "
+                "(velocity_scan_angle_cosine1/sine1): a blended RVS "
+                "spectrum (exozippy.utilities.rvsblend)."
+            )
         # An astrometric orbit has no K; the RVS-only orbit of the same
         # source at the same period has one.
         if not any(par == "K" for _, par, _, _ in sstarts):
@@ -1130,15 +1569,28 @@ def prepplanet(
                         )
                     )
                     break
+        K_ms = next((v for _, par, v, _ in sstarts if par == "K"), None)
+        m1 = host_mass(outside, star)
+        is_star, m2, mwhy = classify_companion(
+            sol, K_ms / 1000.0 if K_ms is not None else None, m1
+        )
         j = _match_nss(modeled, sol["period"])
         if j is None:
             p = NSS_COMPANION
-            planets.append(p)
-            comments.append(
-                f"Gaia DR4 {where} ({sol.get('solution_type')}, P = "
-                f"{sol['period']:.4f} d) matches no TOI period: modeled as "
-                f"companion {p}."
-            )
+            if is_star:
+                companion_stars.append(p)
+                comments.append(
+                    f"Gaia DR4 {where} ({sol.get('solution_type')}, P = "
+                    f"{sol['period']:.4f} d) matches no TOI period: a "
+                    f"STELLAR companion, star {p} on orbit {p} ({mwhy})."
+                )
+            else:
+                planets.append(p)
+                comments.append(
+                    f"Gaia DR4 {where} ({sol.get('solution_type')}, P = "
+                    f"{sol['period']:.4f} d) matches no TOI period: modeled "
+                    f"as companion {p} ({mwhy})."
+                )
             taken = set()
         else:
             p = _planet_letter(j)
@@ -1146,17 +1598,46 @@ def prepplanet(
                 f"Gaia DR4 {where} ({sol.get('solution_type')}, P = "
                 f"{sol['period']:.6f} d) is TOI {modeled[j]['toi']}'s orbit; "
                 "its period and phase stay the TOI's (transits time them "
-                "better)."
+                f"better).  {mwhy}."
             )
+            if is_star:
+                warn = (
+                    f"WARNING: {p} IS A STAR ({mwhy}), but it is the TOI's "
+                    f"transiting/eclipsing body and EXOZIPPy cannot make a "
+                    f"star eclipse a star ({ISSUE_STAR_ECLIPSE}), so it is "
+                    f"written as planet {p}, the only option today."
+                )
+                comments.append(warn)
+                body_notes.append(warn)
+                report.miss(warn)
             # tc (the transit) pins the phase better than t_periastron,
             # and seeding both would over-determine the start.
             taken = {"period", "tp"}
+        companion = (p, is_star and j is None)
         for comp, par, val, why in sstarts:
+            if companion[1] and comp == "planet":
+                # A star's K follows from the masses: seed its mass.
+                comments.append(f"orbit.{p}.{par}: {_fmt(val)} ({why})")
+                continue
             key = f"{comp}.{p}.{par}"
             if par in taken:
                 comments.append(f"{key} alternative: {_fmt(val)} ({why})")
             else:
                 starts.append((key, val, why))
+        if companion[1] and m2 is not None and m2 > 0:
+            starts.append(
+                (
+                    f"star.{p}.logmass",
+                    math.log10(m2),
+                    f"{mwhy}"
+                    + (
+                        ""
+                        if _finite(sol.get("inclination"))
+                        or "SB2" in str(sol.get("solution_type"))
+                        else "; the minimum mass"
+                    ),
+                )
+            )
     for r in cat["accel"]:
         comments.append(
             f"Gaia DR4 nss_acceleration_astro: {r.get('solution_type')} "
@@ -1185,32 +1666,202 @@ def prepplanet(
             )
         except Exception as e:
             report.miss(f"the epoch-astrometry reference point ({_why(e)})")
-        if ids["dr3"] is not None:
+        # DR4 first: "assume DR4 is better; this is just a starting point"
+        # (JDE, PR #638).  DR3 only when DR4 has no proper motion.
+        pm = dr4_pm(sol, where, cat["source"])
+        if pm is not None:
+            starts.append(
+                (f"star.{star}.pm_ra", pm[0], f"{pm[2]} pmra (mas/yr)")
+            )
+            starts.append(
+                (f"star.{star}.pm_dec", pm[1], f"{pm[2]} pmdec (mas/yr)")
+            )
+        elif ids["dr3"] is not None:
             try:
                 pm = fetch_dr3_pm(archive, ids["dr3"])
                 if pm:
                     starts.append(
-                        (f"star.{star}.pm_ra", pm[0], "Gaia DR3 pmra (mas/yr)")
+                        (
+                            f"star.{star}.pm_ra",
+                            pm[0],
+                            "Gaia DR3 pmra (mas/yr; DR4 has none)",
+                        )
                     )
                     starts.append(
                         (
                             f"star.{star}.pm_dec",
                             pm[1],
-                            "Gaia DR3 pmdec (mas/yr)",
+                            "Gaia DR3 pmdec (mas/yr; DR4 has none)",
                         )
                     )
             except Exception as e:
                 report.miss(f"the Gaia DR3 proper motion ({_why(e)})")
 
+    # The Gaia RV instruments of the starter fit.
+    rv_entries = []
+    rv_errs = []
+    for f in [rv_file] + [rv_double[k] for k in sorted(rv_double)]:
+        if f:
+            try:
+                rv_errs.append(np.loadtxt(f, ndmin=2)[:, 2])
+            except Exception:
+                pass
+    rv_err_ms = (
+        float(np.median(np.concatenate(rv_errs))) if rv_errs else float("nan")
+    )
+    blend_lines, blend_drop = rvs_blend(neighbours, rv_err_ms, report)
+    blend_notes = [f"WARNING: {line}" for line in blend_lines or ()]
+    if rv_double:
+        sec_star = companion[0] if companion and companion[1] else None
+        if 1 in rv_double:
+            rv_entries.append(
+                {
+                    "name": f"{RVS_INSTRUMENT}_1",
+                    "file": Path(rv_double[1]).name,
+                    "active": not blend_drop,
+                    "notes": blend_notes
+                    + ["Double-lined: the primary's velocities."],
+                }
+            )
+        if 2 in rv_double:
+            why2 = (
+                f"Double-lined: the secondary's velocities, on star "
+                f"{sec_star}.  Off: every RV instrument must observe the "
+                f"same star for now ({ISSUE_SB2})."
+                if sec_star
+                else "Double-lined: the secondary's velocities.  Off: the "
+                "companion is not a star body of this fit, and every RV "
+                f"instrument must observe the same star for now "
+                f"({ISSUE_SB2}; a star eclipsing a star is "
+                f"{ISSUE_STAR_ECLIPSE})."
+            )
+            rv_entries.append(
+                {
+                    "name": f"{RVS_INSTRUMENT}_2",
+                    "file": Path(rv_double[2]).name,
+                    "active": False,
+                    "notes": [why2],
+                    "star_ndx": sec_star,
+                }
+            )
+    if rv_file:
+        if rv_double:
+            rv_entries.append(
+                {
+                    "name": RVS_INSTRUMENT,
+                    "file": Path(rv_file).name,
+                    "active": False,
+                    "notes": [
+                        "Single-lined velocities of a double-lined source "
+                        "blend both components' lines: off in favour of "
+                        f"{RVS_INSTRUMENT}_1."
+                    ],
+                }
+            )
+        else:
+            rv_entries.append(
+                {
+                    "name": RVS_INSTRUMENT,
+                    "file": Path(rv_file).name,
+                    "active": not blend_drop,
+                    "notes": blend_notes,
+                }
+            )
+    live_rv = [e["name"] for e in rv_entries if e["active"]]
+    sysv = systemic_rv(sol, cat)
+    if live_rv and sysv is not None:
+        v, ev, why = sysv
+        starts.append(
+            (
+                f"rvinstrument.{live_rv[0]}.gamma",
+                round(v * 1000.0, 1),
+                f"{why} (m/s): Gaia is the absolute RV reference, so this "
+                f"gamma IS the systemic velocity ({ISSUE_ABSOLUTE_RV})",
+            )
+        )
+
+    # Gaia epoch photometry: in the fit when it covers a transit.
+    phot_entries = []
+    for band in sorted(phot_files):
+        f = phot_files[band]
+        if band != "g":
+            phot_entries.append(
+                {
+                    "band": band,
+                    "file": f,
+                    "active": False,
+                    "notes": [
+                        f"Gaia DR4 {band.upper()} epoch photometry: off (no "
+                        f"DR4 {band.upper()} passband in EXOZIPPy yet)."
+                    ],
+                }
+            )
+            continue
+        try:
+            t = np.loadtxt(f, ndmin=2)[:, 0]
+        except Exception as e:
+            report.miss(f"the Gaia G epochs of {Path(f).name} ({_why(e)})")
+            t = np.array([])
+        n_in, notes = gaia_transit_epochs(t, modeled)
+        live = n_in >= GAIA_TRANSIT_MIN_EPOCHS
+        head = (
+            f"Gaia DR4 G epoch photometry: {n_in} of {len(t)} epochs in a "
+            "predicted transit window"
+            + (
+                "; in the fit."
+                if live
+                else f" (fewer than {GAIA_TRANSIT_MIN_EPOCHS}); off."
+            )
+        )
+        phot_entries.append(
+            {"band": band, "file": f, "active": live, "notes": [head] + notes}
+        )
+        (report.ok if live else report.miss)(
+            head + (" " + "; ".join(notes) if notes else "")
+        )
+
+    # 6 (built first: the params block must not name an instance the fit
+    # config does not declare).
+    fit_text, declared = None, None
+    write_fit = False
+    if not planets and not companion_stars and not ast and not live_rv:
+        report.miss(
+            f"a starter fit ({fitfile.name}): no planet, orbit or DR4 epoch "
+            "data to fit"
+        )
+        if fitfile.exists():
+            declared = declared_instances(fitfile.read_text())
+    elif fitfile.exists() and not overwrite:
+        report.ok(f"{fitfile.name} exists; kept (--overwrite rewrites it)")
+        declared = declared_instances(fitfile.read_text())
+    else:
+        epoch = tcb_to_tdb(ref_epoch_jd(2017.5))
+        fit_text = starter_fit(
+            name,
+            star,
+            planets,
+            sed.name if sed.exists() else None,
+            params.name,
+            light_curves(path),
+            rv_entries,
+            (Path(ast).name, dr4, epoch) if ast else None,
+            phot_entries,
+            companion_stars=companion_stars,
+            body_notes=body_notes,
+        )
+        declared = declared_instances(fit_text)
+        write_fit = True
+
     # 5. write the blocks
     print("[5/6] Writing the params and SED blocks ...", flush=True)
-    outside = split_block(params.read_text())[0] if params.exists() else ""
     head = [
         f"Starting values and Gaia DR4 values for {target} "
         f"(TIC {ids['tic']}, Gaia DR3 {ids['dr3']}, Gaia DR4 {dr4}).",
         "Starts are initval only (no priors), each with its source.",
     ]
-    lines = params_block(starts, head + comments, top_level_keys(outside))
+    lines = params_block(
+        starts, head + comments, top_level_keys(outside), declared
+    )
     lines += dr4_params_comments(
         cat["source"], star, cat["nss"] + cat["rvs_orbit"]
     )
@@ -1222,34 +1873,23 @@ def prepplanet(
             write_block(sed, sl)
             report.ok(f"{sed.name}: Gaia DR4 G/BP/RP rows, commented out")
 
-    # 6. starter fit
     print("[6/6] Starter fit ...", flush=True)
-    if not planets and not ast and not rv_file:
-        report.miss(
-            f"a starter fit ({fitfile.name}): no planet, orbit or DR4 epoch "
-            "data to fit"
-        )
-    elif fitfile.exists() and not overwrite:
-        report.ok(f"{fitfile.name} exists; kept (--overwrite rewrites it)")
-    else:
-        epoch = tcb_to_tdb(ref_epoch_jd(2017.5))
-        text = starter_fit(
-            name,
-            star,
-            planets,
-            sed.name if sed.exists() else None,
-            params.name,
-            light_curves(path),
-            Path(rv_file).name if rv_file else None,
-            (Path(ast).name, dr4, epoch) if ast else None,
-            phot_files,
-            rv_blend=rv_blend,
-        )
-        fitfile.write_text(text)
+    if write_fit:
+        fitfile.write_text(fit_text)
         report.ok(
             f"{fitfile.name}: {len(planets)} planet(s)"
+            + (
+                f", {len(companion_stars)} companion star(s)"
+                if companion_stars
+                else ""
+            )
             + (", GaiaDR4 astrometry" if ast else "")
-            + (", GaiaRVS" if rv_file else "")
+            + (f", {', '.join(live_rv)}" if live_rv else "")
+            + (
+                ", Gaia G epoch photometry"
+                if any(p["active"] for p in phot_entries)
+                else ""
+            )
         )
     print(report.summary(), flush=True)
     return report
