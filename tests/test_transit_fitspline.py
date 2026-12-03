@@ -28,9 +28,10 @@ from exozippy.system import System
 # spline.py: the basis
 # ---------------------------------------------------------------------------
 
-# gj1214's MIRILRS light curve spans 1.6486 d: at the default 0.75 d spacing
-# keplerspline gives long(1.6486/0.75)+1 = 3 breakpoints -> 5 coefficients.
-_SPAN = 1.6486
+# gj1214's MIRILRS light curve (the Tiberius reduction) spans 1.6676 d: at
+# the default 0.75 d spacing keplerspline gives long(1.6676/0.75)+1 = 3
+# breakpoints -> 5 coefficients.
+_SPAN = 1.6676
 
 
 def test_knot_vector_matches_bspline_bkpts():
