@@ -520,22 +520,17 @@ def test_stromgren_feh_header_note_spells_casagrande_correctly(
     assert "Cassegrande" not in notes
 
 
-def test_dr2_fallback_also_writes_a_parallax_prior(tmp_path, patched_catalogs):
+def test_no_gaia_dr2_is_queried_or_written(tmp_path, patched_catalogs):
     """
-    Given no Gaia DR3 row but a matched Gaia DR2 one,
+    Given a Gaia DR2 row on the target but no DR3 one (DR2 was dropped on
+      2026-12-02, DR4 release day),
     When mkticsed writes the params file,
-    Then the Lindegren+2018-corrected DR2 parallax is written as a
-      parallax prior too, with sigma = sqrt((1.08*e_Plx)^2 + sigma_s^2)
-      exactly as mkticsed.pro writes it.
+    Then no parallax prior is written from it and DR2 is no catalog of
+      mkticsed's any more.
     """
-    # Arrange: DR2 only. Gmag > 13 selects the 0.043 mas systematic.
+    # Arrange
     patched_catalogs["I/345/gaia2"] = Table(
-        {
-            "Source": ["999"],
-            "Plx": [2.0],
-            "e_Plx": [0.05],
-            "Gmag": [14.0],
-        }
+        {"Source": ["999"], "Plx": [2.0], "e_Plx": [0.05], "Gmag": [14.0]}
     )
     priorfile = tmp_path / "p.yaml"
 
@@ -544,11 +539,9 @@ def test_dr2_fallback_also_writes_a_parallax_prior(tmp_path, patched_catalogs):
     priors = _read_priors(priorfile)
 
     # Assert
-    assert priors["star.Host.parallax"]["mu"] == pytest.approx(2.030)
-    assert priors["star.Host.parallax"]["sigma"] == pytest.approx(
-        np.sqrt((1.08 * 0.05) ** 2 + 0.043**2), abs=1e-5
-    )
-    assert "star.Host.distance" not in priors
+    assert "star.Host.parallax" not in priors
+    assert all(c.vizier != "I/345/gaia2" for c in mk.CATALOGS.values())
+    assert "Lindegren+2018" not in " ".join(_prior_notes(priorfile))
 
 
 # --- 4.12: the per-catalog error floors, match radii and rejection gates ------
@@ -853,27 +846,6 @@ def test_positional_fallback_radius_is_per_catalog(
 
     # Assert
     assert (row >= 0) is kept
-
-
-def test_gaia_dr2_declines_a_positional_fallback():
-    """
-    Given a Gaia DR2 cone whose source ID does not match the TIC's,
-    When _match_row looks for the target,
-    Then nothing matches -- DR2 supplies a parallax prior and a wrong star's
-      parallax is worse than none, so it is ID-match-only.
-    """
-    # Arrange
-    table = Table(
-        {"Source": ["other"], "RAJ2000": [TARGET_RA], "DEJ2000": [TARGET_DEC]}
-    )
-
-    # Act
-    row, _ = mk._match_row(
-        table, TARGET_RA, TARGET_DEC, mk.CATALOGS["gaia2"], "999"
-    )
-
-    # Assert
-    assert row == -1
 
 
 def test_the_id_cross_match_beats_the_nearer_star():

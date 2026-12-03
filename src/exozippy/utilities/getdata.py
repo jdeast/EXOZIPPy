@@ -26,11 +26,28 @@ Products (all written to --path):
   else read off a ``Gaia DR3 <id>`` name, else the archive's Hipparcos-2
   cross-match for ``HIP <n>``, else SIMBAD.
 
-Asking for any astrometry product skips the light curves unless
+* --gaia-epoch-rv: the Gaia DR4 single-lined epoch radial velocities
+  (EPOCH_PARAMETERS_RVS_SINGLE), the valid transits written as the RV file
+  ``Gaia<dr4_id>.DR4.GaiaRVS.rv`` (BJD_TCB, m/s; ``time_scale: tcb``), the
+  archive's VOTable kept beside it.
+* --gaia-epoch-photometry: the Gaia DR4 G/BP/RP epoch photometry
+  (EPOCH_PHOTOMETRY), kept as delivered, plus one normalized light curve
+  per band -- not enabled in any fit (DR4 passbands pending review).
+* --gaia-dr4: all three DR4 epoch products above.
+
+An existing DR4 file is kept unless -o/--overwrite is given (re-running is
+then cheap, and the archive is not asked twice).
+
+The DR4 products name the DR4 source_id: --source-id, else the name's
+DR3 source_id mapped through gaiadr4.dr3_neighbourhood.  Archive requests
+log in with --gaia-credentials (default ~/.gaia_credentials when it exists;
+--no-gaia-login never does): the anonymous queue is shared by everyone and
+was full all of DR4 release day.  See exozippy.utilities.gaiaarchive.
+
+Asking for any astrometry or DR4 product skips the light curves unless
 --lightcurves is given too; with none of these flags the behavior is the
-light-curve download it always was.  Gaia DR4 epoch radial velocities are
-not fetched yet: their archive format is not public before DR4.  See
-exozippy.utilities.getastrometry for the reconstruction and its checks.
+light-curve download it always was.  See exozippy.utilities.getastrometry
+for the Hipparcos reconstruction and its checks.
 
 The heavy lightkurve import is deferred into run() so that build_parser()
 and the introspection layer stay importable without the download stack.
@@ -277,11 +294,51 @@ def build_parser():
         "download it",
     )
     parser.add_argument(
+        "--gaia-epoch-rv",
+        default=False,
+        action="store_true",
+        dest="gaia_epoch_rv",
+        help="Gaia DR4 epoch RVs -> Gaia<id>.DR4.GaiaRVS.rv, and for a "
+        "double-lined source Gaia<id>.DR4.GaiaRVS_1.rv / _2.rv (primary / "
+        "secondary); time_scale: tcb",
+    )
+    parser.add_argument(
+        "--gaia-epoch-photometry",
+        default=False,
+        action="store_true",
+        dest="gaia_epoch_photometry",
+        help="Gaia DR4 G/BP/RP epoch photometry (kept, plus normalized "
+        "light curves, time_scale: tcb)",
+    )
+    parser.add_argument(
+        "--gaia-dr4",
+        default=False,
+        action="store_true",
+        dest="gaia_dr4",
+        help="All Gaia DR4 epoch products: astrometry, RVs and photometry",
+    )
+    parser.add_argument(
+        "--gaia-credentials",
+        default=None,
+        dest="gaia_credentials",
+        help="Gaia archive credentials file (user on line 1, password on "
+        "line 2); default ~/.gaia_credentials when it exists",
+    )
+    parser.add_argument(
+        "--no-gaia-login",
+        default=False,
+        action="store_true",
+        dest="no_gaia_login",
+        help="Query the Gaia archive anonymously even if a credentials "
+        "file exists",
+    )
+    parser.add_argument(
         "--source-id",
         default=None,
         type=int,
         dest="source_id",
-        help="Gaia source_id of the target (else resolved from the name)",
+        help="Gaia source_id of the target (else resolved from the name; "
+        "the DR4 source_id for the DR4 products)",
     )
     return parser
 
@@ -667,11 +724,133 @@ def run(args):
 
 
 def wants_astrometry(args):
-    """Whether the namespace asks for any astrometry product."""
+    """Whether the namespace asks for any astrometry or Gaia DR4 product."""
     return bool(
         getattr(args, "hipparcos_iad", False)
         or getattr(args, "gaia_epoch_astrometry", False)
+        or getattr(args, "gaia_epoch_rv", False)
+        or getattr(args, "gaia_epoch_photometry", False)
+        or getattr(args, "gaia_dr4", False)
     )
+
+
+def gaia_archive(args):
+    """The GaiaArchive session the namespace asks for (never connects
+    until used)."""
+    from exozippy.utilities import gaiaarchive
+
+    if getattr(args, "no_gaia_login", False):
+        return gaiaarchive.GaiaArchive(credentials_file=False)
+    return gaiaarchive.GaiaArchive(
+        credentials_file=getattr(args, "gaia_credentials", None)
+    )
+
+
+def resolve_dr4_source_id(name, source_id, archive):
+    """The DR4 source_id: ``source_id`` as given, a ``Gaia DR4 <id>`` name,
+    else the name's DR3 source_id mapped through dr3_neighbourhood."""
+    import re
+
+    from exozippy.utilities import gaiaarchive, getastrometry
+
+    if source_id is not None:
+        return int(source_id)
+    if re.match(r"\s*Gaia\s*DR4\b", str(name)):
+        return getastrometry.gaia_number(name)
+    dr3 = getastrometry.resolve_source_id(name)
+    sid, note = gaiaarchive.dr4_source_id(archive, dr3)
+    print(note)
+    return sid
+
+
+def get_gaia_epoch_rvs(dr4_id, path, archive, overwrite=False):
+    """Fetch the DR4 single-lined epoch RVs of ``dr4_id`` and write the RV
+    file; returns its path, or None when there are no valid epochs."""
+    from exozippy.utilities import gaiaarchive
+
+    out = os.path.join(path, f"Gaia{dr4_id}.DR4.GaiaRVS.rv")
+    xml_path = os.path.join(path, f"Gaia{dr4_id}.DR4.epoch_rvs_single.xml")
+    if not overwrite and os.path.isfile(out):
+        print(f"{out} exists; kept (-o to refetch).")
+        return out
+    xml = archive.datalink(dr4_id, "EPOCH_PARAMETERS_RVS_SINGLE")
+    if xml is None:
+        print(f"Gaia DR4 has no single-lined epoch RVs for {dr4_id}.")
+        return None
+    with open(xml_path, "wb") as f:
+        f.write(xml)
+    n = gaiaarchive.write_gaia_epoch_rvs(xml, out, dr4_id)
+    if n == 0:
+        print(
+            f"Gaia DR4 epoch RVs of {dr4_id}: no valid transit "
+            f"(kept {xml_path})."
+        )
+        return None
+    print(
+        f"Wrote {out}: {n} valid Gaia DR4 epoch RVs.\n"
+        f"rvinstrument entry:\n"
+        f"  - name: GaiaRVS\n"
+        f"    file: {os.path.basename(out)}\n"
+        f"    time_scale: tcb"
+    )
+    return out
+
+
+def get_gaia_epoch_rvs_double(dr4_id, path, archive, overwrite=False):
+    """Fetch the DR4 double-lined epoch RVs of ``dr4_id`` (kept as
+    delivered) and write one RV file per component,
+    ``Gaia<id>.DR4.GaiaRVS_1.rv`` (primary) and ``..._2.rv`` (secondary).
+    Returns ``{k: file}``; empty when DR4 has no such product."""
+    from exozippy.utilities import gaiaarchive
+
+    names = {
+        k: os.path.join(path, gaiaarchive.rvs_double_name(dr4_id, k))
+        for k, _ in gaiaarchive.RVS_DOUBLE_COMPONENTS
+    }
+    xml_path = os.path.join(path, f"Gaia{dr4_id}.DR4.epoch_rvs_double.xml")
+    if not overwrite and os.path.isfile(xml_path):
+        have = {k: f for k, f in names.items() if os.path.isfile(f)}
+        print(f"{xml_path} exists; kept (-o to refetch).")
+        return have
+    xml = archive.datalink(dr4_id, "EPOCH_PARAMETERS_RVS_DOUBLE")
+    if xml is None:
+        print(f"Gaia DR4 has no double-lined epoch RVs for {dr4_id}.")
+        return {}
+    with open(xml_path, "wb") as f:
+        f.write(xml)
+    written = gaiaarchive.write_gaia_epoch_rvs_double(xml, path, dr4_id)
+    for k, (fname, n) in written.items():
+        print(
+            f"Wrote {fname}: {n} valid Gaia DR4 double-lined epoch RVs "
+            f"({'primary' if k == 1 else 'secondary'})."
+        )
+    return {k: fname for k, (fname, n) in written.items()}
+
+
+def get_gaia_epoch_photometry(dr4_id, path, archive, overwrite=False):
+    """Fetch the DR4 epoch photometry of ``dr4_id``: the VOTable as
+    delivered plus one normalized light curve per band.  Returns {band:
+    file}."""
+    from exozippy.utilities import gaiaarchive
+
+    xml_path = os.path.join(path, f"Gaia{dr4_id}.DR4.epoch_photometry.xml")
+    if not overwrite and os.path.isfile(xml_path):
+        print(f"{xml_path} exists; kept (-o to refetch).")
+        xml = open(xml_path, "rb").read()
+    else:
+        xml = archive.datalink(dr4_id, "EPOCH_PHOTOMETRY")
+        if xml is None:
+            print(f"Gaia DR4 has no epoch photometry for {dr4_id}.")
+            return {}
+        with open(xml_path, "wb") as f:
+            f.write(xml)
+    written = gaiaarchive.write_gaia_epoch_photometry(xml, path, dr4_id)
+    for band, (fname, n) in written.items():
+        print(
+            f"Wrote {fname}: {n} Gaia DR4 {band.upper()} epochs "
+            "(time_scale: tcb)."
+        )
+    return {band: fname for band, (fname, n) in written.items()}
 
 
 def run_astrometry(args):
@@ -679,7 +858,7 @@ def run_astrometry(args):
     from exozippy.utilities import getastrometry
 
     if (args.gaia_prerelease or args.gaia_prerelease_file) and not (
-        args.gaia_epoch_astrometry
+        args.gaia_epoch_astrometry or args.gaia_dr4
     ):
         raise SystemExit(
             "--gaia-prerelease/--gaia-prerelease-file select the source of "
@@ -690,6 +869,15 @@ def run_astrometry(args):
             "--hip-merge-consortia shapes the --hipparcos-iad file; add that "
             "flag."
         )
+    want_ast = args.gaia_epoch_astrometry or args.gaia_dr4
+    want_rv = args.gaia_epoch_rv or args.gaia_dr4
+    want_phot = args.gaia_epoch_photometry or args.gaia_dr4
+    prerelease = bool(args.gaia_prerelease or args.gaia_prerelease_file)
+    if (want_rv or want_phot) and prerelease:
+        raise SystemExit(
+            "--gaia-prerelease holds epoch astrometry only; ask for the DR4 "
+            "epoch RVs/photometry without it."
+        )
     if args.hipparcos_iad:
         getastrometry.get_hipparcos_iad(
             args.id,
@@ -697,19 +885,30 @@ def run_astrometry(args):
             merge=args.hip_merge_consortia,
             overwrite=args.overwrite,
         )
-    if args.gaia_epoch_astrometry:
+    if not (want_ast or want_rv or want_phot):
+        return
+    archive = None if prerelease else gaia_archive(args)
+    dr4_id = args.source_id
+    if archive is not None and not prerelease:
+        dr4_id = resolve_dr4_source_id(args.id, args.source_id, archive)
+    if want_ast:
         try:
             getastrometry.get_gaia_epoch_astrometry(
                 args.id,
                 path=args.path,
-                source_id=args.source_id,
-                prerelease=bool(
-                    args.gaia_prerelease or args.gaia_prerelease_file
-                ),
+                source_id=dr4_id,
+                prerelease=prerelease,
                 prerelease_file=args.gaia_prerelease_file,
+                archive=archive,
+                overwrite=args.overwrite,
             )
         except getastrometry.GaiaReleaseNotAvailable as e:
             raise SystemExit(str(e)) from e
+    if want_rv:
+        get_gaia_epoch_rvs(dr4_id, args.path, archive, args.overwrite)
+        get_gaia_epoch_rvs_double(dr4_id, args.path, archive, args.overwrite)
+    if want_phot:
+        get_gaia_epoch_photometry(dr4_id, args.path, archive, args.overwrite)
 
 
 def main(argv=None):
