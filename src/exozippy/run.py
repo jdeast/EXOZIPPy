@@ -20,7 +20,7 @@ import xarray as xr
 from matplotlib.backends.backend_pdf import PdfPages
 
 from exozippy.config import user_entry
-from exozippy.samplers import convergence, de_metropolis
+from exozippy.samplers import convergence, de_metropolis, nuts_options
 from exozippy.samplers._common import (
     DEFAULT_TUNE_FORECAST,
     DEFAULT_TUNE_FORECAST_AFTER,
@@ -172,6 +172,7 @@ KNOWN_SAMPLER_KEYS = {
     "start_dispersion",
     "tune_forecast",
     "tune_forecast_after",
+    "nuts",
 }
 
 
@@ -487,6 +488,9 @@ METHOD_ONLY_SAMPLER_KEYS = {
     # pymc.sampling.jax.sample_jax_nuts only.
     "chain_method": _JAX_METHODS,
     "jitter": _JAX_METHODS,
+    # The NUTS options block (samplers/nuts_options.py, #623): every HMC
+    # path translates it into its own backend's spelling.
+    "nuts": _HMC_METHODS,
     # samplers/nested.py only.
     "nested_backend": ("nested",),
     "nlive": ("nested",),
@@ -1001,6 +1005,12 @@ def _run_fit(config, gui, user_params=None):
     )
     collect_rung_timing = bool(sampler_cfg.get("collect_rung_timing", False))
     swap_schedule = sampler_cfg.get("swap_schedule", "deo")
+    # NUTS options (dense_mass, max_tree_depth), validated HERE -- before
+    # any work exists to lose -- and translated per backend at the dispatch
+    # (samplers/nuts_options.py, #623).  An unknown key RAISES.
+    nuts_opts = nuts_options.validate_nuts_options(
+        sampler_cfg.get("nuts", None)
+    )
     if profile:
         pytensor.config.profile = True
 
@@ -1678,6 +1688,11 @@ def _run_fit(config, gui, user_params=None):
                     chain_method=chain_method,
                     nuts_sampler=method,
                     random_seed=seed,
+                    nuts_kwargs=(
+                        nuts_options.numpyro_kwargs(nuts_opts)
+                        if method == "numpyro"
+                        else nuts_options.blackjax_kwargs(nuts_opts)
+                    ),
                 )
             elif method == "nutpie":
                 # No start is passed, and here that FIXES the branch rather
@@ -1713,6 +1728,7 @@ def _run_fit(config, gui, user_params=None):
                         cores=cores,
                         random_seed=seed,
                         return_inferencedata=True,
+                        nuts=nuts_options.nutpie_kwargs(nuts_opts),
                     )
             elif method in de_metropolis.STEP_CLASSES:
                 # Gradient-free differential-evolution MCMC (ter Braak 2006 /
@@ -1805,7 +1821,10 @@ def _run_fit(config, gui, user_params=None):
                 # BEFORE the probe so the scales are measured around the
                 # polished point; re-centering is what makes the start sit
                 # there too.
-                step = pm.NUTS(target_accept=target_accept)
+                step = pm.NUTS(
+                    target_accept=target_accept,
+                    **nuts_options.pymc_nuts_step_kwargs(nuts_opts, model),
+                )
                 with sigterm_as_interrupt():
                     idata = pm.sample(
                         draws=draws,
