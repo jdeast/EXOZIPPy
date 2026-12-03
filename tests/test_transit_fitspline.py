@@ -46,6 +46,39 @@ def test_knot_vector_matches_bspline_bkpts():
     )
 
 
+@pytest.mark.parametrize("n_bkpts", range(2, 200))
+def test_last_breakpoint_is_exactly_one(n_bkpts):
+    """
+    Given any breakpoint count,
+    When the knot vector is built,
+    Then the first and last breakpoints are exactly 0 and 1, so the
+    segment's own end points (x = 0 and x = 1 exactly) are inside the
+    basis.  With i * (1 / (n - 1)) the last one was 0.9999999999999999 for
+    n = 50, and a TESS sector of TOI-2455 (S43, an 11.37-day orbit at
+    splinespace 0.22794) raised "Out of bounds" in scipy's design_matrix.
+    """
+    knots = spline.segment_knots(n_bkpts)
+    k = spline.SPLINE_ORDER - 1
+    assert knots[k] == 0.0
+    assert knots[-k - 1] == 1.0
+    x = np.linspace(0.0, 1.0, 7)
+    basis = spline.BSpline.design_matrix(x, knots, 3).toarray()
+    np.testing.assert_allclose(basis.sum(axis=1), 1.0)
+
+
+def test_segment_ending_on_a_rounded_breakpoint_builds():
+    """
+    Given a segment whose breakpoint count is 50 (span / splinespace just
+    under 49),
+    When its basis is built,
+    Then it builds (it raised before the exact-quotient fix) and is a
+    partition of unity.
+    """
+    t = np.linspace(0.0, 11.366155405063182, 8170)
+    basis = spline.spline_basis(t, 0.22794, "S43")
+    np.testing.assert_allclose(basis.sum(axis=1), 1.0)
+
+
 @pytest.mark.parametrize(
     "span, splinespace, n_bkpts",
     [
