@@ -128,11 +128,29 @@ planet:
     internal_unit: "solRad"
     latex: "R_P"
     description: "planet radius"
+    # `from_p` is used only where the planet samples p = R_P/R_* (`fitp`,
+    # #624; Planet.RADIUS_MODE_TABLE).  There the radius is DERIVED, its
+    # lower/upper above become soft barriers on the derived value (the log_q
+    # precedent), and its initval is a fill: with no user radius it gives
+    # the start p = 1 RJup / R_*, the same start the radius coordinate takes.
+    expressions:
+      from_p:
+        func_name: "calc_radius_from_p"
+        deps: ["p", "star.radius"]
   p:
     unit: ""
     internal_unit: ""
     latex: "R_P/R_*"
     description: "Radius Ratio"
+    # Used only where p is SAMPLED (`fitp`, #624).  No initval on purpose:
+    # the radius fill above solves it (Eq(p, radius / star_radius)), so the
+    # start is the radius coordinate's.  No lower/upper either: a derived
+    # element with a numeric bound gets a soft barrier, which would add a
+    # potential to every planet that samples R_P.  The sampled elements take
+    # Planet.RATIO_BOUNDS through the manifest "overrides" channel instead
+    # (Planet._ratio_bounds_override), the msini pattern.
+    # 1 RJup / 1 RSun ~ 0.1, so radius's 0.1 RJup scale is ~0.01 in p.
+    init_scale: 0.01
     expressions:
       default:
         func_name: "calc_p"

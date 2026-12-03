@@ -168,7 +168,10 @@ def test_polished_deeper_transit_raises_the_auto_count(auto_system, caplog):
     tr = system.transit
     n0 = tr.ninterp[0]
     point = system.get_raw_start(model)
-    rad = system.planet.radius
+    # A transit fit samples p = R_P/R_* by default (fitp, #624): doubling
+    # p at fixed R_* doubles the planet.
+    assert system.planet.radius_parameterizations == ["ratio"]
+    rad = system.planet.p
     phys = rad.phys_from_raw(point[f"{rad.label}_raw"])
     point[f"{rad.label}_raw"] = rad.raw_from_initval(phys * 2.0)
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
@@ -185,7 +188,7 @@ def test_polished_deeper_transit_raises_the_auto_count(auto_system, caplog):
     assert system.transit.ninterp[0] == n1
     assert system.transit._exposure_groups[0][1].shape[1] == n1
     new_start = system.get_raw_start(new_model)
-    rad = system.planet.radius
+    rad = system.planet.p
     assert rad.phys_from_raw(new_start[f"{rad.label}_raw"])[
         0
     ] == pytest.approx(2.0 * phys[0], rel=1e-9)
