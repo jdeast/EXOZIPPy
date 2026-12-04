@@ -737,6 +737,73 @@ def test_priorfile_links_become_params_links(tmp_path, monkeypatch):
     assert not any("not understood" in w for w in warnings)
 
 
+_BOUND_PRIORS = """\
+# star 0
+age 4.4
+# star 1
+initfeh_1 initfeh_0 0
+age_1 age_0 0
+Av_1 Av_0 0
+distance_1 distance_0 0
+"""
+
+
+def test_a_bound_companion_becomes_a_static_orbit(tmp_path, monkeypatch):
+    """
+    Given EXOFASTv2's bound-companion spelling -- star 1's distance,
+    initfeh, age and Av hard-linked (width 0) to star 0's,
+    When the driver is converted,
+    Then the pair is a `type: static` orbit A-B (whose groups link exactly
+      those parameters, orbit.md) and none of the four is written as a
+      params-file link on star B, with no warning.
+    """
+    config, params, warnings, _ = _convert(
+        tmp_path,
+        monkeypatch,
+        _driver_with("nstars=2"),
+        priors=_BOUND_PRIORS,
+    )
+    static = [o for o in config["orbit"] if o.get("type") == "static"]
+    assert static == [
+        {"name": "AB", "type": "static", "primary": ["A"], "companion": ["B"]}
+    ]
+    for param in ("initfeh", "age", "av", "distance"):
+        assert f"star.B.{param}" not in params
+    assert not any("static orbit" in w for w in warnings)
+
+
+def test_a_static_orbit_warns_about_a_tie_exofast_did_not_make(
+    tmp_path, monkeypatch
+):
+    """
+    Given star 1's distance hard-linked to star 0's but its age left free,
+    When the driver is converted,
+    Then it is still a static orbit (bound means one distance) and a warning
+      names the age tie the orbit adds.
+    """
+    priors = _BOUND_PRIORS.replace("age_1 age_0 0\n", "")
+    config, params, warnings, _ = _convert(
+        tmp_path, monkeypatch, _driver_with("nstars=2"), priors=priors
+    )
+    assert any(o.get("type") == "static" for o in config["orbit"])
+    assert any("star.B.age" in w and "left age free" in w for w in warnings)
+
+
+def test_a_start_only_distance_link_is_not_a_bound_pair(tmp_path, monkeypatch):
+    """
+    Given star 1's distance linked to star 0's as a START only (no width:
+      an unbound neighbor started at the host's distance),
+    When the driver is converted,
+    Then no orbit pairs them and the link is kept as written.
+    """
+    priors = "distance_1 distance_0\n"
+    config, params, _, _ = _convert(
+        tmp_path, monkeypatch, _driver_with("nstars=2"), priors=priors
+    )
+    assert not any(o.get("type") == "static" for o in config["orbit"])
+    assert params["star.B.distance"] == {"initval": "star.A.distance"}
+
+
 def test_seddeblend_rows_are_stars(tmp_path, monkeypatch):
     """
     Given seddeblend=[[1,1,1],[1,0,1]] (IDL: one inner list per STAR, so

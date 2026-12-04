@@ -1475,6 +1475,8 @@ def convert(pro_path, outdir, base, priorfile_override=None):
             comment = None
         info(f"circular planet {pn} -> secosw/sesinw pinned at 0")
 
+    static_pairs = _static_orbits_from_links(param_entries, star_names)
+
     # thermal priors imply fitthermal on that band
     for path, fields, _ in param_entries:
         m = re.match(r"^band\.(.+)\.thermal$", path)
@@ -1581,6 +1583,7 @@ def convert(pro_path, outdir, base, priorfile_override=None):
         mist_flags=mist_flags,
         pro_path=pro_path,
         trend=trend,
+        static_pairs=static_pairs,
     )
     (outdir / f"{base}.yaml").write_text(config_text)
 
@@ -1627,6 +1630,64 @@ def convert(pro_path, outdir, base, priorfile_override=None):
 # ----------------------------------------------------------------------
 # Limb-darkening prior translation
 # ----------------------------------------------------------------------
+
+
+# The star parameters an orbit group links to its anchor (orbit.md, "A star
+# in an orbit group shares its system's distance, proper motion, systemic
+# radial velocity, initfeh, age and av"), those EXOFASTv2 priors can carry.
+STATIC_ORBIT_LINKS = ("distance", "initfeh", "age", "av")
+
+
+def _static_orbits_from_links(param_entries, star_names):
+    """Turn EXOFASTv2's bound-companion links into static orbits.
+
+    EXOFASTv2 says "star i is bound to star j" by hard-linking its distance
+    (``distance_1 distance_0 0``), usually with initfeh, age and Av beside it.
+    EXOZIPPy spells a bound pair as a ``type: static`` orbit, whose groups
+    link exactly those parameters (orbit.md), so for every star whose
+    distance is hard-linked to another star's this returns the pair
+    ``(anchor, star)`` and removes the hard links the orbit now makes from
+    ``param_entries`` (in place).  A tie the orbit adds that the EXOFASTv2
+    fit did NOT have (an initfeh, age or Av left free) is warned about.
+    Links on stars whose distance is not hard-linked are left as written.
+    """
+    hard = {}
+    for path, fields, _comment in param_entries:
+        m = re.fullmatch(r"star\.([^.]+)\.([^.]+)", path)
+        if not m or m.group(2) not in STATIC_ORBIT_LINKS:
+            continue
+        target = fields.get("initval")
+        if not isinstance(target, str) or fields.get("sigma") != 0.0:
+            continue
+        if set(fields) - {"initval", "sigma"}:
+            continue
+        t = re.fullmatch(r"star\.([^.]+)\." + re.escape(m.group(2)), target)
+        if t:
+            hard[(m.group(1), m.group(2))] = t.group(1)
+
+    pairs = []
+    drop = set()
+    for star in star_names:
+        anchor = hard.get((star, "distance"))
+        if anchor is None:
+            continue
+        pairs.append((anchor, star))
+        for param in STATIC_ORBIT_LINKS:
+            if hard.get((star, param)) == anchor:
+                drop.add(f"star.{star}.{param}")
+            else:
+                warn(
+                    f"star {star} is bound to star {anchor} (distance "
+                    f"hard-linked), so it is written as a static orbit, which "
+                    f"also ties star.{star}.{param} to star.{anchor}.{param}; "
+                    f"the EXOFASTv2 fit left {param} free"
+                )
+        info(
+            f"star {star}: EXOFASTv2's links to star {anchor} -> a static "
+            f"orbit {anchor}{star}"
+        )
+    param_entries[:] = [e for e in param_entries if e[0] not in drop]
+    return pairs
 
 
 def _translate_ld_priors(ld_priors, param_entries):
@@ -1862,6 +1923,7 @@ def _emit_config(
     mist_flags,
     pro_path,
     trend=None,
+    static_pairs=(),
 ):
     L = []
     # File NAMES, as the params and sed headers already write them: the
@@ -1955,6 +2017,19 @@ def _emit_config(
         L.append(f'    primary: ["{star_names[0]}"]')
         if trend["epoch"] is not None:
             L.append(f"    epoch: {trend['epoch']!r}   # EXOFASTv2's RVEPOCH")
+    for primary, companion in static_pairs:
+        L.append(
+            f"  # EXOFASTv2 tied star {companion}'s distance to star "
+            f"{primary}'s: a bound pair, spelled"
+        )
+        L.append(
+            "  # as a static orbit, which links distance, initfeh, age, av "
+            "(and pm, rv)."
+        )
+        L.append(f'  - name: "{primary}{companion}"')
+        L.append("    type: static")
+        L.append(f'    primary: ["{primary}"]')
+        L.append(f'    companion: ["{companion}"]')
     L.append("")
 
     if transits:
