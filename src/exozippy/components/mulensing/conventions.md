@@ -143,7 +143,7 @@ fixed point with the observer's OWN position (a spacecraft's from its ephemeris 
 only then calls `get_observer_position`, whose argument is the coordinate time. Placing the
 Earth at the tag itself puts it 1e-4 AU too far along its orbit: 1e-4 of the parallax
 signal, 2e-5 `theta_E` on a `pi_E = 0.2` event (review 1.10.13). The two time arguments are
-what VBMicrolensing's `ComputeParallax` keeps apart for its HJD input (`t_in_HJD`), and
+what VBMicrolensing's `ComputeParallax` keeps apart for its BJD_TDB input (`t_in_BJD`, >= 5.7), and
 what BAGLE 1.0.5 does not (it places the Earth at its geocentric tag and leaves the
 trajectory on it, the opposite face, 1.4e-4 `theta_E` on the same event). Spacecraft `.eph`
 files tabulate the coordinate time of the state (Horizons' `datetime_jd`), i.e. the
@@ -151,10 +151,9 @@ observer's `JD_TDB`, not a BJD.
 
 - Pinned by: `tests/test_ephemeris_reception_instant.py` -- the reception instant against
   astropy's own barycentric light-travel time, and the delay itself against the one
-  VBMicrolensing adds to its trajectory time when told its tags are JD (`t_in_HJD` off,
-  `pi_E = 0`), which matches astropy's heliocentric delay to 0.2 s and ours to the
-  Sun-barycenter difference. VBM's internal Earth VECTOR is not a usable reference at this
-  level: it differs from a geometric heliocentric Earth by a fixed ~8e-5 AU map of its own.
+  VBMicrolensing adds to its trajectory time when told its tags are JD (`t_in_BJD` off,
+  `pi_E = 0`), which since VBMicrolensing 5.7 (barycentric reference table) matches
+  astropy's barycentric delay, and ours, to 1 ms.
 
 ### C5 -- the geocentric frame, anchored at `t0_par`
 

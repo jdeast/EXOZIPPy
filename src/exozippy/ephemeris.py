@@ -331,8 +331,8 @@ def observer_position_at_reception(
     2e-5 theta_E on a pi_E = 0.2 microlensing event).  Below any current
     dataset, and in the direction a Gaia-era nearby-star fit would notice.
     VBMicrolensing's ComputeParallax does exactly this iteration for its
-    HJD input (``t_in_HJD``), which is the check ``tests/test_ephemeris_
-    reception_instant.py`` runs against.
+    BJD_TDB input (``t_in_BJD``, VBMicrolensing >= 5.7), which is the check
+    ``tests/test_ephemeris_reception_instant.py`` runs against.
     """
     jd = reception_instant(
         bjd_tdb,

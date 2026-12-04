@@ -138,6 +138,17 @@ prior terms by <= 1.2e-10 nats, and KMT-2019-BLG-1806's
 fixtures (DC2018_128 x3, point source; ob08092 and ob140939 x2, symbolic
 PSPL) do not move at all: none has a limb-darkened finite-source VBM call.
 
+The ob07224 fixture was re-recorded for VBMicrolensing 5.7 (the
+pyproject floor; review 8.14.16).  Its ESPLMag2 fix (valboz/
+VBMicrolensing#83: the u -> 0 error, NaN at u = 0 before it) moves A on
+this event's finite-source peak (rho = 8.5e-4, a1 = 0.47) by up to 2.8e-5
+relative inside 0.2 rho of the center and ~1e-6 elsewhere on the disk,
+1e-7 at 2 rho, 1e-10 at 30 rho.  One move: `RV:mulensinstrument.model`
+23322.4002 -> 23322.5090 (+0.1088); the stored start and every other term
+are bit-identical.  Every other replay fixture passed the physics tier
+under 5.7 unchanged, and the presplit ob161003 reconciliation accounts for
+its own 5.7 shift explicitly (test_mulens_acceptance_b.py).
+
 ob161003 (2S2L) is the ONE example whose model changes BY CONSTRUCTION
 (review R1): its per-source event-level vectors collapse to scalars.  Its
 replay fixture is re-recorded post-split; the stage-0 recording is kept at

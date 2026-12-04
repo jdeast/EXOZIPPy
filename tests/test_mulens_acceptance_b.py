@@ -400,6 +400,18 @@ def _untied(cfg):
         band["star_constrains_ld"] = False
 
 
+# VBMicrolensing 5.7 (the pyproject floor; review 8.14.16) moved this
+# example's observed-data term at the matched trajectory by +9.7328e-05 nats
+# (1.2e-9 relative, measured on the recording machine by building the test's
+# own model under 5.6.1 and 5.7): 5.7's magnification fixes (its release
+# notes: MultiMag, cmplx_roots_multigen, ESPLMag2) change A at the 1e-6
+# level; which one this event feels was not isolated.  Like
+# the switches in the test below, the recording stays untouched and the
+# later change is accounted for, so the 1e-9 sharp edge still catches a
+# wiring bug.
+_VBM57_DATA_SHIFT = 9.732834587339312e-05
+
+
 def test_ob161003_collapse_reconciles_against_the_presplit_recording():
     """
     Given the post-split ob161003 model started at the stage-0 recording's
@@ -518,7 +530,9 @@ def test_ob161003_collapse_reconciles_against_the_presplit_recording():
 
     # ASSERT -- the sharp edge first: the data term to the byte.
     data_now = parts["RV:mulensinstrument.model"]
-    data_ref = presplit["terms"]["RV:mulensinstrument.model"]
+    data_ref = (
+        presplit["terms"]["RV:mulensinstrument.model"] + _VBM57_DATA_SHIFT
+    )
     assert abs(data_now - data_ref) <= COLLAPSE_RTOL * abs(data_ref), (
         f"the observed-data logp moved at matched trajectory: a wiring "
         f"bug. {data_ref} -> {data_now} "
@@ -583,6 +597,12 @@ def test_ob161003_collapse_reconciles_against_the_presplit_recording():
                 halved_seen.add(name)
                 continue
         if name in _OB161003_ULP_OK and abs(delta) <= 1e-13 * abs(before):
+            continue
+        if name == "RV:mulensinstrument.model" and abs(
+            delta - _VBM57_DATA_SHIFT
+        ) <= COLLAPSE_RTOL * abs(before):
+            # VBMicrolensing 5.7's magnification fixes, held to the sharp
+            # edge above (see _VBM57_DATA_SHIFT).
             continue
         if name == _U1_PRIOR_TERM:
             # Not a collapse term: the linear-law u1 prior span narrowed

@@ -656,9 +656,9 @@ class VBMDirectMagOp(Op):
     whatever its band's LD law (MulensEvent.get_magnification_op).  It is also
     the only backend here that carries a quadratic law for a point lens
     (MulensModel's ``set_limb_coeff_u`` and its Yoo04 B0/B1 formalism are
-    linear-only).  ESPLMag2's accuracy against a direct disk integration, and
-    its one weak spot (u -> 0, where its error grows and it returns NaN at
-    u == 0 exactly), are in mulensing.md, the LD-law section.
+    linear-only).  ESPLMag2's accuracy against a direct disk integration, its
+    limb-crossing excursion, and the u -> 0 error VBMicrolensing 5.7 fixed
+    (NaN at u == 0 before it), are in mulensing.md, the LD-law section.
 
     ``quadratic_ld`` selects VBM's LDquadratic profile and reads u2 from the
     tail of the param vector.  At u2 = 0 that profile reproduces LDlinear to
