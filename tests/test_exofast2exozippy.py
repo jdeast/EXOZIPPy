@@ -18,6 +18,8 @@ reads the emitted YAML back:
     (``age_1 age 0``) as params-file links.
 """
 
+import math
+
 import pytest
 import yaml
 
@@ -61,12 +63,17 @@ def _convert(
         "n20190101.Sloanz.FLWO.dat",
         "n20190101.Sloang.FLWO.dat",
     ),
+    file_text=None,
 ):
-    """Convert ``driver`` against _DRIVER's data files and ``priors``."""
+    """Convert ``driver`` against _DRIVER's data files and ``priors``.
+    ``file_text`` maps a transit file name to its contents (default: one
+    point at 2458484.5)."""
     data = tmp_path / "data"
     data.mkdir()
     for name in transit_files:
-        (data / name).write_text("2458484.5 1.0 0.001\n")
+        (data / name).write_text(
+            (file_text or {}).get(name, "2458484.5 1.0 0.001\n")
+        )
     (data / "HIRES.rv").write_text("2458484.5 0.0 5.0\n")
     (data / "star.sed").write_text(sed)
     (tmp_path / "fit.pro").write_text(driver)
@@ -888,3 +895,169 @@ def test_an_unevaluable_exptime_raises(tmp_path, monkeypatch):
     """
     with pytest.raises(ValueError, match="exptime"):
         _convert(tmp_path, monkeypatch, _driver_with("exptime=myexp"))
+
+
+# ---------------------------------------------------------------------------
+# Per-epoch offsets: TTVS / TIVS / TDELTAVS and the ttv_N/tiv_N/tdeltav_N
+# priors (components/planet/ttv.md, "The EXOFASTv2 converter")
+# ---------------------------------------------------------------------------
+
+# tc and period starts that put the FLWO night (2458484.5) at epoch 0 and
+# spread the TESS file over epochs 365..367.
+_EPHEM = "tc 2458484.5 0.01\nperiod 1.0 0.001\n"
+_TESS_3 = "".join(f"{2458484.5 + e} 1.0 0.001\n" for e in (365, 366, 367))
+_FILES = {"n20200101.TESS.TESS.dat": _TESS_3}
+
+
+def _epoch_convert(tmp_path, monkeypatch, extra, priors=""):
+    return _convert(
+        tmp_path,
+        monkeypatch,
+        _driver_with(extra),
+        priors=_PRIORS + _EPHEM + priors,
+        file_text=_FILES,
+    )
+
+
+def test_a_one_transit_file_maps_its_ttv_one_to_one(tmp_path, monkeypatch):
+    """
+    Given ttvs=[1,0,0] (the FLWO g file, one transit, epoch 0) and the
+      prior 'ttv_0 0.001 0.002',
+    When the driver is converted,
+    Then planet b gets ttv: true with ttv_epochs: [0], the prior lands on
+      planet.b.ttv_0 unchanged (days are days), and ttvs is no longer
+      reported as untranslated.
+    """
+    config, params, warnings, _ = _epoch_convert(
+        tmp_path, monkeypatch, "ttvs=[1,0,0]", "ttv_0 0.001 0.002\n"
+    )
+    (planet,) = config["planet"]
+    assert planet["ttv"] is True
+    assert planet["ttv_epochs"] == [0]
+    assert params["planet.b.ttv_0"] == {
+        "initval": 0.001,
+        "mu": 0.001,
+        "sigma": 0.002,
+    }
+    assert not any("ttv" in w for w in warnings)
+
+
+def test_a_multi_transit_file_gets_one_offset_per_epoch_and_warns(
+    tmp_path, monkeypatch
+):
+    """
+    Given ttvs=[0,0,1] on the TESS file, whose points fall on epochs 365,
+      366 and 367, and a 'ttv_2' prior on it,
+    When the driver is converted,
+    Then the three epochs are listed, a warning says EXOFASTv2 gave the
+      file one TTV where EXOZIPPy gives each epoch its own, and the prior
+      is dropped (it has no single epoch) with a warning.
+    """
+    config, params, warnings, _ = _epoch_convert(
+        tmp_path, monkeypatch, "ttvs=[0,0,1]", "ttv_2 0.0 0.01\n"
+    )
+    assert config["planet"][0]["ttv_epochs"] == [365, 366, 367]
+    assert any("spans epochs [365, 366, 367]" in w for w in warnings)
+    assert any("'ttv_2' dropped" in w for w in warnings)
+    assert not any(k.startswith("planet.b.ttv") for k in params)
+
+
+def test_every_file_flagged_leaves_the_epoch_list_out(tmp_path, monkeypatch):
+    """
+    Given the scalar tdeltavs=1 (every transit file),
+    When the driver is converted,
+    Then planet b gets tdeltav: true and NO tdeltav_epochs, so every
+      observed epoch carries one (and EXOZIPPy projects out the mean).
+    """
+    config, _, _, _ = _epoch_convert(tmp_path, monkeypatch, "tdeltavs=1")
+    planet = config["planet"][0]
+    assert planet["tdeltav"] is True
+    assert "tdeltav_epochs" not in planet
+
+
+def test_tiv_and_tdeltav_priors_convert_to_cosi_and_depth(
+    tmp_path, monkeypatch
+):
+    """
+    Given tivs and tdeltavs on the FLWO g file, the starts cosi 0.05 and
+      p 0.1, and the priors 'tiv_0 0.01 0.002' (radians added to i, as
+      EXOFASTv2 does) and 'tdeltav_0 0.005 0.001' (added to Rp/R*, as
+      exofast_chi2v2.pro does despite the name),
+    When the driver is converted,
+    Then planet.b.tiv_0 is cos(i + 0.01) - cos(i) with the width scaled by
+      |sin(i + tiv)|, and planet.b.tdeltav_0 is (p + 0.005)^2 - p^2 with
+      the width scaled by 2(p + tdeltav).
+    """
+    _, params, _, _ = _epoch_convert(
+        tmp_path,
+        monkeypatch,
+        "tivs=[1,0,0], tdeltavs=[1,0,0]",
+        "cosi 0.05\np 0.1\ntiv_0 0.01 0.002\ntdeltav_0 0.005 0.001\n",
+    )
+    inc = math.acos(0.05)
+    tiv = params["planet.b.tiv_0"]
+    assert tiv["mu"] == pytest.approx(math.cos(inc + 0.01) - 0.05, rel=1e-12)
+    assert tiv["sigma"] == pytest.approx(
+        0.002 * abs(math.sin(inc + 0.01)), rel=1e-12
+    )
+    tdv = params["planet.b.tdeltav_0"]
+    assert tdv["mu"] == pytest.approx(0.105**2 - 0.1**2, rel=1e-12)
+    assert tdv["sigma"] == pytest.approx(0.001 * 2 * 0.105, rel=1e-12)
+
+
+def test_a_tiv_prior_without_an_inclination_start_is_dropped(
+    tmp_path, monkeypatch
+):
+    """
+    Given a tiv_0 prior but no cosi/inclination start to convert it at,
+    When the driver is converted,
+    Then the prior is dropped with a warning naming the missing start.
+    """
+    _, params, warnings, _ = _epoch_convert(
+        tmp_path, monkeypatch, "tivs=[1,0,0]", "tiv_0 0.01 0.002\n"
+    )
+    assert "planet.b.tiv_0" not in params
+    assert any("'tiv_0' dropped" in w and "cosi" in w for w in warnings)
+
+
+def test_a_zero_width_offset_prior_leaves_its_epoch_out(tmp_path, monkeypatch):
+    """
+    Given ttvs=[1,0,1] and 'ttv_0 0 0' (EXOFASTv2: that file's TTV pinned
+      at zero),
+    When the driver is converted,
+    Then epoch 0 is left out of ttv_epochs (EXOZIPPy's equivalent of a
+      zero pin) and no params entry pins a derived offset.
+    """
+    config, params, _, _ = _epoch_convert(
+        tmp_path, monkeypatch, "ttvs=[1,0,1]", "ttv_0 0 0\n"
+    )
+    assert config["planet"][0]["ttv_epochs"] == [365, 366, 367]
+    assert "planet.b.ttv_0" not in params
+
+
+def test_two_files_on_one_transit_share_one_offset(tmp_path, monkeypatch):
+    """
+    Given ttvs=[1,1,0] on the two FLWO files of one night (both epoch 0)
+      and a ttv prior on each,
+    When the driver is converted,
+    Then epoch 0 gets one offset, the first prior is kept, and the second
+      is dropped with a warning that names the shared epoch.
+    """
+    _, params, warnings, _ = _epoch_convert(
+        tmp_path,
+        monkeypatch,
+        "ttvs=[1,1,0]",
+        "ttv_0 0.001 0.002\nttv_1 0.003 0.002\n",
+    )
+    assert params["planet.b.ttv_0"]["mu"] == 0.001
+    assert any("'ttv_1' dropped" in w and "epoch 0" in w for w in warnings)
+
+
+def test_a_misshapen_ttvs_array_raises(tmp_path, monkeypatch):
+    """
+    Given ttvs with two entries for three transit files,
+    When the driver is converted,
+    Then it raises, as EXOFASTv2 refuses to start.
+    """
+    with pytest.raises(ValueError, match="NTRANSITS x NPLANETS"):
+        _epoch_convert(tmp_path, monkeypatch, "ttvs=[1,0]")

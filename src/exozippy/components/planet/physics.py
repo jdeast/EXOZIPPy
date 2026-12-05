@@ -698,3 +698,13 @@ def calc_chen_radius_sigma(mpearth):
         ),
     )
     return calc_chen_radius(mpearth) * frac
+
+
+@register_physics
+def calc_epoch_offsets(coeff, basis):
+    """Per-epoch transit offsets from their sampled coefficients:
+    ``basis @ coeff`` (components/planet/ttv.md).  ``basis`` is the
+    planet's fixed block-diagonal map (``EpochOffsets.block_basis``),
+    orthonormal columns that span only the non-degenerate combinations
+    where every observed epoch carries the offset."""
+    return pt.dot(basis, coeff)

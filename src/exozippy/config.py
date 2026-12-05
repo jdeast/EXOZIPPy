@@ -1167,6 +1167,10 @@ class ConfigManager:
         # for the elements of OWNED vectors (adopt_element_owners), so
         # export_solution labels them the way the params file spells them.
         self._owned_display = {}
+        # Params keys naming a STALE label of a labelled owned vector
+        # (_drop_stale_owned_keys), as written and in index form: already
+        # reported there, so ModelAuditor.check_unused_yaml skips them.
+        self.stale_owned_keys = set()
 
         self._broadcast_param_keys = {
             tuple(str(k).split("."))
@@ -2065,12 +2069,19 @@ class ConfigManager:
 
     @staticmethod
     def _owned_element_slots(
-        component_type, param_name, n_elements, names, element_owners
+        component_type,
+        param_name,
+        n_elements,
+        names,
+        element_owners,
+        element_suffixes=None,
     ):
-        """``[(j, k), ...]`` per element of a vector with ``element_owners``:
-        the owning instance's INDEX j and the element's position k among that
-        instance's elements.  Raises on owners that do not match the vector
-        or the instance names -- both are the component's own bookkeeping."""
+        """``[(j, label), ...]`` per element of a vector with
+        ``element_owners``: the owning instance's INDEX j and the element's
+        label among that instance's elements -- its position k as a string,
+        or its ``element_suffixes`` entry when the vector declares one.
+        Raises on owners or suffixes that do not match the vector or the
+        instance names -- all three are the component's own bookkeeping."""
         owners = [str(o) for o in element_owners]
         names = [str(n) for n in (names or [])]
         where = f"{component_type}.{param_name}"
@@ -2085,12 +2096,36 @@ class ConfigManager:
                 f"{where}: element_owners {unknown} are not instances of "
                 f"'{component_type}' ({names})"
             )
-        return [
-            (names.index(o), owners[:e].count(o)) for e, o in enumerate(owners)
-        ]
+        if element_suffixes is None:
+            labels = [str(owners[:e].count(o)) for e, o in enumerate(owners)]
+        else:
+            labels = [str(x) for x in element_suffixes]
+            if len(labels) != n_elements:
+                raise ValueError(
+                    f"{where}: element_suffixes names {len(labels)} elements "
+                    f"but the vector has {n_elements}"
+                )
+            bad = [x for x in labels if not re.fullmatch(r"[A-Za-z0-9]+", x)]
+            if bad:
+                raise ValueError(
+                    f"{where}: element_suffixes {bad} are not letters and "
+                    f"digits only"
+                )
+            pairs = list(zip(owners, labels))
+            if len(set(pairs)) != len(pairs):
+                raise ValueError(
+                    f"{where}: element_suffixes repeat a label within one "
+                    f"owner: {pairs}"
+                )
+        return [(names.index(o), lab) for o, lab in zip(owners, labels)]
 
     def adopt_element_owners(
-        self, component_type, param_name, names, element_owners
+        self,
+        component_type,
+        param_name,
+        names,
+        element_owners,
+        element_suffixes=None,
     ):
         """Translate the params-file spelling of an OWNED vector's elements
         into the internal element-index form, after stage 3 and before the
@@ -2108,6 +2143,15 @@ class ConfigManager:
         params file (here), ``Parameter.get_display_label`` (results.csv, the
         startup table, the diagnostics), ``export_solution`` and mkparam.
 
+        ``element_suffixes`` (Parameter.element_suffixes) replaces the
+        position k by a label of the element's own -- the planet's per-epoch
+        offsets are ``planet.<name>.ttv_<epoch>``.  Such labels come from the
+        data and the start values, so a key naming a label the owner no
+        longer has is STALE rather than wrong: it is dropped from
+        ``user_params`` with a WARNING naming it and the current labels
+        (JDE 2026-12-04, review 8.5.1), where a positional ``_k`` past the
+        owner's last element still raises.
+
         The owners are unknown when ``ConfigManager`` is constructed (they
         come from the data files' columns, stage 1), which is why this is a
         separate step rather than a branch of ``standardize_param_names``.
@@ -2116,9 +2160,24 @@ class ConfigManager:
         """
         n_elements = len(element_owners)
         slots = self._owned_element_slots(
-            component_type, param_name, n_elements, names, element_owners
+            component_type,
+            param_name,
+            n_elements,
+            names,
+            element_owners,
+            element_suffixes,
         )
-        self._check_owned_spellings(component_type, param_name, names, slots)
+        stale = self._check_owned_spellings(
+            component_type,
+            param_name,
+            names,
+            slots,
+            labelled=element_suffixes is not None,
+        )
+        if stale:
+            self._drop_stale_owned_keys(
+                component_type, param_name, names, slots, stale
+            )
         for e, (j, k) in enumerate(slots):
             user_key = f"{component_type}.{j}.{param_name}_{k}"
             internal = f"{component_type}.{e}.{param_name}"
@@ -2137,8 +2196,48 @@ class ConfigManager:
                     )
                 store[internal] = store.pop(user_key)
 
+    def _drop_stale_owned_keys(
+        self, component_type, param_name, names, owned_slots, stale
+    ):
+        """Remove the STALE keys of a labelled owned vector from
+        ``user_params`` and ``links`` and warn once, naming them and every
+        owner's current labels.  ``stale`` is ``[(raw key, j, label)]``.
+
+        Removed, not left in place: ``finalize_user_params`` registers every
+        unmapped ``user_params`` key as a leaf symbol of the relaxation
+        engine (the trap the ``CLAUDE.md`` invariant on ``user_params``
+        describes), and ``build_model`` would report it again as a key
+        matching no parameter.  The warning is the one report."""
+        for raw, j, label in stale:
+            key = f"{component_type}.{j}.{param_name}_{label}"
+            self.stale_owned_keys.update((raw, key))
+            for store in (self.user_params, self.links):
+                store.pop(key, None)
+        current = {}
+        for j, lab in owned_slots:
+            current.setdefault(str(names[j]), []).append(lab)
+        listed = "; ".join(
+            f"{component_type}.{n}: "
+            + ", ".join(f"{param_name}_{lab}" for lab in labs)
+            for n, labs in current.items()
+        )
+        where = f" in {self.param_file}" if self.param_file else ""
+        logger.warning(
+            "%s%s name(s) no element of '%s.%s' and are IGNORED: %s.  This "
+            "vector's elements are labelled from the data and the start "
+            "values (for a planet's per-epoch offsets: the epoch number "
+            "relative to the start tc), so a label disappears when the data "
+            "or the start ephemeris change.  The current elements are: %s.",
+            ", ".join(repr(k) for k, _, _ in stale),
+            where,
+            component_type,
+            param_name,
+            "re-key them onto the current labels or delete them",
+            listed or "(none)",
+        )
+
     def _check_owned_spellings(
-        self, component_type, param_name, names, owned_slots
+        self, component_type, param_name, names, owned_slots, labelled=False
     ):
         """Refuse every params-file key on an owned vector that does not
         name exactly one of its elements as ``comp.<instance>.param_<k>``.
@@ -2159,6 +2258,11 @@ class ConfigManager:
           * ``comp.<name|i>.param_<k>`` for a column that instance does not
             have -- it would otherwise be silently ignored, prior and all.
 
+        On a ``labelled`` vector (``element_suffixes``) that last case is
+        not refused but RETURNED, as ``[(raw key, j, label)]``: the labels
+        are data-derived, so a key naming a label that no longer exists is
+        stale, and the caller drops it with a warning.
+
         Read off the RAW keys, because ``standardize_param_names`` has
         already folded a name into an index and expanded a broadcast by the
         time ``user_params`` exists.
@@ -2170,9 +2274,14 @@ class ConfigManager:
         }
         valid_idx = set(owned_slots)
         name_to_idx = {str(n): i for i, n in enumerate(names or [])}
-        suffix = re.compile(rf"{re.escape(param_name)}_(\d+)")
+        suffix = re.compile(
+            rf"{re.escape(param_name)}_([A-Za-z0-9]+)"
+            if labelled
+            else rf"{re.escape(param_name)}_(\d+)"
+        )
 
         bad = []
+        stale = []
         for key in sorted(raw_keys):
             parts = key.split(".")
             if parts[0] != component_type:
@@ -2186,10 +2295,18 @@ class ConfigManager:
                 continue
             inst = parts[1]
             j = int(inst) if inst.isdigit() else name_to_idx.get(inst)
-            if m is None or (j, int(m.group(1))) not in valid_idx:
+            if m is None or j is None:
+                bad.append(key)
+                continue
+            label = m.group(1) if labelled else str(int(m.group(1)))
+            if (j, label) in valid_idx:
+                continue
+            if labelled:
+                stale.append((key, j, label))
+            else:
                 bad.append(key)
         if not bad:
-            return
+            return stale
 
         where = f" in {self.param_file}" if self.param_file else ""
         listed = (
@@ -2203,8 +2320,9 @@ class ConfigManager:
             f"{', '.join(repr(k) for k in bad)}{where} cannot be resolved.  "
             f"'{component_type}.{param_name}' does not have one element per "
             f"'{component_type}' entry (detrend coefficients: one per "
-            f"column, over every file), so an element is "
-            f"named by its instance AND its position among that instance's "
+            f"column, over every file; a planet's per-epoch offsets: one "
+            f"per observed epoch), so an element is "
+            f"named by its instance AND its label among that instance's "
             f"elements: '{component_type}.<instance>.{param_name}_<k>' "
             f"(the index form '{component_type}.<i>.{param_name}_<k>' works "
             f"too).  The spelling '{component_type}.<instance>.{param_name}' "

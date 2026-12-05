@@ -797,6 +797,7 @@ def test_an_engine_consumed_key_is_not_reported_but_a_lookalike_typo_is():
 
     class _FakeCM:
         relation_symbol_paths = {"source.0.rho"}
+        stale_owned_keys = set()
 
     class _FakeSystem:
         user_params = {

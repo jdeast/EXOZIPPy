@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path as Path_
 
 import numpy as np
 import pymc as pm
@@ -11,7 +12,7 @@ from exozippy.components.parameterization import (
     mode_manifest,
     pin_unselected,
 )
-from exozippy.config import user_entry
+from exozippy.config import PRECEDENCE_DERIVED_USER, user_entry
 from exozippy.constants import (
     KEPLER_CONST,
     MSUN_TO_MEARTH,
@@ -20,7 +21,8 @@ from exozippy.constants import (
 )
 from exozippy.outputs.prose import get_collector, join_names
 from exozippy.outputs.texutils import latex_escape
-from exozippy.potentials import soft_lower_bound
+from exozippy.potentials import soft_lower_bound, soft_upper_bound
+from exozippy.reporting import caption_phrase as reporting_phrase
 
 from ..orbit.bodies import (
     REMOVED_PLANET_KEYS,
@@ -32,6 +34,7 @@ from ..orbit.orbit import (
     amplitude_constrained_orbits,
     inclination_constrained_orbits,
 )
+from . import epochs as epoch_offsets
 from . import physics
 
 
@@ -212,6 +215,13 @@ class Planet(Component):
     # they leave the radius coordinate in place.
     RATIO_DATA_READERS = ("transit", "rm", "dopptom")
 
+    # The fixed basis each per-epoch offset vector is built from (offsets =
+    # basis @ coeff), a config fact injected by add_parameter, not a
+    # parameter of any component (components/planet/ttv.md).
+    context_dep_names = frozenset(
+        {f"_{kind}_basis" for kind in epoch_offsets.KINDS}
+    )
+
     def __init__(self, config, config_manager):
         super().__init__(config, config_manager)
         self.label = "Planet Parameters"
@@ -248,6 +258,15 @@ class Planet(Component):
         self.min_hill_separation = [
             float(c.get("min_hill_separation", 1.0)) for c in self.config
         ]
+        # Per-epoch transit offsets (review 8.5.1, components/planet/ttv.md):
+        # per planet, {kind: (on, epochs or None)} for ttv / tiv / tdeltav.
+        self.epoch_flags = [
+            epoch_offsets.parse_flags(c, f"{self.prefix}.{nm}")
+            for c, nm in zip(self.config, self.names)
+        ]
+        # {kind: EpochOffsets}, filled at stage 3 for the kinds some planet
+        # carries (_register_epoch_offsets).
+        self.epoch_offsets = {}
 
     @property
     def prefix(self):
@@ -389,7 +408,66 @@ class Planet(Component):
                     "fitvcve. At most one of fitlogq/fitmsini may be true."
                 ),
             },
-        ]
+        ] + cls._epoch_offset_schema()
+
+    @staticmethod
+    def _epoch_offset_schema():
+        """The six per-epoch transit-offset keys (components/planet/ttv.md)."""
+        docs = {
+            "ttv": "a transit timing variation: an additive shift (days) of "
+            "this planet's time within the epoch's window, which moves that "
+            "epoch's transit, occultation and phase curve together",
+            "tiv": "a transit inclination variation: an additive offset in "
+            "COS i (not degrees of i) on top of whatever inclination "
+            "coordinate the orbit samples",
+            "tdeltav": "a transit depth variation: an additive offset in "
+            "DEPTH, p_n = sqrt(p^2 + ddelta_n)",
+        }
+        out = []
+        for kind in epoch_offsets.KINDS:
+            out.append(
+                {
+                    "key": kind,
+                    "kind": "option",
+                    "accepts": [True, False],
+                    "required": False,
+                    "doc": (
+                        f"Fit {docs[kind]}, one per observed transit EPOCH "
+                        f"(not per file), each written "
+                        f"planet.<name>.{kind}_<epoch> with the epoch "
+                        f"relative to the start tc ({kind}_12, {kind}_m3 for "
+                        f"-3).  Only epochs with in-transit data get one.  "
+                        f"When every observed epoch carries it, the "
+                        f"degenerate combinations are removed ("
+                        + (
+                            "zero mean and zero slope in epoch, so tc and the "
+                            "period are the best-fit linear ephemeris; needs "
+                            ">= 3 transits"
+                            if kind == "ttv"
+                            else "zero mean; needs >= 2 transits"
+                        )
+                        + f").  Default False.  Per-epoch results are "
+                        f"written to <prefix>_epochs.csv/.tex."
+                    ),
+                }
+            )
+            out.append(
+                {
+                    "key": f"{kind}_epochs",
+                    "kind": "option",
+                    "accepts": None,
+                    "required": False,
+                    "doc": (
+                        f"Restrict {kind} to these epochs (a list of "
+                        f"integers, relative to the start tc).  Needs "
+                        f"{kind}: true.  The observed epochs left out anchor "
+                        f"the planet-level value, so nothing is projected "
+                        f"out.  An epoch with no in-transit data is skipped "
+                        f"with a warning."
+                    ),
+                }
+            )
+        return out
 
     def build_maps(self):
         """Stage 2: the planet -> host star and planet -> orbit index maps.
@@ -709,6 +787,7 @@ class Planet(Component):
         # and both of these ask radius_consumers.
         self._resolve_radius_parameterization(system, has_orbit)
         self._apply_radius_activity(system)
+        self._register_epoch_offsets(system, has_orbit)
 
     # The planet-local parameters that read `radius` (planet/defaults.yaml):
     # a user prior on any of them is a likelihood term in R_P.
@@ -1553,6 +1632,7 @@ class Planet(Component):
         self._add_radius_prior(system)
         self._add_msini_jacobian(system, orbits)
         self._add_duration_prose(system, orbits)
+        self._add_epoch_offset_barriers(system, orbits)
         # The eccentricity barrier used to live here, on
         # orbits.ecc.value[self.orbit_map] -- i.e. on the node calc_ecc
         # clips at 0.9999, which gave it zero gradient over 21.5% of the
@@ -2212,6 +2292,484 @@ class Planet(Component):
                     p.table_note = self.CHEN_TABLE_NOTE
                 elif self.CHEN_TABLE_NOTE not in p.table_note:
                     p.table_note = p.table_note + "; " + self.CHEN_TABLE_NOTE
+
+    # ------------------------------------------------------------------
+    # Per-epoch transit offsets: TTV, TIV, TdeltaV (review 8.5.1).  The
+    # rulings and their reasons are components/planet/ttv.md; the
+    # bookkeeping is epochs.py.
+    # ------------------------------------------------------------------
+    def _register_epoch_offsets(self, system, has_orbit):
+        """Stage 3: which epochs carry which offset, and their manifest.
+
+        Per planet and kind: the epochs with in-transit data (every
+        component's ``epoch_offset_data``, against the START ephemeris and
+        the planet's start duration -- structural, built once), restricted
+        to ``<kind>_epochs`` when given.  Each kind that some planet carries
+        becomes two manifest entries: the SAMPLED ``<kind>_coeff`` and the
+        DERIVED per-epoch ``<kind>`` (``basis @ coeff``), both owned per
+        planet, the per-epoch one labelled by epoch
+        (``Parameter.element_suffixes``).
+        """
+        self.epoch_offsets = {}
+        if not any(
+            on for flags in self.epoch_flags for on, _ in flags.values()
+        ):
+            return
+        asked = [
+            nm
+            for nm, flags in zip(self.names, self.epoch_flags)
+            if any(on for on, _ in flags.values())
+        ]
+        if not has_orbit or "orbit" not in system.active_components:
+            raise ValueError(
+                f"[{self.prefix}] planet(s) {asked} set ttv/tiv/tdeltav, "
+                f"which offset a TRANSIT per epoch; that needs a Keplerian "
+                f"orbit block naming the planet and transit data."
+            )
+        datasets = []
+        for comp in system.active_components.values():
+            datasets.extend(comp.epoch_offset_data(system))
+        orbit = system.active_components["orbit"]
+        seed = orbit.seeded_timing()
+        orbit_of = np.asarray(self.orbit_map, dtype=int)
+        tc0 = np.asarray(seed.tc, dtype=float)[orbit_of]
+        period0 = np.asarray(seed.period, dtype=float)[orbit_of]
+
+        observed = []
+        for j in range(self.n_elements):
+            if not any(on for on, _ in self.epoch_flags[j].values()):
+                observed.append([])
+                continue
+            _, _, T, tau = orbit.transit_shape_from_seed(system, j, seed)
+            observed.append(
+                epoch_offsets.observed_epochs(
+                    datasets, tc0[j], period0[j], 0.5 * (T + tau)
+                )
+            )
+
+        for kind in epoch_offsets.KINDS:
+            sets = []
+            for j, nm in enumerate(self.names):
+                on, wanted = self.epoch_flags[j][kind]
+                if not on:
+                    sets.append(None)
+                    continue
+                where = f"{self.prefix}.{nm}"
+                es, missing = epoch_offsets.build_epoch_set(
+                    kind, wanted, observed[j], where
+                )
+                if missing:
+                    logger.warning(
+                        "[%s] %s_epochs lists epoch(s) %s with no in-transit "
+                        "data, which get no %s; the epochs with in-transit "
+                        "data (relative to tc %.6f) are %s.",
+                        where,
+                        kind,
+                        missing,
+                        kind,
+                        tc0[j],
+                        observed[j],
+                    )
+                if es is None:
+                    logger.warning(
+                        "[%s] %s: true, but no transit of this planet falls "
+                        "on the data at the start ephemeris (tc %.6f, P "
+                        "%.6f d), so it has no %s parameter.",
+                        where,
+                        kind,
+                        tc0[j],
+                        period0[j],
+                        kind,
+                    )
+                sets.append(es)
+            if all(es is None for es in sets):
+                continue
+            eo = epoch_offsets.EpochOffsets(kind, sets, tc0, period0)
+            self.epoch_offsets[kind] = eo
+            coeff_entry = {
+                "shape": (eo.n_coeffs,),
+                "element_owners": eo.coeff_owners(self.names),
+            }
+            if kind == "ttv":
+                half = [
+                    0.5 * period0[j]
+                    for j, es in enumerate(sets)
+                    if es is not None
+                    for _ in range(es.basis.shape[1])
+                ]
+                coeff_entry["overrides"] = {
+                    "lower": [-h for h in half],
+                    "upper": half,
+                }
+            self.manifest[f"{kind}_coeff"] = coeff_entry
+            self.manifest[kind] = {
+                "expr_key": "default",
+                "force_node": True,
+                "shape": (eo.n_offsets,),
+                "element_owners": eo.owners(self.names),
+                "element_suffixes": eo.labels(),
+            }
+            for j, es in enumerate(sets):
+                if es is None:
+                    continue
+                logger.info(
+                    "[%s.%s] %s on %d epoch(s) %s (relative to tc); %s",
+                    self.prefix,
+                    self.names[j],
+                    kind,
+                    len(es.epochs),
+                    es.epochs,
+                    (
+                        "every observed transit carries one, so "
+                        + (
+                            "their mean and slope are removed (tc and P are "
+                            "the best-fit linear ephemeris)"
+                            if kind == "ttv"
+                            else "their mean is removed"
+                        )
+                        if es.projected
+                        else f"the other observed epochs {sorted(set(es.observed) - set(es.epochs))} anchor it"
+                    ),
+                )
+            self._push_epoch_offset_starts(kind, eo)
+
+    def _push_epoch_offset_starts(self, kind, eo):
+        """The user's per-epoch starts, projected onto the coefficients.
+
+        A user writes epochs (``planet.b.ttv_12: {initval: 0.003}``, and a
+        restart file does too, ``restart_as``), but the sampled coordinate
+        is ``<kind>_coeff``, which no relation ties to the epochs.  So the
+        planet reads those starts (read-only, the three spellings having been
+        folded to ``planet.<j>.<kind>_<label>`` by construction) and pushes
+        ``basis.T @ v`` as a start hint on each coefficient at
+        PRECEDENCE_DERIVED_USER -- a start computed from the user's own
+        numbers.  A start set satisfying the constraints comes back exactly;
+        one that does not is projected, and ``check_user_starts`` reports the
+        difference on the derived epoch, as for any derived parameter.
+
+        A PIN (``sigma: 0``) on an epoch is refused: the element is derived,
+        so the pin could only be a silent no-op.  An epoch whose offset is
+        known is left out of ``<kind>_epochs`` instead.
+        """
+        user = self.config_manager.user_params
+        starts = eo.coeff_offsets()
+        for j, es in enumerate(eo.sets):
+            if es is None:
+                continue
+            values, units = {}, set()
+            for e, lab in zip(es.epochs, es.labels):
+                entry = user_entry(user, f"{self.prefix}.{j}.{kind}_{lab}")
+                if entry is None:
+                    continue
+                where = f"{self.prefix}.{self.names[j]}.{kind}_{lab}"
+                if entry.get("sigma") == 0:
+                    raise ValueError(
+                        f"[{where}] sigma: 0 cannot pin a per-epoch offset: "
+                        f"it is derived from the sampled {kind}_coeff, so "
+                        f"the pin would do nothing.  To hold epoch {e} at "
+                        f"no offset, leave it out of {kind}_epochs (it then "
+                        f"anchors the planet-level value)."
+                    )
+                if entry.get("initval") is None:
+                    continue
+                values[e] = float(np.atleast_1d(entry["initval"])[0])
+                units.add(entry.get("unit"))
+            if not values:
+                continue
+            if len(units) > 1:
+                raise ValueError(
+                    f"[{self.prefix}.{self.names[j]}] the {kind} starts are "
+                    f"written in different units {sorted(map(str, units))}; "
+                    f"one planet's epochs are projected together, so write "
+                    f"them in one unit."
+                )
+            (unit,) = units
+            coeffs = epoch_offsets.project_user_starts(es, values)
+            for m, val in enumerate(coeffs):
+                kwargs = {} if unit is None else {"unit": unit}
+                self.config_manager.add_hint(
+                    f"{self.prefix}.{starts[j] + m}.{kind}_coeff",
+                    float(val),
+                    rank=PRECEDENCE_DERIVED_USER,
+                    **kwargs,
+                )
+
+    def epoch_offset_lookups(self, kind):
+        """The structural epoch map of one kind for a data component's
+        model (``EpochOffsets.lookups``), or None when no planet carries
+        it.  Read by ``Transit._epoch_offsets``."""
+        eo = self.epoch_offsets.get(kind)
+        return None if eo is None else eo.lookups()
+
+    def epoch_offset_free_epoch(self, p_idx):
+        """An epoch of planet ``p_idx`` that carries no offset of any kind
+        (0 when it carries none): where a phased panel draws the
+        planet-level model."""
+        free = [
+            eo.free_epoch(p_idx)
+            for eo in self.epoch_offsets.values()
+            if eo.sets[p_idx] is not None
+        ]
+        return max(free) if free else 0
+
+    def add_parameter(self, model, param_name, system, context_nodes=None):
+        """Inject the fixed basis of a per-epoch offset vector
+        (``_<kind>_basis``, ``EpochOffsets.block_basis``) when that vector is
+        built; every other parameter goes straight to the base."""
+        if param_name in self.epoch_offsets:
+            context_nodes = dict(context_nodes or {})
+            context_nodes.setdefault(
+                f"_{param_name}_basis",
+                pt.as_tensor_variable(
+                    self.epoch_offsets[param_name].block_basis()
+                ),
+            )
+        return super().add_parameter(model, param_name, system, context_nodes)
+
+    def _add_epoch_offset_barriers(self, system, orbits):
+        """Stage 7: keep every varied epoch physical, with a gradient.
+
+        TdeltaV: ``p^2 + ddelta_n >= 0``; TIV: ``-1 <= cos i + dcosi_n <= 1``.
+        The transit model floors both radicands STRICTLY positive
+        (``epochs.RADICAND_FLOOR``) so it stays finite there, and these soft
+        barriers (potentials.py) push a chain back out of the unphysical
+        side -- a floor alone is flat in the radicand.  One term per
+        parameterized epoch.  Plus the modeling-draft sentence for what is
+        fitted, declared here beside the terms it describes.
+        """
+        sentences = []
+        for kind, eo in self.epoch_offsets.items():
+            offsets = getattr(self, kind).value
+            starts = eo.offsets()
+            idx_p, idx_e = [], []
+            for j, es in enumerate(eo.sets):
+                if es is None:
+                    continue
+                for i in range(len(es.epochs)):
+                    idx_p.append(j)
+                    idx_e.append(starts[j] + i)
+            idx_p = np.asarray(idx_p, dtype=int)
+            idx_e = np.asarray(idx_e, dtype=int)
+            if kind == "tdeltav":
+                rad = pt.sqr(self.p.value[idx_p]) + offsets[idx_e]
+                pm.Potential(
+                    f"{self.prefix}.tdeltav_barrier",
+                    pt.sum(
+                        soft_lower_bound(
+                            rad,
+                            0.0,
+                            scale=epoch_offsets.DEPTH_BARRIER_SCALE,
+                        )
+                    ),
+                )
+            elif kind == "tiv":
+                cosi = orbits.cosi.value[self.orbit_map][idx_p]
+                cos_n = cosi + offsets[idx_e]
+                pm.Potential(
+                    f"{self.prefix}.tiv_barrier",
+                    pt.sum(
+                        soft_upper_bound(
+                            cos_n, 1.0, scale=epoch_offsets.COSI_BARRIER_SCALE
+                        )
+                        + soft_lower_bound(
+                            cos_n, -1.0, scale=epoch_offsets.COSI_BARRIER_SCALE
+                        )
+                    ),
+                )
+            names = [
+                latex_escape(self.names[j])
+                for j, es in enumerate(eo.sets)
+                if es is not None
+            ]
+            projected = [es.projected for es in eo.sets if es is not None]
+            what = {
+                "ttv": "a transit timing variation (an additive shift of "
+                "the planet's time within the half period around each "
+                "transit, so the occultation and phase curve of that epoch "
+                "move with it)",
+                "tiv": r"a transit inclination variation (an additive "
+                r"offset in $\cos i$)",
+                "tdeltav": r"a transit depth variation (additive in depth, "
+                r"$p_n = \sqrt{p^2 + \Delta\delta_n}$)",
+            }[kind]
+            text = (
+                f"We fitted {what} for each observed transit epoch of "
+                + join_names(names)
+                + ", sampled as coefficients of a fixed orthonormal basis"
+            )
+            if any(projected):
+                text += (
+                    "; where every observed epoch carries one, the basis "
+                    "excludes "
+                    + (
+                        "a common shift and a shift linear in epoch, so the "
+                        "fitted conjunction time and period are the best-fit "
+                        "linear ephemeris"
+                        if kind == "ttv"
+                        else "a common offset, so the planet-level value is "
+                        "the mean over the transits"
+                    )
+                )
+            sentences.append((kind, text + "."))
+        for kind, text in sentences:
+            get_collector(system).add(
+                text,
+                section="planetary",
+                key=f"{self.prefix}.{kind}",
+                rank=24,
+            )
+
+    def write_reports(self, system, prefix):
+        """``<prefix>_epochs.csv`` and ``<prefix>_epochs.tex``: one row per
+        planet and observed epoch with an offset, never the main table
+        (JDE 2026-12-04).
+
+        Columns: the planet, the epoch (relative to tc), the params-file
+        label, the transit time that epoch implies -- ``tc + E P + TTV``,
+        per draw, so it carries the ephemeris' uncertainty -- and each
+        offset's median and credible interval at the run's width
+        (``exozippy.reporting``).  Values are in the parameters' own user
+        units: ``Parameter.posterior`` already holds user-unit draws
+        (``System.distribute_posterior``).
+
+        The orbit's reported ``tc`` may have been moved by whole periods to
+        its optimal epoch (``Parameter.optimal_epoch_shift``) while the
+        epochs here count from the USER's tc, so the transit time is
+        ``tc_reported + (E - shift) P + TTV``.
+        """
+        if not self.epoch_offsets:
+            return None
+        import csv
+
+        from exozippy.components.parameter import Parameter
+        from exozippy.outputs.texutils import latex_escape as esc
+
+        orbits = system.active_components["orbit"]
+        tc_post = self._draws(orbits.tc)
+        p_post = self._draws(orbits.period)
+        rows = {}
+        for kind, eo in self.epoch_offsets.items():
+            param = getattr(self, kind)
+            draws = self._draws(param)
+            starts = eo.offsets()
+            for j, es in enumerate(eo.sets):
+                if es is None:
+                    continue
+                for i, e in enumerate(es.epochs):
+                    val = draws[starts[j] + i]
+                    key = (j, e)
+                    rows.setdefault(key, {})[kind] = (
+                        Parameter._summarize_array(val)
+                    )
+                    if kind == "ttv":
+                        o = int(self.orbit_map[j])
+                        shift = (
+                            0
+                            if orbits.tc.optimal_epoch_shift is None
+                            else int(orbits.tc.optimal_epoch_shift[o])
+                        )
+                        t_e = tc_post[o] + (e - shift) * p_post[o] + val
+                        rows[key]["time"] = Parameter._summarize_array(t_e)
+        header = [
+            "planet",
+            "epoch",
+            "label",
+            "quantity",
+            "median",
+            "err_minus",
+            "err_plus",
+        ]
+        out_csv = Path_(str(prefix) + "_epochs.csv")
+        with open(out_csv, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            for j, e in sorted(rows):
+                for q, item in rows[(j, e)].items():
+                    summ = item
+                    w.writerow(
+                        [
+                            self.names[j],
+                            e,
+                            epoch_offsets.epoch_label(e),
+                            "transit_time" if q == "time" else q,
+                            repr(summ.median),
+                            repr(summ.err_minus),
+                            repr(summ.err_plus),
+                        ]
+                    )
+        kinds = [k for k in epoch_offsets.KINDS if k in self.epoch_offsets]
+        cols = (["time"] if "ttv" in kinds else []) + kinds
+        heads = {
+            "time": r"$T_C$ (BJD$_{\rm TDB}$)",
+            "ttv": r"TTV (d)",
+            "tiv": r"$\Delta\cos i$",
+            "tdeltav": r"$\Delta\delta$",
+        }
+
+        def cell(item):
+            if item is None:
+                return "--"
+            m, lo, hi = item.format()
+            return f"${m}^{{+{hi}}}_{{-{lo}}}$"
+
+        lines = [
+            r"\begin{deluxetable}{ll" + "c" * len(cols) + "}",
+            r"\tablecaption{Per-epoch transit offsets for "
+            + esc(prefix.stem)
+            + r"}",
+            r"\tablehead{\colhead{Planet} & \colhead{Epoch} & "
+            + " & ".join(rf"\colhead{{{heads[c]}}}" for c in cols)
+            + "}",
+            r"\startdata",
+        ]
+        for j, e in sorted(rows):
+            vals = [cell(rows[(j, e)].get(c)) for c in cols]
+            lines.append(
+                f"{esc(self.names[j])} & {e} & " + " & ".join(vals) + r" \\"
+            )
+        lines += [
+            r"\enddata",
+            r"\tablecomments{Epochs are counted from the conjunction time "
+            r"$T_C$ of the main table; $T_C$ here is that epoch's transit "
+            r"time, $T_C + E\,P + {\rm TTV}$.  Each value is the "
+            + esc(reporting_phrase())
+            + r".}",
+            r"\end{deluxetable}",
+        ]
+        Path_(str(prefix) + "_epochs.tex").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+        logger.info(
+            "[%s] per-epoch transit offsets written to %s and %s_epochs.tex",
+            self.prefix,
+            out_csv,
+            prefix,
+        )
+        return None
+
+    @staticmethod
+    def _draws(param):
+        """``param``'s posterior as ``(n_elements, n_draws)`` user-unit
+        draws (``Parameter.posterior``'s own layout, samples last).  A
+        parameter with no posterior, or one whose draws do not have one row
+        per element, is a bookkeeping error at wrap-up and raises, naming
+        it."""
+        post = param.posterior
+        if post is None:
+            raise ValueError(
+                f"{param.label} has no posterior at wrap-up; the per-epoch "
+                f"table cannot be written."
+            )
+        arr = np.asarray(getattr(post, "values", post), dtype=float)
+        n = param._n_elements()
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        if arr.ndim != 2 or arr.shape[0] != n:
+            raise ValueError(
+                f"{param.label}: posterior shape {arr.shape} is not "
+                f"({n} elements, draws)."
+            )
+        return arr
 
     def plot(self, system, points, filename_prefix="debug"):
         pass

@@ -19,6 +19,7 @@ from exozippy.outputs.texutils import latex_escape
 from .. import ltt
 from ..orbit import physics as orbit_physics
 from ..orbit.bodies import planet_membership
+from ..planet.epochs import RADICAND_FLOOR
 from . import physics, ramp, spline
 
 
@@ -1110,6 +1111,30 @@ class Transit(Instrument):
         tc_p = orbits.tc.value[planets.orbit_map]
         ar_p = planets.ar.value
 
+        # 1c. Per-epoch transit offsets (planet ttv/tiv/tdeltav, review
+        # 8.5.1; components/planet/ttv.md): each (N, N_planets), the offset
+        # of the epoch each row falls in for each planet, zero outside the
+        # parameterized epochs -- or None when no planet carries that kind,
+        # and then nothing below changes (the graph is the one every fit
+        # had before).  The epoch map is structural, from the start
+        # ephemeris, and is read off the row's own timestamp, so every
+        # sub-exposure node of a row shares its row's epoch.
+        dt_obs = self._epoch_offsets(planets, "ttv", t)
+        dci_obs = self._epoch_offsets(planets, "tiv", t)
+        ddel_obs = self._epoch_offsets(planets, "tdeltav", t)
+        tdv_planets = (
+            set()
+            if ddel_obs is None
+            else {
+                j
+                for j, lk in enumerate(planets.epoch_offset_lookups("tdeltav"))
+                if lk is not None
+            }
+        )
+        cosi_p = None
+        if dci_obs is not None:
+            cosi_p = orbits.cosi.value[planets.orbit_map]
+
         # The per-planet transit/occultation geometry (impact
         # parameters and durations) used to be built here as bare
         # Deterministics.  It moved to the planet component in review 8.8.7,
@@ -1246,6 +1271,22 @@ class Transit(Instrument):
             t_grid = t_sub[:, :, None]  # (n_g, k_g, 1)
             nets = []
 
+            # A TTV shifts the planet's TIME within its epoch's window, so
+            # the transit, the occultation and the phase curve of that
+            # epoch all move with it: t -> t - ttv, (n_g, k_g, N_planets).
+            if dt_obs is not None:
+                t_grid = t_grid - dt_obs[rows][:, None, :]
+            # A TIV offsets cos i per row and planet: cos_n = cos i + dcosi,
+            # sin_n = sqrt(1 - cos_n^2) with a STRICTLY positive radicand
+            # floor (the where-trap invariant; the planet's soft barrier
+            # pushes cos_n back inside [-1, 1]).  (n_g, 1, N_planets).
+            sin_i_g, cos_i_g = sin_i, cos_i
+            if dci_obs is not None:
+                cos_i_g = cosi_p[None, None, :] + dci_obs[rows][:, None, :]
+                sin_i_g = pt.sqrt(
+                    pt.maximum(1.0 - pt.sqr(cos_i_g), RADICAND_FLOOR)
+                )
+
             # Light-travel-time correction. The factor depends on WHICH
             # observable is being retarded, not on the timestamps, so one
             # corrected time array cannot serve the whole model (see
@@ -1283,7 +1324,7 @@ class Transit(Instrument):
                     ecc,
                     sinw,
                     cosw,
-                    sin_i,
+                    sin_i_g,
                     a_rel,
                     factor=role_factor,
                     z0=0.0,
@@ -1345,9 +1386,9 @@ class Transit(Instrument):
 
             # (n_g, k_g, N_planets)
             b = pt.sqrt(
-                pt.sqr(r_norm * cos_wf) + pt.sqr(r_norm * sin_wf * cos_i)
+                pt.sqr(r_norm * cos_wf) + pt.sqr(r_norm * sin_wf * cos_i_g)
             )
-            Z = r_norm * sin_wf * sin_i
+            Z = r_norm * sin_wf * sin_i_g
 
             u1_mapped = band.u1.value[obs_band_map[rows]]  # (n_g,)
             if "u2" in band.manifest:
@@ -1379,6 +1420,17 @@ class Transit(Instrument):
                     :, :, p_idx
                 ]  # (n_g, k_g) line-of-sight coord (+ = planet in front of star)
                 r_p = planets.p.value[p_idx]  # scalar R_p/R_*
+                if p_idx in tdv_planets:
+                    # TdeltaV: additive in DEPTH, p_n = sqrt(p^2 + ddelta_n),
+                    # per row, with a STRICTLY positive radicand floor (the
+                    # planet's soft barrier pushes the radicand back above
+                    # zero).  (n_g, 1), broadcast against b_p.
+                    r_p = pt.sqrt(
+                        pt.maximum(
+                            pt.sqr(r_p) + ddel_obs[rows, p_idx],
+                            RADICAND_FLOOR,
+                        )
+                    )[:, None]
 
                 # Limb-darkened flux fraction: 1.0 off-disk, <1.0 during transit.
                 # u1/u2_mapped are (n_g,); add the sub-exposure axis so they
@@ -1458,7 +1510,10 @@ class Transit(Instrument):
             # mixed three time references differing by ~a/c. Un-smeared,
             # so this is a flat (N,) correction, and it costs one Kepler
             # solve per planet only when a stellar term is on.
-            time_star = t
+            # The TTV moves the stellar terms of that epoch too (its window
+            # is the whole half period either side of the transit).
+            t_p = t if dt_obs is None else t - dt_obs[:, p_idx]
+            time_star = t_p
             need_stellar = beam_active or ellip_mapped is not None
             if (
                 need_stellar
@@ -1469,14 +1524,22 @@ class Transit(Instrument):
                 # for the sub-exposure grid; this term is un-smeared and
                 # per planet, so it needs the FLAT scalars -- indexing the
                 # 3-D versions with [p_idx] would slice axis 0 (size 1).
+                sin_i_star = sin_i[0, 0, p_idx]
+                if dci_obs is not None:
+                    sin_i_star = pt.sqrt(
+                        pt.maximum(
+                            1.0 - pt.sqr(cosi_p[p_idx] + dci_obs[:, p_idx]),
+                            RADICAND_FLOOR,
+                        )
+                    )
                 star_corrected, _ = ltt.retarded_time(
-                    t,
+                    t_p,
                     tp[0, 0, p_idx],
                     n[0, 0, p_idx],
                     ecc[0, 0, p_idx],
                     sinw[0, 0, p_idx],
                     cosw[0, 0, p_idx],
-                    sin_i[0, 0, p_idx],
+                    sin_i_star,
                     orbits.a.value[planets.orbit_map][p_idx],
                     factor=ltt_star_factor[p_idx],
                     z0=0.0,
@@ -1488,7 +1551,7 @@ class Transit(Instrument):
                     star_mask = pt.constant(
                         ltt_active[inst_map].astype("float64")
                     )
-                    time_star = pt.where(star_mask > 0.5, star_corrected, t)
+                    time_star = pt.where(star_mask > 0.5, star_corrected, t_p)
 
             # Beaming is diluted the same way thermal/reflect are above --
             # EXOFASTv2 parity: exofast_chi2v2.pro:1517/1556 pass both beam
@@ -1553,7 +1616,46 @@ class Transit(Instrument):
             ramp_obs = pt.ones_like(baseline_obs)
             lc_model = baseline_obs * lc_model
 
+        # The per-row TTV of the last build, for the phased panels (they fold
+        # the data on each row's own epoch time); None without TTVs.
+        self._lc_last_ttv = dt_obs
         return lc_model, pt.stack(planet_terms, axis=1), ramp_obs
+
+    def _epoch_offsets(self, planets, kind, t):
+        """``(N, N_planets)``: each row's per-epoch offset of ``kind`` for
+        each planet (zero outside the parameterized epochs), or None when no
+        planet carries that kind (components/planet/ttv.md).
+
+        The map is ``Planet.epoch_offset_lookups``, structural and built from
+        the START ephemeris: row t belongs to epoch ``round((t - tc0)/P0)``,
+        the half period either side of that transit, and reads its offset
+        through a constant integer table from ``concat([0], offsets)``.  A
+        gather, not a ``pt.where``: an epoch without an offset reads the
+        prepended exact zero.  The same expression serves the data and any
+        plot grid, so the plotted curve is the likelihood's."""
+        lookups = planets.epoch_offset_lookups(kind)
+        if lookups is None:
+            return None
+        padded = pt.concatenate([pt.zeros((1,)), getattr(planets, kind).value])
+        cols = []
+        for lk in lookups:
+            if lk is None:
+                cols.append(pt.zeros_like(t))
+                continue
+            tc0, period0, base, lut = lk
+            epoch = pt.round((t - tc0) / period0, mode="half_to_even")
+            slot = pt.clip(epoch.astype("int32") - base, 0, lut.size - 1)
+            cols.append(padded[pt.as_tensor_variable(lut)[slot]])
+        return pt.stack(cols, axis=1)
+
+    def epoch_offset_data(self, system):
+        """Every light curve's times and half exposure (days): the
+        observations the per-epoch offsets apply to
+        (``Component.epoch_offset_data``)."""
+        return [
+            (self.dataset_times(i), 0.5 * float(self.exptime_s[i]) / 86400.0)
+            for i in range(self.n_elements)
+        ]
 
     def _ramp_profile(self, t, blocks):
         """6. The per-row exponential ramp (EXOFASTv2's FITRAMP), ``(N,)``,
@@ -1660,6 +1762,8 @@ class Transit(Instrument):
         self._lc_physical_node = lc_model
         self._lc_planet_terms_node = planet_terms
         self._lc_ramp_node = ramp_obs
+        # (N_obs, N_planets) per-row TTVs, or None (compile_plotters).
+        self._lc_ttv_node = self._lc_last_ttv
 
         # Detrending: the shared base mechanism (additive here) -- the one
         # place the likelihood meets the trend, inverted onto the plotted
@@ -1808,6 +1912,7 @@ class Transit(Instrument):
         """
         t_input = pt.vector("lc_t_input")
         param_symbols = [p.value for p in system.plot_params]
+        self._lc_ttv_fn = None  # set below when a planet carries TTVs
         planets = getattr(system, "planet", None)
         orbits = getattr(system, "orbit", None)
 
@@ -1846,6 +1951,19 @@ class Transit(Instrument):
                 and terms is not None
                 and ramp_node is not None
                 else None
+            )
+
+            # Each row's TTV, for folding the phased data on its own epoch's
+            # transit time (planet ttv; None without TTVs).
+            ttv_node = getattr(self, "_lc_ttv_node", None)
+            self._lc_ttv_fn = (
+                None
+                if ttv_node is None
+                else pytensor.function(
+                    inputs=param_symbols,
+                    outputs=ttv_node,
+                    on_unused_input="ignore",
+                )
             )
 
         # Per-file GP conditional-mean evaluators (no-op without a gp: key).
@@ -1994,6 +2112,14 @@ class Transit(Instrument):
             # (N_obs,): the fitramp factor at every observation, from the
             # same node (exactly 1.0 on files without a ramp).
             "data_ramp": data_ramp,
+            # (N_obs, N_planets): each row's TTV (planet ttv), subtracted
+            # from its time before folding, so a planet with TTVs folds on
+            # each epoch's own transit; None without TTVs.
+            "data_ttv": (
+                None
+                if self._lc_ttv_fn is None
+                else np.asarray(self._lc_ttv_fn(*param_values))
+            ),
             "grid": {},
         }
 
@@ -2042,8 +2168,14 @@ class Transit(Instrument):
         P_ref = self._point_value(point, system.orbit.period, o_idx)
         tc_ref = self._point_value(point, system.orbit.tc, o_idx)
 
+        # A planet with per-epoch offsets is drawn at an epoch that carries
+        # none (Planet.epoch_offset_free_epoch; 0 for every other planet,
+        # which is the grid every fit had): the planet-level curve, against
+        # data folded on each epoch's own transit (data_ttv below).
+        e_free = planets.epoch_offset_free_epoch(p_idx)
+        t_mid = tc_ref + e_free * P_ref if e_free else tc_ref
         t_model = np.linspace(
-            tc_ref - 0.5 * P_ref, tc_ref + 0.5 * P_ref, self._PLOT_GRID_N
+            t_mid - 0.5 * P_ref, t_mid + 0.5 * P_ref, self._PLOT_GRID_N
         ).astype(np.float64)
         phase_model = ((t_model - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
         time_from_center_model = phase_model * P_ref
@@ -2072,7 +2204,10 @@ class Transit(Instrument):
             - other_terms * ramp_rows
             - shared["extra_signals"][rows]
         ) / norm
-        data_phases = ((self.time[rows] - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
+        t_rows = self.time[rows]
+        if shared.get("data_ttv") is not None:
+            t_rows = t_rows - shared["data_ttv"][rows, p_idx]
+        data_phases = ((t_rows - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
 
         return {
             "P_ref": P_ref,
