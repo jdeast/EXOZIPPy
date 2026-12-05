@@ -176,7 +176,8 @@ FILTER_SETS: Dict[str, List[str]] = {
     ],
     "TESS": ["TESS/TESS.Red"],
     # The full Roman WFI imaging set (master shipped these as a text table
-    # built by make_bc from the downsampled spectra).
+    # built from the downsampled spectra by make_bc.py, an older generator
+    # removed 2026-12).
     "Roman": [
         "Roman/WFI.F062",
         "Roman/WFI.F087",
@@ -548,8 +549,10 @@ def _index_spectra(df_spec: pd.DataFrame) -> pd.DataFrame:
 
 
 # Provenance a column must carry for its existing values to count as
-# already computed by THIS pipeline. A column written by make_bc (the
-# downsampled Zenodo spectra) or converted from the legacy text tables is
+# already computed by THIS pipeline. A column written by another pipeline --
+# e.g. make_bc.py, an older generator removed 2026-12 that used the
+# downsampled Zenodo spectra, whose columns old tables may still hold -- or
+# converted from the legacy text tables is
 # replaced in full rather than extended, so no column ends up mixing two
 # pipelines.
 GENERATOR = "models/NextGen/generate_NextGen_BC_Tables.py"
@@ -651,7 +654,8 @@ def generate_bc_tables(
     cell by cell (write_bc_table), and each table is checkpointed after
     every [Fe/H], so an interrupted run resumes where it stopped.
 
-    A column this pipeline did not write (make_bc, legacy conversion) is
+    A column this pipeline did not write (the removed make_bc.py, legacy
+    conversion) is
     recomputed in full; `overwrite=True` recomputes everything.
 
     feh is the outer loop so each (large) processed-spectra file is read

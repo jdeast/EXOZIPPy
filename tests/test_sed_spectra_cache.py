@@ -76,7 +76,7 @@ def test_the_flux_column_is_parsed_into_arrays(tmp_path):
 
 def test_a_regenerated_table_is_re_read(tmp_path):
     """
-    Given a spectra table regenerated in place (make_bc rewrites these),
+    Given a spectra table regenerated in place (a regenerated grid rewrites these),
     When it is read again,
     Then the new contents come back rather than the cached ones.
     """

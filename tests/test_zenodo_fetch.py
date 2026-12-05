@@ -1,7 +1,7 @@
 """
 Tests for the shared Zenodo fetch-verify-cache core
 (utilities/zenodo.py) and the two wrappers that own asset tables
-(components/sed/make_bc.ensure_model_data, models/MIST/eep_grid).
+(components/sed/plot_spectra.ensure_model_data, models/MIST/eep_grid).
 
 Nothing here touches the network: zenodo._urlretrieve (or, for the one
 test about the helper itself, urlopen) is always monkeypatched.
@@ -900,51 +900,46 @@ def test_concurrent_fetches_into_one_tree_without_the_cache(
 # --- the two wrappers -----------------------------------------------------
 
 
-def test_make_bc_warns_about_downsampling_only_when_it_really_fetches(
-    tmp_path, monkeypatch, caplog
+def test_plot_spectra_fetch_lands_under_bcs_and_is_a_noop_when_cached(
+    tmp_path, monkeypatch
 ):
     """
-    Given the NextGen spectra are missing and then cached,
+    Given the plotting spectra are missing and then cached,
     When ensure_model_data runs twice,
-    Then the downsampling warning is emitted on the fetch and not on the
-    cache hit, and the file lands under {model}/BCs/.
+    Then the first call downloads the file into {model}/BCs/ and the
+    second downloads nothing.
     """
     # ARRANGE
-    from exozippy.components.sed import make_bc
+    from exozippy.components.sed import plot_spectra
 
     payload = b"hello"
-    monkeypatch.setattr(make_bc, "_MODEL_DATA", {"M": _fake_assets(payload)})
-    monkeypatch.setattr(make_bc, "_warned_models", set())
+    calls = []
     monkeypatch.setattr(
-        zenodo,
-        "_urlretrieve",
-        lambda url, dest: Path(dest).write_bytes(payload),
+        plot_spectra, "_MODEL_DATA", {"M": _fake_assets(payload)}
     )
 
+    def fake_retrieve(url, dest):
+        calls.append(url)
+        Path(dest).write_bytes(payload)
+
+    monkeypatch.setattr(zenodo, "_urlretrieve", fake_retrieve)
+
     # ACT
-    with caplog.at_level("WARNING"):
-        make_bc.ensure_model_data("M", tmp_path)
-    first = [r for r in caplog.records if "DOWNSAMPLED" in r.getMessage()]
-    caplog.clear()
-    with caplog.at_level("WARNING"):
-        make_bc.ensure_model_data("M", tmp_path)
-    second = [r for r in caplog.records if "DOWNSAMPLED" in r.getMessage()]
+    plot_spectra.ensure_model_data("M", tmp_path)
+    first = len(calls)
+    plot_spectra.ensure_model_data("M", tmp_path)
 
     # ASSERT
-    assert len(first) == 1
-    assert second == []
+    assert first == 1
+    assert len(calls) == 1
     assert (tmp_path / "M" / "BCs" / "f.csv").read_bytes() == payload
 
 
-def test_mist_grid_fetch_does_not_emit_the_spectra_warning(
-    tmp_path, monkeypatch, caplog
-):
+def test_mist_grid_fetch_lands_in_the_grid_dir(tmp_path, monkeypatch):
     """
     Given the MIST EEP grid is missing,
     When ensure_eep_grid runs,
-    Then it downloads through the same core but says nothing about
-    downsampled spectra -- that warning is about the NextGen spectra
-    specifically, not about Zenodo fetches in general.
+    Then it downloads through the same core into EEP_GRID_DIR.
     """
     # ARRANGE
     from exozippy.models.MIST import eep_grid
@@ -960,13 +955,11 @@ def test_mist_grid_fetch_does_not_emit_the_spectra_warning(
     )
 
     # ACT
-    with caplog.at_level("WARNING"):
-        path = eep_grid.ensure_eep_grid()
+    path = eep_grid.ensure_eep_grid()
 
     # ASSERT
     assert path == tmp_path / "afe_p0_vvcrit0.0.grid.parquet"
     assert path.read_bytes() == payload
-    assert not [r for r in caplog.records if "DOWNSAMPLED" in r.getMessage()]
 
 
 def test_the_mist_grid_shares_the_machine_cache_too(

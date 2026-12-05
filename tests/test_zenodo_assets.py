@@ -72,11 +72,11 @@ def test_the_consumers_read_their_pins_from_the_registry():
     When their asset tables are inspected,
     Then each is exactly what the registry holds for its record.
     """
-    from exozippy.components.sed import make_bc
+    from exozippy.components.sed import plot_spectra
     from exozippy.models.MIST import eep_grid
     from exozippy.models.NextGen import bc_tables
 
-    assert make_bc._MODEL_DATA == {
+    assert plot_spectra._MODEL_DATA == {
         "NextGen": zenodo_assets.assets("nextgen_spectra")
     }
     # the grids only: the record's MANIFEST.txt is not fetched

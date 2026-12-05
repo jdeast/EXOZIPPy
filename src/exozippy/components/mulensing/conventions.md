@@ -1087,7 +1087,7 @@ inequivalent things it can mean, and for a filter as wide as Roman's W149 (`F146
 
 - **Monochromatic**: `A_band = A_V * k(lambda_band) / k(V)`, the reddening law evaluated at
   one wavelength. Ratios between bands are then fixed, independent of `A_V`.
-- **Integrated** (what `make_bc.py` does, and what a real measurement is): redden the
+- **Integrated** (what the BC-table generator, `models/NextGen/bolometric_correction.py`, does, and what a real measurement is): redden the
   spectrum, push it through the passband, take the magnitude difference. As `A_V` rises the
   band's blue wing is extinguished away, the band's own effective wavelength drifts red, and
   `dA_band/dA_V` therefore FALLS -- 0.272 near `A_V = 0` to 0.212 at `A_V = 10` for `F146`.
