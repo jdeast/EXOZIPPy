@@ -3,8 +3,9 @@ SED's fitted-R_V law built on it (CCM89 + O'Donnell 94 joined to a near-IR
 power law of free exponent, review 8.9.2; at the end of this module).
 
 ONE READER OF models/extinction_law.ascii, because there were three and
-they had already started to differ in convention.  make_bc.py applies it
-to spectra and sed/plot.py draws it.  It is no longer run BACKWARDS: the
+they had already started to differ in convention.  At the time an older
+BC generator, make_bc.py (removed 2026-12), applied it to spectra and
+sed/plot.py drew it.  It is no longer run BACKWARDS: the
 monochromatic inversions of a measured band extinction into an A_V prior
 (av_from_band_extinction, av_from_colour_excess) were removed with review
 2.9.16(b) -- a published clump extinction is a prior on the red clump's

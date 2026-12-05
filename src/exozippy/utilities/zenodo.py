@@ -1,8 +1,9 @@
 """Fetch-verify-cache core for the large data files we host on Zenodo.
 
 Some of the data EXOZIPPy needs is far too large to ship in the package --
-the NextGen model spectra (~250 MB) that synthesize bolometric corrections
-for filters with no precomputed BC table, the precomputed NextGen BC tables
+the NextGen R = 150 model spectra (~250 MB) the SED figure draws, the
+R = 20000 spectra that synthesize bolometric corrections for filters with
+no precomputed BC table, the precomputed NextGen BC tables
 themselves (~96 MB), the MIST EEP track grid (~128 MB) the evolutionary
 model interpolates, and the Claret limb-darkening tables (~1.5 MB). All are
 git-ignored, fetched on first use, and cached in place.
@@ -14,7 +15,7 @@ This module owns the mechanics; the pins (every record id, file, size and
 md5) live in ``utilities/zenodo_assets.py``, and each caller asks it for the
 files it needs (review 4.9.2). It lives
 under ``utilities/`` rather than inside a component because its callers
-(``components/sed/make_bc.py``, ``models/NextGen/bc_tables.py`` and
+(``components/sed/plot_spectra.py``, ``models/NextGen/bc_tables.py`` and
 ``models/MIST/eep_grid.py``) sit in different trees and a cross-component
 import would be the wrong dependency.
 Uploading (draft, verify, pin the published record) is
@@ -730,8 +731,8 @@ def fetch_assets(
     on_fetch
         Called with the filename immediately before each real download, and
         never when either cache is warm. Callers use it for one-time
-        warnings that only make sense when the asset is genuinely being
-        fetched (see make_bc's downsampling warning). Keep it cheap and
+        messages that only make sense when the asset is genuinely being
+        fetched (see fetch_theoph's download notice). Keep it cheap and
         idempotent.
 
     Raises

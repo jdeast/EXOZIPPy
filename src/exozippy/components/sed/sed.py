@@ -1221,15 +1221,14 @@ class SED(SightLineDust, Component):
         return out
 
     def _ensure_model_data(self):
-        """Fetch the raw model spectra from Zenodo if not already cached.
+        """Fetch the R = 150 plotting spectra from Zenodo if not cached.
 
-        Delegates to make_bc.ensure_model_data so the URL table and the
-        downsampling warning have exactly one home -- this used to be a
-        verbatim copy of it, which is how a warning goes stale. Imported
-        lazily: make_bc pulls in the BC-synthesis stack, which a fit that
-        never generates a table has no reason to load.
+        These serve only the SED figure (plot.Plot); no BC is computed
+        from them. Delegates to plot_spectra.ensure_model_data so the
+        record table has exactly one home -- this used to be a verbatim
+        copy of it, which is how such a table goes stale.
         """
-        from .make_bc import ensure_model_data
+        from .plot_spectra import ensure_model_data
 
         # self.model_root, NOT DEFAULT_MODEL_ROOT: everything else in this
         # component reads the model under the configured root, so fetching

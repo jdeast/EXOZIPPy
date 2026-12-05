@@ -165,7 +165,6 @@
     "test_logging_policy.py": 43.62,
     "test_ltt.py": 13.8,
     "test_ltt_reporting.py": 297.76,
-    "test_make_bc.py": 6.77,
     "test_mamajek.py": 0.0,
     "test_mamajek_relation.py": 8.02,
     "test_manifest_interpreter.py": 16.34,

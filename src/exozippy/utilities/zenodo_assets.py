@@ -4,7 +4,7 @@ This is the ONE table of what the code fetches from Zenodo: for each record,
 its id, its concept record (the DOI that names "this dataset, any version"),
 what to cite, and for each file its name, size and md5. The download
 machinery is :mod:`exozippy.utilities.zenodo`; the loaders that need a file
-(``components/sed/make_bc.py``, ``models/MIST/eep_grid.py``, ...) ask this
+(``components/sed/plot_spectra.py``, ``models/MIST/eep_grid.py``, ...) ask this
 module for its pin and hand the result to ``zenodo.fetch_assets``. Nothing
 else in the tree may carry a Zenodo size, md5 or record id (review 4.9.2,
 JDE ruling 2026-10-01).
@@ -131,9 +131,9 @@ def _pins(table: Mapping[str, tuple[int, str]]) -> Mapping[str, ZenodoFile]:
 
 RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
     {
-        # NextGen model spectra, resampled to R=150. Consumer:
-        # components/sed/make_bc.py (synthesizing BCs for a filter with no
-        # published table; SED plotting).
+        # NextGen model spectra, resampled to R=150. Consumer: the SED
+        # figure only (fetched by components/sed/plot_spectra.py, read by
+        # components/sed/plot.py); no BC is computed from them.
         "nextgen_spectra": ZenodoRecord(
             record_id=20547997,
             concept_record_id=20547996,
@@ -883,7 +883,7 @@ class RecordPendingError(LookupError):
 # naming it, before anything is downloaded.
 OWNERS: Mapping[str, str] = MappingProxyType(
     {
-        "nextgen_spectra": "exozippy.components.sed.make_bc",
+        "nextgen_spectra": "exozippy.components.sed.plot_spectra",
         "nextgen_bc_tables": "exozippy.models.NextGen.bc_tables",
         "mist_eep_grids": "exozippy.models.MIST.eep_grid",
         "claret_ld_tables": "exozippy.models.Claret.claret_tables",

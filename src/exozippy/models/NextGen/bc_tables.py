@@ -7,8 +7,8 @@ spectra (~250 GB, so the generation happens centrally, never on a user's
 machine). They used to be tracked in git and shipped in the wheel; at ~96 MB
 for fourteen facilities they pushed the wheel past PyPI's 100 MB per-file
 default (PR #349, JDE ruling 2026-10-01), so they are published on Zenodo
-instead and fetched on first use -- exactly like the NextGen spectra
-(``components/sed/make_bc.py``) and the MIST EEP grid (``models/MIST/
+instead and fetched on first use -- exactly like the NextGen plotting
+spectra (``components/sed/plot_spectra.py``) and the MIST EEP grid (``models/MIST/
 eep_grid.py``), through the same ``utilities/zenodo.fetch_assets`` core and
 the same machine-level cache behind it.
 
@@ -34,8 +34,8 @@ Integrity, and why it is STRICTER than the other two assets
 -------------------------------------------------------------
 ``fetch_assets`` re-downloads a destination file whose size is wrong, on
 the reasoning that the only way it got that way is a truncated download.
-That is not true here: ``generate_NextGen_BC_Tables.py`` (and the manual
-``make_bc.py``) MERGE new cells into these very files, so a table that
+That is not true here: ``generate_NextGen_BC_Tables.py``
+MERGES new cells into these very files, so a table that
 differs from the pinned one may be hours of someone's generation work,
 not corruption. So a present table is checked against the pinned size AND
 md5 (once per process) and a mismatch RAISES, naming the file and both
@@ -210,7 +210,7 @@ def _check_present(path: Path, name: str) -> bool:
             f"{path} is not the published {name} (pinned size "
             f"{meta['size']}, md5 {meta['md5']}; record {record_url()}). "
             f"It was most likely regenerated or extended locally "
-            f"(generate_NextGen_BC_Tables.py and make_bc.py merge into it). "
+            f"(generate_NextGen_BC_Tables.py merges into it). "
             f"It is NOT overwritten, because that may be hours of "
             f"generation work. Either publish it as a new version of the "
             f"Zenodo record and update the pins in "

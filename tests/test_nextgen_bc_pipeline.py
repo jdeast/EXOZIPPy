@@ -231,7 +231,7 @@ def test_band_extinction_matches_an_independent_integral_up_to_the_rounded_1086(
     strict=True,
     reason=(
         "BC generator rounds 2.5/ln(10) to 1.086 in tau = A k/k_V / 1.086 "
-        "(bolometric_correction.py and make_bc.py): every applied extinction "
+        "(bolometric_correction.py): every applied extinction "
         "is short by 2.43e-4 relative -- measured A_Ks(Av=1) 3.1e-5 mag, "
         "A_J(Av=6) 4.4e-4 mag, A_W3(Av=6) 6.5e-5 mag below the exact law."
     ),

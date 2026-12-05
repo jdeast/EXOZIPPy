@@ -5,6 +5,7 @@ import logging
 import warnings
 
 import numpy as np
+import pymc as pm
 import pytensor.tensor as pt
 import pytest
 
@@ -2204,10 +2205,16 @@ def test_op_coords_are_the_start_value_not_a_prior_draw():
     ra_deg, dec_deg = system.mulensevent._frozen_op_coords_deg(
         system, source_ndx
     )
-    drawn_deg = float(system.star.ra.value[source_ndx].eval()) * 180.0 / np.pi
+    # Seeded, and several draws: one unseeded draw from the 0.5 deg prior
+    # landed within 1e-3 deg of the start about once in 600 runs (CI flake).
+    drawn_deg = (
+        pm.draw(system.star.ra.value[source_ndx], draws=20, random_seed=0)
+        * 180.0
+        / np.pi
+    )
 
     # Assert
     assert ra_deg == pytest.approx(266.872583333, abs=1e-6)
     assert dec_deg == pytest.approx(-34.7265555556, abs=1e-6)
-    # and the draw really is somewhere else, so this is not a vacuous test
-    assert abs(drawn_deg - ra_deg) > 1e-3
+    # and the draws really are somewhere else, so this is not a vacuous test
+    assert np.max(np.abs(drawn_deg - ra_deg)) > 1e-3

@@ -26,9 +26,9 @@ column, its SVO id and how it was computed (see write_bc_table).
 
 The tables are produced by models/NextGen/generate_NextGen_BC_Tables.py
 (full-resolution spectra); models/NextGen/README.md describes the
-workflow.  make_bc.py can synthesize a column from the downsampled Zenodo
-spectra as a MANUAL development step (scripts/make_bc_tables.py); the
-on-the-fly hook that once called it from build_bc_grid is gone.
+workflow.  An older generator, make_bc.py, synthesized columns from the
+downsampled R = 150 plotting spectra; its on-the-fly hook in build_bc_grid
+was removed 2026-09-28 and the module itself 2026-12.
 
 A column the published tables lack can instead be SYNTHESIZED from the
 published full-resolution spectra, by the same step-2 code that made the
@@ -179,10 +179,10 @@ def synthesize_mist_name(svo_id: str) -> str:
     """Derive a MIST-style BC-column name from an SVO filter ID when the
     alias table has no entry for it, e.g. "Keck/NIRC2.Kp" -> "NIRC2_Kp".
 
-    Used consistently by both the BC-table generator (make_bc.py, which
-    writes columns under this name) and the BC-grid loader (build_bc_grid
-    below, which looks columns up by this name) so an arbitrary SVO
-    filter with no alias-table row round-trips correctly.
+    Used consistently, through resolve_filter_name, by the BC-table
+    writers (which write columns under this name) and the BC-grid loader
+    (build_bc_grid below, which looks columns up by this name) so an
+    arbitrary SVO filter with no alias-table row round-trips correctly.
     """
     return svo_id.split("/")[-1].replace(".", "_")
 
@@ -605,7 +605,8 @@ def write_bc_table(
     if path.exists():
         # Merge into the existing table WITHOUT touching the cells df_new
         # does not compute (they may come from a different pipeline, e.g.
-        # the full-resolution generator vs make_bc's downsampled spectra).
+        # the full-resolution generator vs a column an older generator,
+        # make_bc.py -- removed 2026-12 -- built from downsampled spectra).
         df_old = _canonical_keys(read_bc_table(path))
         old_meta = df_old.attrs.get("meta", {})
         old_filters_meta = old_meta.get("filters", {})
@@ -1033,10 +1034,10 @@ def _refuse_missing(facility, svo_names, model, detail, model_root=None):
     synthesized-column cache cover.
 
     The grid build never synthesizes anything itself.  On-the-fly synthesis
-    from the R = 150 plotting spectra (make_bc.py, the
-    `generate_missing_facility` hook that used to live here) was DISABLED on
-    2026-09-28 (JDE): a column from the downsampled spectra is ~2 percent
-    wrong, larger than most surveys' photometric errors.  What exists since
+    from the R = 150 plotting spectra (an older generator, make_bc.py,
+    removed 2026-12, via the `generate_missing_facility` hook that used to
+    live here) was DISABLED on 2026-09-28 (JDE): a column from the
+    downsampled spectra is ~2 percent wrong, larger than most surveys' photometric errors.  What exists since
     is synthesis from the published FULL-RESOLUTION spectra, by the code
     that made the published columns (models/NextGen/bc_synthesis.py) -- and
     the SED runs it, before this build, for a band filter whose flux some
