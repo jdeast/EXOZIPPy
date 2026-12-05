@@ -1253,6 +1253,20 @@ class Parameter:
     # A manifest option, declared at stage 3 (Instrument.
     # _detrend_manifest_entry); component-set, never a user's.
     element_owners: Optional[Sequence[str]] = None
+    # Per element: the SUFFIX that names it among its owner's elements, in
+    # place of its position k -- for a vector whose elements carry a
+    # meaningful label of their own.  The live case is the planet's
+    # per-epoch transit offsets (`planet.ttv`/`tiv`/`tdeltav`), whose
+    # elements are named by their epoch relative to the user's `tc`
+    # (`planet.b.ttv_12`, `planet.b.ttv_m3`; components/planet/ttv.md).
+    # Requires `element_owners`; one label per element, unique per owner,
+    # letters and digits only (every path parser splits on `.`, the owned
+    # spelling on the last `_`).  A params-file key naming a label the
+    # vector no longer has is STALE (the labels come from the data and the
+    # start ephemeris) and is dropped with a warning rather than refused
+    # (ConfigManager.adopt_element_owners).  A manifest option, component-
+    # set, never a user's.
+    element_suffixes: Optional[Sequence[str]] = None
     # Prior terms added from OUTSIDE this Parameter -- a component's
     # pm.Potential -- declared via add_prior_contribution so the reported
     # tables can describe them. See PriorContribution.
@@ -1640,7 +1654,8 @@ class Parameter:
     def owner_slot(self, index):
         """``(owner, k, n)`` for element ``index`` of a vector with
         ``element_owners``: the owning instance's name, the element's
-        position among that instance's elements, and their count.  None when
+        position among that instance's elements (or its label, when the
+        vector declares ``element_suffixes``), and their count.  None when
         the elements are one per instance."""
         if self.element_owners is None:
             return None
@@ -1651,6 +1666,14 @@ class Parameter:
                 f"but the parameter has {self._n_elements()}"
             )
         owner = owners[index]
+        if self.element_suffixes is not None:
+            suffixes = [str(x) for x in self.element_suffixes]
+            if len(suffixes) != len(owners):
+                raise ValueError(
+                    f"{self.label}: element_suffixes names {len(suffixes)} "
+                    f"elements but the parameter has {len(owners)}"
+                )
+            return owner, suffixes[index], owners.count(owner)
         return owner, owners[:index].count(owner), owners.count(owner)
 
     def _owned_symbol(self, index, with_owner):

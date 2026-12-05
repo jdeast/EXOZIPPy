@@ -39,6 +39,7 @@ from exozippy.trace_meta import (
     report_only_vars,
     restart_aliases,
     trace_element_owners,
+    trace_element_suffixes,
 )
 from exozippy.yamlio import load_yaml
 
@@ -1024,6 +1025,9 @@ def write_param_file(
     # accepts for it (#440; the old `comp.<name_i>.param` named instance i,
     # i.e. another file, and now raises).
     owners_map = trace_element_owners(idata)
+    # ...and of those, the ones whose elements carry a label of their own in
+    # place of the position k (a planet's per-epoch offsets: `ttv_<epoch>`).
+    suffixes_map = trace_element_suffixes(idata)
 
     for var_name in sampled_vars:
         comp_key, param = var_name.rsplit(".", 1)
@@ -1046,6 +1050,11 @@ def write_param_file(
         instance_names = _get_instance_names(config, comp_key)
         roles = element_roles.get(var_name, {})
         writable = roles.get("sampled")
+        # An aliased variable's elements are the SOURCE's (written under its
+        # name), so the source's owners and labels name them: a planet's
+        # per-epoch `ttv` is written for the sampled `ttv_coeff`, and the two
+        # do not even have the same length.
+        owned_name = source_name
 
         for i in range(n_elements):
             if writable is not None and not (
@@ -1056,21 +1065,31 @@ def write_param_file(
             mv = mv_list[0]
             key_param = param
             key_idx = i
-            if var_name in owners_map:
-                owners = owners_map[var_name]
+            if owned_name in owners_map:
+                owners = owners_map[owned_name]
                 if (
                     len(owners) != n_elements
                     or owners[i] not in instance_names
                 ):
                     raise ValueError(
                         f"mkparam: the trace's element owners for "
-                        f"{var_name!r} ({owners}) do not match its "
+                        f"{owned_name!r} ({owners}) do not match its "
                         f"{n_elements} elements and the config's "
                         f"'{comp_key}' instances {instance_names}"
                     )
                 name = owners[i]
                 key_idx = instance_names.index(name)
-                key_param = f"{param}_{owners[:i].count(name)}"
+                if owned_name in suffixes_map:
+                    labels = suffixes_map[owned_name]
+                    if len(labels) != n_elements:
+                        raise ValueError(
+                            f"mkparam: the trace's element suffixes for "
+                            f"{owned_name!r} ({labels}) do not match its "
+                            f"{n_elements} elements"
+                        )
+                    key_param = f"{param}_{labels[i]}"
+                else:
+                    key_param = f"{param}_{owners[:i].count(name)}"
                 out_key = f"{comp_key}.{name}.{key_param}"
             elif instance_names:
                 name = instance_names[i] if i < len(instance_names) else str(i)

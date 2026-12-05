@@ -1451,7 +1451,25 @@ class Orbit(Component):
             cosi=np.asarray(cosi, dtype=float),
         )
 
+    def seeded_timing(self):
+        """The stage-3 seeds `_seed_timing` describes, computed afresh from
+        `_seeded_tc` and `_seeded_period` -- for a reader that may run
+        BEFORE this orbit's own stage 3 sets `timing_seed` (stage 3 follows
+        the config's key order).  The planet's per-epoch transit offsets
+        number their epochs from these (components/planet/ttv.md)."""
+        shape = (self.n_elements,)
+        return self._seed_timing(
+            self._seeded_tc(shape), self._seeded_period(shape)
+        )
+
     def seeded_transit_shape(self, system, planet_idx):
+        """`transit_shape_from_seed` at this orbit's `timing_seed` (set by
+        its stage 3, `_sampling_epochs`)."""
+        return self.transit_shape_from_seed(
+            system, planet_idx, self.timing_seed
+        )
+
+    def transit_shape_from_seed(self, system, planet_idx, seed):
         """``(orbit index, depth, T, tau)`` of planet ``planet_idx``'s transit
         from the stage-3 seeds (`timing.transit_shape`; days, depth as a
         fraction of the host's flux).
@@ -1485,7 +1503,6 @@ class Orbit(Component):
             p = r_seed
         else:
             p = r_seed if np.isnan(p_seed) else p_seed
-        seed = self.timing_seed
         m_total = self.seeded_group_masses(system, o).sum()
         ar = (
             timing.semimajor_axis_au(seed.period[o], m_total)

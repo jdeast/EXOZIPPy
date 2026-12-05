@@ -55,6 +55,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from exozippy.components.planet.epochs import epoch_label
 from exozippy.config import unit_conversion
 
 # solMass -> jupiterMass, the SAME ratio the Parameter layer reads
@@ -651,9 +652,6 @@ PRIOR_UNSUPPORTED = {
     "(evolutionarymodel 'alpha:' selects a grid instead)",
     "vsini": "map it to orbit.<planet>.vsini by hand if fitting RM",
     "reflect": "reflected-light phase curves are not implemented",
-    "ttv": "per-transit TTVs are not implemented",
-    "tiv": "per-transit inclination variations are not implemented",
-    "tdeltav": "per-transit depth variations are not implemented",
     "chord": "the chord parameterization is not used; set orbit cosi/b",
     "sign": "the vcve sign parameter is not used",
     "logk": "put a prior on orbit.<planet>.K instead",
@@ -661,6 +659,279 @@ PRIOR_UNSUPPORTED = {
     "absks": "put the constraint on mann ks/ks_err instead",
     "phottobary": "photocenter-to-barycenter priors are not implemented",
 }
+
+
+# ----------------------------------------------------------------------
+# Per-epoch transit offsets (TTVS / TIVS / TDELTAVS)
+# ----------------------------------------------------------------------
+
+# EXOZIPPy offset kind -> EXOFASTv2 driver keyword.  The prior names are the
+# kinds themselves (ttv_N, tiv_N, tdeltav_N, N the transit FILE index).
+EPOCH_OFFSET_KINDS = {"ttv": "ttvs", "tiv": "tivs", "tdeltav": "tdeltavs"}
+
+
+def _epoch_flag_matrix(val, keyword, ntran, nplanets):
+    """EXOFASTv2's NTRANSITS x NPLANETS byte array as ``flags[planet][file]``.
+
+    mkss.pro accepts a scalar (every transit, every planet) or exactly
+    ntran*nplanets entries.  An IDL literal lists the FIRST index fastest,
+    so ``[[t0, t1, ...], [t0, t1, ...]]`` is one inner list per PLANET, and a
+    flat list of ntran entries is the one-planet case.  Anything else RAISES,
+    as EXOFASTv2 itself refuses to start.
+    """
+    if val is None:
+        return [[False] * ntran for _ in range(nplanets)]
+    if not isinstance(val, list):
+        return [[bool(val)] * ntran for _ in range(nplanets)]
+    if all(isinstance(v, list) for v in val):
+        rows = val
+    elif nplanets == 1:
+        rows = [val]
+    else:
+        flat = list(val)
+        rows = [flat[j * ntran : (j + 1) * ntran] for j in range(nplanets)]
+        if len(flat) != ntran * nplanets:
+            rows = None
+    if (
+        rows is None
+        or len(rows) != nplanets
+        or any(len(r) != ntran for r in rows)
+        or any(isinstance(v, str) for r in rows for v in r)
+    ):
+        raise ValueError(
+            f"{keyword}={val!r}: EXOFASTv2 needs an NTRANSITS x NPLANETS "
+            f"({ntran} x {nplanets}) array of 0/1 or a scalar"
+        )
+    return [[bool(v) for v in r] for r in rows]
+
+
+def _entry_start(param_entries, path):
+    """The numeric start the converted params give ``path``, else None."""
+    for p, fields, _ in param_entries:
+        if p != path:
+            continue
+        v = fields.get("initval")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+    return None
+
+
+def _planet_ephemeris(param_entries, pn):
+    """(tc, period) starts of planet ``pn`` from the converted priors."""
+    tc = _entry_start(param_entries, f"orbit.{pn}.tc")
+    period = _entry_start(param_entries, f"orbit.{pn}.period")
+    if period is None:
+        logp = _entry_start(param_entries, f"orbit.{pn}.logP")
+        period = None if logp is None else 10.0**logp
+    return tc, period
+
+
+def _file_times(path):
+    """The first (time) column of an EXOFASTv2 transit file."""
+    times = []
+    for line in Path(path).read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            times.append(float(line.split()[0]))
+        except ValueError:
+            continue
+    return times
+
+
+def _translate_epoch_offsets(
+    flag_values, epoch_priors, transits, bands, rvs, planet_names, entries
+):
+    """EXOFASTv2's per-FILE ttv/tiv/tdeltav onto EXOZIPPy's per-EPOCH ones.
+
+    EXOFASTv2 gives each flagged transit FILE one offset; EXOZIPPy gives each
+    flagged planet one offset per observed EPOCH (planet ``ttv: true`` plus
+    an optional ``ttv_epochs:`` list, epochs counted from the planet's tc).
+    The map is 1:1 when a file's times fall in one epoch of that planet,
+    which is how EXOFASTv2 fits are set up; a file that spans several epochs
+    gets one offset PER epoch here, with a warning.  When every transit file
+    is flagged, the epoch list is left out (every observed epoch carries
+    the offset, and EXOZIPPy then projects out the degenerate directions).
+
+    Priors convert to the EXOZIPPy coordinate: ``ttv_N`` is already a time
+    shift in days; ``tiv_N`` is added to the inclination in RADIANS by
+    EXOFASTv2 but to cos(i) here, so it becomes cos(i + tiv) - cos(i) at the
+    planet's cosi (or inclination) start; ``tdeltav_N`` is added to Rp/R*
+    by EXOFASTv2 (exofast_chi2v2.pro: ``p + tdeltav``) but to the depth
+    here, so it becomes (p + tdeltav)^2 - p^2 at the planet's p start.
+    Widths propagate to first order.  A prior that cannot be placed (no
+    single epoch, no start to convert at) is dropped with a warning.
+
+    Returns ``{planet: {kind: [epochs] or None}}`` for the planet blocks.
+    """
+    ntran, nplanets = len(transits), len(planet_names)
+    out = {}
+    if not ntran or not nplanets:
+        for kind, keyword in EPOCH_OFFSET_KINDS.items():
+            if flag_values.get(kind) is not None:
+                info(f"'{keyword}' is moot: no transit data or no planet")
+        for p in epoch_priors:
+            warn(f"prior '{p['name']}_{p['index']}' dropped: no transit data")
+        return out
+    flags = {
+        kind: _epoch_flag_matrix(flag_values.get(kind), kw, ntran, nplanets)
+        for kind, kw in EPOCH_OFFSET_KINDS.items()
+    }
+    ephem = {pn: _planet_ephemeris(entries, pn) for pn in planet_names}
+    times = {}
+
+    def file_epochs(i, pn):
+        tc, period = ephem[pn]
+        if tc is None or period is None:
+            return None
+        if i not in times:
+            f = transits[i]["file"]
+            times[i] = _file_times(f) if Path(f).exists() else []
+        return sorted({round((t - tc) / period) for t in times[i]})
+
+    # (kind, file index) -> (planet, epoch) for the prior translation
+    placed = {}
+    all_epochs = {}  # (kind, planet) -> every epoch its flagged files hold
+    for kind in EPOCH_OFFSET_KINDS:
+        for j, pn in enumerate(planet_names):
+            row = flags[kind][j]
+            if not any(row):
+                continue
+            epochs, unplaced = set(), []
+            for i, on in enumerate(row):
+                if not on:
+                    continue
+                es = file_epochs(i, pn)
+                if not es:
+                    unplaced.append(transits[i]["name"])
+                    continue
+                if len(es) > 1:
+                    warn(
+                        f"{EPOCH_OFFSET_KINDS[kind]}: transit file "
+                        f"{transits[i]['name']} spans epochs {es} of planet "
+                        f"{pn}; EXOFASTv2 gave the file ONE {kind}, EXOZIPPy "
+                        "gives each observed epoch its own"
+                    )
+                else:
+                    placed[(kind, i)] = (pn, es[0])
+                epochs.update(es)
+            if unplaced:
+                warn(
+                    f"{EPOCH_OFFSET_KINDS[kind]}: no epoch of planet {pn} "
+                    f"for transit file(s) {unplaced} (no tc/period start or "
+                    f"no readable file); planet {pn} gets {kind}: true on "
+                    "EVERY observed epoch -- check it, or add "
+                    f"{kind}_epochs: [...] by hand"
+                )
+                out.setdefault(pn, {})[kind] = None
+                continue
+            listed = None if all(row) else sorted(epochs)
+            all_epochs[(kind, pn)] = sorted(epochs)
+            out.setdefault(pn, {})[kind] = listed
+            info(
+                f"{EPOCH_OFFSET_KINDS[kind]} for planet {pn} -> {kind}: true"
+                + ("" if listed is None else f", {kind}_epochs: {listed}")
+            )
+
+    emitted = {}  # params path -> the prior that wrote it
+    for p in epoch_priors:
+        kind = p["name"]
+        label = f"{kind}_{p['index']}"
+        if not _reindex_from_section(p, "transit", transits, bands, rvs):
+            continue
+        i = p["index"]
+        if i >= ntran or (kind, i) not in placed:
+            warn(
+                f"prior '{label}' dropped: transit file {i} has no single "
+                f"epoch of a planet with {EPOCH_OFFSET_KINDS[kind]} set"
+            )
+            continue
+        pn, epoch = placed[(kind, i)]
+        if p.get("link"):
+            warn(f"linked prior '{label}' dropped: add the tie by hand")
+            continue
+        start = p["start"] if p["start"] is not None else p["value"]
+        value, width = p["value"], p["width"]
+        comment = f"{label} (transit {transits[i]['name']}, epoch {epoch})"
+        if kind == "tiv":
+            cosi = _entry_start(entries, f"orbit.{pn}.cosi")
+            if cosi is None:
+                inc = _entry_start(entries, f"orbit.{pn}.inc")
+                cosi = None if inc is None else math.cos(math.radians(inc))
+            if cosi is None:
+                warn(
+                    f"prior '{label}' dropped: EXOFASTv2's tiv is in i "
+                    "(radians), EXOZIPPy's in cos(i), and planet "
+                    f"{pn} has no cosi/inclination start to convert at"
+                )
+                continue
+            inc0 = math.acos(cosi)
+
+            def conv(x, inc0=inc0, cosi=cosi):
+                return math.cos(inc0 + x) - cosi
+
+            deriv = abs(math.sin(inc0 + value))
+            comment += f"; EXOFASTv2 di = {value:.6g} rad -> dcos(i)"
+        elif kind == "tdeltav":
+            p0 = _entry_start(entries, f"planet.{pn}.p")
+            if p0 is None:
+                warn(
+                    f"prior '{label}' dropped: EXOFASTv2's tdeltav is "
+                    "added to Rp/R*, EXOZIPPy's to the depth, and planet "
+                    f"{pn} has no p start to convert at"
+                )
+                continue
+
+            def conv(x, p0=p0):
+                return (p0 + x) ** 2 - p0**2
+
+            deriv = abs(2.0 * (p0 + value))
+            comment += f"; EXOFASTv2 dp = {value:.6g} -> d(depth)"
+        else:
+
+            def conv(x):
+                return x
+
+            deriv = 1.0
+        fields = {}
+        if width is not None and width > 0:
+            fields["mu"] = conv(value)
+            fields["sigma"] = width * deriv
+            fields["initval"] = conv(start)
+        elif width is not None and width == 0:
+            # A pinned offset: EXOZIPPy has no per-epoch pin (planet.py
+            # raises on sigma: 0); a pin at ZERO is the epoch left out of
+            # <kind>_epochs, which is written so.  A nonzero pin has no
+            # equivalent.
+            if value != 0 or (kind, pn) not in all_epochs:
+                warn(
+                    f"prior '{label}' dropped: it pins the offset at "
+                    f"{value!r}, and EXOZIPPy cannot pin one epoch's {kind}"
+                )
+                continue
+            kept = [e for e in all_epochs[(kind, pn)] if e != epoch]
+            all_epochs[(kind, pn)] = kept
+            out[pn][kind] = kept
+            info(
+                f"prior '{label}' pins the offset at 0 -> epoch {epoch} "
+                f"left out of planet {pn}'s {kind}_epochs"
+            )
+            continue
+        else:
+            fields["initval"] = conv(start)
+        path = f"planet.{pn}.{kind}_{epoch_label(epoch)}"
+        if path in emitted:
+            warn(
+                f"prior '{label}' dropped: transit {transits[i]['name']} "
+                f"sees the same epoch {epoch} of planet {pn} as "
+                f"{emitted[path]}, which EXOZIPPy gives ONE {kind}; the "
+                "first prior is kept"
+            )
+            continue
+        emitted[path] = label
+        entries.append((path, fields, comment))
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -846,9 +1117,6 @@ UNSUPPORTED_KEYWORDS = {
     "fitbeam": "Doppler beaming is not implemented",
     "fitellip": "ellipsoidal variations are not implemented",
     "fitphase": "phase-curve fitting is not implemented",
-    "ttvs": "per-transit TTVs are not implemented",
-    "tivs": "per-transit inclination variations are not implemented",
-    "tdvs": "per-transit depth variations are not implemented",
     "fitlogmp": "log-mass sampling is not a user knob in EXOZIPPy",
     "fluxfile": "EXOFASTv2 flux files are not supported; convert the "
     "photometry to a .sed.yaml by hand",
@@ -949,6 +1217,12 @@ def convert(pro_path, outdir, base, priorfile_override=None):
         # u1_N/u2_N index that order. IDL's sort is bytewise, as Python's
         # is on these ASCII names, so e.g. 'Sloang' < 'TESS'.
         bands = sorted({t["band"] for t in transits})
+
+    # TTVS/TIVS/TDELTAVS: NTRANSITS x NPLANETS flags (mkss.pro), translated
+    # with the priors (_translate_epoch_offsets), which need the starts.
+    epoch_flag_values = {
+        kind: take(keyword) for kind, keyword in EPOCH_OFFSET_KINDS.items()
+    }
 
     rvs = []  # dicts: name, file(Path)
     rvpath = take("rvpath")
@@ -1282,6 +1556,7 @@ def convert(pro_path, outdir, base, priorfile_override=None):
     param_entries = []  # (path, fields, comment)
     mann_ks = {}  # star index -> (ks, ks_err, ks_offset_initval)
     ld_priors = {}  # band name -> {"u1": prior, "u2": prior}
+    epoch_priors = []  # ttv_N / tiv_N / tdeltav_N, translated after the loop
 
     # Links go last, so a target's own prior has been re-pointed (by its
     # section header) before a link to it is resolved.
@@ -1334,6 +1609,12 @@ def convert(pro_path, outdir, base, priorfile_override=None):
                     "appks prior has no width; mann needs ks + ks_err -- "
                     "falling back to ks: synthetic"
                 )
+            continue
+        if name in EPOCH_OFFSET_KINDS:
+            # Per-transit-FILE in EXOFASTv2, per-EPOCH in EXOZIPPy: these
+            # need the file's epoch and the planet's start ephemeris, so
+            # they are translated after the loop (_translate_epoch_offsets).
+            epoch_priors.append(p)
             continue
         if name in PRIOR_UNSUPPORTED:
             warn(f"prior '{name}' dropped: {PRIOR_UNSUPPORTED[name]}")
@@ -1457,6 +1738,15 @@ def convert(pro_path, outdir, base, priorfile_override=None):
         param_entries.append((path, fields, comment))
 
     _translate_ld_priors(ld_priors, param_entries)
+    planet_epoch_flags = _translate_epoch_offsets(
+        epoch_flag_values,
+        epoch_priors,
+        transits,
+        bands,
+        rvs,
+        planet_names,
+        param_entries,
+    )
 
     # circular=[..]: a circular orbit is spelled as BOTH secosw and sesinw
     # pinned at zero (sigma: 0, initval: 0); that supersedes any start the
@@ -1584,6 +1874,7 @@ def convert(pro_path, outdir, base, priorfile_override=None):
         pro_path=pro_path,
         trend=trend,
         static_pairs=static_pairs,
+        planet_epoch_flags=planet_epoch_flags,
     )
     (outdir / f"{base}.yaml").write_text(config_text)
 
@@ -1924,6 +2215,7 @@ def _emit_config(
     pro_path,
     trend=None,
     static_pairs=(),
+    planet_epoch_flags=None,
 ):
     L = []
     # File NAMES, as the params and sed headers already write them: the
@@ -1991,6 +2283,12 @@ def _emit_config(
     # (one spelling); the planet carries no index of its own.
     for p in planet_names:
         L.append(f'  - name: "{p}"')
+        for kind, epochs in (planet_epoch_flags or {}).get(p, {}).items():
+            L.append(f"    {kind}: true")
+            if epochs is not None:
+                L.append(
+                    f"    {kind}_epochs: [{', '.join(str(e) for e in epochs)}]"
+                )
     L.append("")
 
     L.append("orbit:")

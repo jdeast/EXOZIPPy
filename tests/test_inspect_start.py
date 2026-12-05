@@ -410,7 +410,10 @@ def test_orbit_n_is_the_only_shipped_not_for_tables_parameter():
     When print_to_table: false is counted,
     Then orbit.n, star.rv_dust, redclump.rv_dust (copies of sed.rv_dust
       outside the near/far split) and sed.dust_z (the dust profile's shape
-      coordinates, results.csv only: review 8.9.8) are the only users -- so
+      coordinates, results.csv only: review 8.9.8) and the planet's
+      per-epoch transit offsets (ttv/tiv/tdeltav and their coefficients,
+      one row per epoch in their own <prefix>_epochs table, off unless a
+      planet asks for them: review 8.5.1) are the only users -- so
       wiring the flag
       into the startup table changes no shipped table today (star.rv_dust
       exists only under sed.fit_rv_dust, which no shipped example uses; it
@@ -430,7 +433,7 @@ def test_orbit_n_is_the_only_shipped_not_for_tables_parameter():
         if "print_to_table: false" in path.read_text()
     )
 
-    assert users == ["orbit", "redclump", "sed", "star"]
+    assert users == ["orbit", "planet", "redclump", "sed", "star"]
 
 
 # ---------------------------------------------------------------------------

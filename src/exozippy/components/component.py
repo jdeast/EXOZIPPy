@@ -716,6 +716,42 @@ class Component(ABC):
         """
         return {}
 
+    def epoch_offset_data(self, system):
+        """Stage 3: the observations whose model reads the planets'
+        per-epoch transit offsets (``planet`` ``ttv``/``tiv``/``tdeltav``,
+        review 8.5.1; ``components/planet/ttv.md``).
+
+        Returns ``[(times, half_exposure_days), ...]``, one pair per
+        dataset: its times in BJD_TDB days, as its model evaluates them, and
+        half its exposure time (0 for an instantaneous one).  The planet asks
+        every component at ITS stage 3 which epochs carry in-transit data:
+        only those get a parameter.  The answer must come from stage-1 state
+        (the data are read by then).  A component that declares data here
+        must apply the offsets in its model (``Planet.epoch_offset_lookups``
+        is the structural map; the transit light curve is the one consumer,
+        ``Transit._epoch_offsets``) -- RVs are deliberately NOT shifted
+        (JDE 2026-12-04).  The default -- data no offset applies to --
+        returns ``[]``.
+        """
+        return []
+
+    def write_reports(self, system, prefix):
+        """Wrap-up: write this component's OWN result files, beside the
+        main table and ``<prefix>_results.csv``, once
+        ``System.distribute_posterior`` has given every Parameter its draws.
+
+        For results that do not belong in the one-row-per-element parameter
+        table -- the planet's per-epoch transit offsets are one row per
+        observed EPOCH, with the transit time each implies
+        (``<prefix>_epochs.csv``/``.tex``, ``components/planet/ttv.md``).
+        ``prefix`` is the run's output prefix (a ``Path``).  Called from
+        ``outputs.report_pipeline.build_mode_reports`` for every active
+        component; a failure there is caught, logged and named, like the
+        other reports the pipeline writes after the trace is saved.  The
+        default writes nothing.
+        """
+        return None
+
     def sed_flux_bands(self, system):
         """The ``band:`` blocks whose SED-predicted flux this component reads.
 

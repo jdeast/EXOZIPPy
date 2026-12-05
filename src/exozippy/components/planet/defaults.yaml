@@ -416,3 +416,112 @@ planet:
       default:
         func_name: "calc_beam_from_K"
         deps: ["K"]
+
+  # ---------------------------------------------------------------------
+  # Per-epoch transit offsets (planet `ttv:`/`tiv:`/`tdeltav:`, review
+  # 8.5.1; components/planet/ttv.md has every ruling and its reason).
+  #
+  # Each kind is TWO parameters.  `<kind>` is the per-epoch offset the user
+  # reads and writes -- one element per observed epoch, spelled
+  # `planet.<name>.<kind>_<epoch>` with the epoch relative to the start tc
+  # (`ttv_12`, `ttv_m3` for -3) -- and it is DERIVED: offsets = B @ coeff,
+  # B a fixed orthonormal basis.  `<kind>_coeff` is what is SAMPLED.  When
+  # every observed epoch of a planet carries the offset, B spans only the
+  # combinations orthogonal to the degenerate ones (TTV: zero mean and zero
+  # slope in epoch, so tc and P are the best-fit linear ephemeris; TIV and
+  # TdeltaV: zero mean), so the flat directions are never sampled at all;
+  # otherwise B is the identity and the un-offset epochs anchor the
+  # ephemeris.  The per-epoch values are reported in <prefix>_epochs.csv
+  # and .tex, not in the main table (print_to_table: false).
+  #
+  # PRIOR: uniform in the coefficients over the bounds below (a rotation of
+  # a uniform box when B is not the identity).  A user prior on an epoch,
+  # `planet.b.ttv_12: {mu: 0, sigma: 0.001}`, is a Gaussian on that derived
+  # element and multiplies it, as on any derived parameter.
+  ttv_coeff:
+    initval: 0.0
+    # Preliminary only: the startup probe measures the real scale.  1.4 min,
+    # about the timing precision of a good ground-based transit (EXOFASTv2
+    # uses 0.02 d).
+    init_scale: 0.001
+    # Replaced per planet by +/- P/2 through the "overrides" channel
+    # (Planet._register_epoch_offsets): an epoch's window is the half period
+    # either side of its transit, and a larger offset only aliases the
+    # neighboring epoch.  EXOFASTv2 bounds |ttv| < max(P)/2 the same way
+    # (exofast_chi2v2.pro).  These outer values are never the binding ones.
+    lower: -1.0e5
+    upper: 1.0e5
+    unit: "d"
+    internal_unit: "d"
+    latex: "c_{\\rm TTV}"
+    description: "TTV basis coefficient"
+    print_to_table: false
+    # A restart file writes the per-epoch TTVs the coefficients imply, which
+    # the next fit projects back onto its own coefficients
+    # (Planet._push_epoch_offset_starts): epochs are what a user reads.
+    restart_as: "ttv"
+  ttv:
+    unit: "d"
+    internal_unit: "d"
+    latex: "{\\rm TTV}"
+    description: "Transit timing variation"
+    print_to_table: false
+    expressions:
+      default:
+        func_name: "calc_epoch_offsets"
+        deps: ["ttv_coeff", "_ttv_basis"]
+  tiv_coeff:
+    initval: 0.0
+    init_scale: 0.001
+    # An offset in cos i (JDE 2026-12-04: a uniform cos i offset is
+    # isotropic, a uniform offset in degrees is not).  [-2, 2] is the
+    # widest any one epoch's offset can physically be (cos i and the
+    # epoch's cos i + offset both lie in [-1, 1]); a TIV is a small
+    # perturbation, so the coefficients (an orthonormal rotation of the
+    # offsets) sit far inside it.  The epoch's
+    # cos i + offset is held inside [-1, 1] by a soft barrier
+    # (Planet._add_epoch_offset_barriers) and its sin i by a strictly
+    # positive radicand floor.
+    lower: -2.0
+    upper: 2.0
+    unit: ""
+    internal_unit: ""
+    latex: "c_{\\rm TIV}"
+    description: "TIV basis coefficient"
+    print_to_table: false
+    restart_as: "tiv"
+  tiv:
+    unit: ""
+    internal_unit: ""
+    latex: "\\Delta\\cos{i}"
+    description: "Transit inclination variation (cos i offset)"
+    print_to_table: false
+    expressions:
+      default:
+        func_name: "calc_epoch_offsets"
+        deps: ["tiv_coeff", "_tiv_basis"]
+  tdeltav_coeff:
+    initval: 0.0
+    init_scale: 0.0001
+    # An offset in DEPTH (p^2), additive (JDE 2026-12-04): p_n =
+    # sqrt(p^2 + ddelta_n).  [-1, 1] covers every depth a transit can have.
+    # The radicand is floored strictly positive and pushed back above zero by
+    # a soft barrier (Planet._add_epoch_offset_barriers).
+    lower: -1.0
+    upper: 1.0
+    unit: ""
+    internal_unit: ""
+    latex: "c_{\\rm T\\delta V}"
+    description: "TdeltaV basis coefficient"
+    print_to_table: false
+    restart_as: "tdeltav"
+  tdeltav:
+    unit: ""
+    internal_unit: ""
+    latex: "\\Delta\\delta"
+    description: "Transit depth variation (additive in depth)"
+    print_to_table: false
+    expressions:
+      default:
+        func_name: "calc_epoch_offsets"
+        deps: ["tdeltav_coeff", "_tdeltav_basis"]

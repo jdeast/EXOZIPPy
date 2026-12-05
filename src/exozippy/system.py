@@ -578,7 +578,9 @@ class System(Component):
 
         A manifest entry with ``element_owners`` (Parameter.element_owners;
         ``detrend_coeffs``, one element per detrend column over every file)
-        is spelled ``comp.<owner>.param_<k>`` in a params file, and
+        is spelled ``comp.<owner>.param_<k>`` in a params file (``<k>`` its
+        ``element_suffixes`` label where the entry declares one: a planet's
+        per-epoch offsets), and
         ``ConfigManager.adopt_element_owners`` validates and translates that
         into the internal element-index form.  Runs after stage 3 -- the
         owners come from the data files, so they exist only once the
@@ -586,12 +588,15 @@ class System(Component):
         """
         for comp in self.active_components.values():
             for name, raw in getattr(comp, "manifest", {}).items():
-                owners = interpret_manifest_entry(raw).options.get(
-                    "element_owners"
-                )
+                options = interpret_manifest_entry(raw).options
+                owners = options.get("element_owners")
                 if owners is not None:
                     self.config_manager.adopt_element_owners(
-                        comp.prefix, name, comp.names, owners
+                        comp.prefix,
+                        name,
+                        comp.names,
+                        owners,
+                        options.get("element_suffixes"),
                     )
 
     def _validate_reported_not_consumed(self):

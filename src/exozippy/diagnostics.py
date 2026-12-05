@@ -387,6 +387,7 @@ class ModelAuditor:
                 and k != "run"
                 and k not in RESERVED_PARAM_KEYS
                 and not self._engine_consumed(k)
+                and k not in self.system.config_manager.stale_owned_keys
             ):
                 unused_items.append(k)
 

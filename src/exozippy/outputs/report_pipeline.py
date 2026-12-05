@@ -525,6 +525,23 @@ def build_mode_reports(
         mode_report=mode_report,
         mode_columns=ledger_rows,
     )
+    # A component's own result files (Component.write_reports): results with
+    # a row structure of their own, such as the planet's per-epoch transit
+    # offsets.  Caught per component, as the ledger rows are: a failure here
+    # loses that component's extra file, never the main table or the CSV.
+    for comp in system.get_all_components():
+        try:
+            comp.write_reports(system, Path(str(prefix)))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[%s] writing its result files failed (%s: %s); the main "
+                "table and results CSV are unaffected. The traceback is in "
+                "the log file.",
+                comp.prefix,
+                type(exc).__name__,
+                exc,
+            )
+            logger.debug("write_reports traceback", exc_info=True)
     if ledger_rows:
         try:
             from .ledger import append_ledger_csv
