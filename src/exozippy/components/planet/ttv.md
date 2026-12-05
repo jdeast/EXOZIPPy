@@ -101,7 +101,9 @@ depth. The radicand floor is strictly positive: `sqrt'(1e-12) = 5e5` is finite,
 where `sqrt'(0)` is infinite and `max(x, 0)` would make the classic
 `0 * inf = NaN` gradient. A soft lower barrier on `p^2 + tdeltav_E` (scale
 `DEPTH_BARRIER_SCALE` = 1e-4, 100 ppm) gives the sampler a gradient back to a
-positive depth. The floor only keeps the model finite while it gets there. The
+positive depth. The barrier's transition width is 1% of its scale (1 ppm), so
+it is negligible at any physical depth, even an Earth analog's ~84 ppm; the
+scale sets only how steep it is once the depth goes negative. The floor only keeps the model finite while it gets there. The
 tests check that the gradient is finite on the floored side on both the C and
 the JAX backends.
 

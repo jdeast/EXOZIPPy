@@ -1954,16 +1954,18 @@ class Transit(Instrument):
             )
 
             # Each row's TTV, for folding the phased data on its own epoch's
-            # transit time (planet ttv; None without TTVs).
-            ttv_node = getattr(self, "_lc_ttv_node", None)
+            # transit time (planet ttv; None without TTVs).  The data
+            # evaluator above exists only once build_likelihood has run, and
+            # that same pass set _lc_ttv_node, so it is read directly.
             self._lc_ttv_fn = (
-                None
-                if ttv_node is None
-                else pytensor.function(
+                pytensor.function(
                     inputs=param_symbols,
-                    outputs=ttv_node,
+                    outputs=self._lc_ttv_node,
                     on_unused_input="ignore",
                 )
+                if self._lc_data_fn is not None
+                and self._lc_ttv_node is not None
+                else None
             )
 
         # Per-file GP conditional-mean evaluators (no-op without a gp: key).
@@ -2205,7 +2207,7 @@ class Transit(Instrument):
             - shared["extra_signals"][rows]
         ) / norm
         t_rows = self.time[rows]
-        if shared.get("data_ttv") is not None:
+        if shared["data_ttv"] is not None:
             t_rows = t_rows - shared["data_ttv"][rows, p_idx]
         data_phases = ((t_rows - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
 
