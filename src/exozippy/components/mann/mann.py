@@ -13,8 +13,9 @@ from exozippy.components.relations import (
 from ..star.physics import calc_absmag
 
 # A_Ks / A_V of the SHIPPED extinction law (models/extinction_law.ascii,
-# ext(2.159 um) / ext(0.55 um) = 26.462 / 212.097) -- the same law make_bc
-# bakes into the SED's bolometric-correction grids, so dereddening with this
+# ext(2.159 um) / ext(0.55 um) = 26.462 / 212.097) -- the same law the BC
+# generator (models/NextGen/bolometric_correction.py) bakes into the SED's
+# bolometric-correction grids, so dereddening with this
 # ratio removes exactly the extinction a synthetic Ks contains.
 KS_AV_RATIO = 0.12476
 from . import physics
