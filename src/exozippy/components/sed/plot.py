@@ -12,7 +12,6 @@ import pandas as pd
 import yaml
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
-from scipy import interpolate
 
 # from exozippy.constants import *
 from ...constants import *
@@ -95,16 +94,6 @@ class Plot:
 
     linetypes = ["solid", "dashed", "dashdot", "dotted"]
     markers = ["o", "D", "v", "s", "^", "P", "X", "*"]
-
-    # read in extinction values
-    extinction_dir = DEFAULT_MODEL_ROOT / "extinction_law.ascii"
-    extinction_df = pd.read_csv(
-        extinction_dir,
-        names=["wavelength", "extinction"],
-        delimiter=" ",
-        index_col=False,
-        skipinitialspace=True,
-    )
 
     # No magnitude-system table here: the observed magnitudes are
     # system.sed.mag, already on the BC columns' Vega system
@@ -469,19 +458,7 @@ class Plot:
         -------
             self.optical_depth_draws   :  np.ndarray, shape (ndraws, nstars, len(self.df_wave))
         """
-        # interpolate extinction function onto same wavelength scale, but in microns
-        V_BAND_MICRON = 0.55
-        extinction_func = interpolate.interp1d(
-            self.extinction_df["wavelength"],
-            self.extinction_df["extinction"],
-            fill_value="extrapolate",
-        )
-        V_band_extinction = extinction_func(V_BAND_MICRON)
-        extinction_modeled = extinction_func(self.df_wave["wavelength_micron"])
-        extinction_modeled = np.broadcast_to(
-            extinction_modeled[np.newaxis],
-            (self.nstars, *extinction_modeled.shape),
-        )
+        from .extinction import MAG_PER_TAU, a_lambda_over_av_table
 
         optical_depth_draws = np.zeros(
             (self.ndraws, self.nstars, len(self.df_wave))
@@ -509,18 +486,20 @@ class Plot:
                         + ext_b[np.newaxis] / rv[:, np.newaxis]
                     )
                     * np.exp(alpha[:, np.newaxis] * ext_L[np.newaxis])
-                    / 1.086
+                    / MAG_PER_TAU
                 )
             self.optical_depth_draws = optical_depth_draws
             return
+        # Table mode: the tables' own law (sed/extinction.py, TABLE_LAW),
+        # the one the BC columns' A_V axis was computed with.
+        a_over_av = a_lambda_over_av_table(
+            np.asarray(self.df_wave["wavelength_micron"], float)
+        )
         for d in range(self.ndraws):
             av = self.source_input_draws[d]["av"]
-            optical_depth = (
-                (extinction_modeled / V_band_extinction)
-                * av[:, np.newaxis]
-                / 1.086
+            optical_depth_draws[d, :] = (
+                a_over_av[np.newaxis] * av[:, np.newaxis] / MAG_PER_TAU
             )
-            optical_depth_draws[d, :] = optical_depth
 
         self.optical_depth_draws = optical_depth_draws
 

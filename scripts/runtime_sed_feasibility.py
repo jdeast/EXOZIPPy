@@ -36,6 +36,7 @@ from pathlib import Path
 
 import numpy as np  # before pyarrow (system libstdc++ on hydra)
 
+from exozippy.components.sed.extinction import MAG_PER_TAU
 from exozippy.models.NextGen import generate_NextGen_BC_Tables as gen
 from exozippy.models.NextGen.bolometric_correction import (
     _filter_set_data,
@@ -67,7 +68,7 @@ def load_filters():
                 "facility": fac,
                 "idx": idx,
                 "prof": d["filter_profiles"][0],
-                "ext_ship": d["extinction_modeled"] / d["V_band_extinction"],
+                "ext_ship": d["a_lambda_over_av"],
             }
     return out
 
@@ -136,7 +137,9 @@ def band_flux(F, f, av, ext):
     """Full-resolution band flux through filter f at A_V = av with the
     A_lam/A_V array `ext` on f's support."""
     i = f["idx"]
-    return trapezoid(WAVE[i], F[i] * np.exp(-av * ext / 1.086) * f["prof"])
+    return trapezoid(
+        WAVE[i], F[i] * np.exp(-av * ext / MAG_PER_TAU) * f["prof"]
+    )
 
 
 def mag(a, b):
@@ -189,7 +192,9 @@ def e1_resolution(
                 cen = np.sqrt(edges[:-1] * edges[1:])[ok]
                 extc = np.interp(cen, w, ext)
                 for av, tr in zip(avs, truth):
-                    approx = np.sum(Fbar * Sint * np.exp(-av * extc / 1.086))
+                    approx = np.sum(
+                        Fbar * Sint * np.exp(-av * extc / MAG_PER_TAU)
+                    )
                     d = abs(mag(approx, tr))
                     res[f"A{R}"][name] = max(res[f"A{R}"].get(name, 0.0), d)
             for R in R_B:
@@ -199,7 +204,7 @@ def e1_resolution(
                 cen = np.sqrt(edges[:-1] * edges[1:])
                 extc = np.interp(cen, w, ext)
                 for av, tr in zip(avs, truth):
-                    approx = np.sum(G * np.exp(-av * extc / 1.086))
+                    approx = np.sum(G * np.exp(-av * extc / MAG_PER_TAU))
                     d = abs(mag(approx, tr))
                     res[f"B{R}"][name] = max(res[f"B{R}"].get(name, 0.0), d)
     return res

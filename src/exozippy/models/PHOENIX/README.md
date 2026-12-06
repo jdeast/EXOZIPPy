@@ -71,8 +71,9 @@ stream also writes PHOENIX BC tables, so `model: PHOENIX` with
 
 For a node and a filter set (one facility's filters), with the profiles
 `S_w(lambda)` already weighted per SVO `DetectorType` (energy or photon
-counter, as for the BCs) and `tau(lambda; A_V)` from
-`models/extinction_law.ascii` at R_V = 3.1:
+counter, as for the BCs) and `tau(lambda; A_V)` from the BC tables' law
+(`components/sed/extinction.py`, `TABLE_LAW`; R_V = 3.1, alpha = 1.85,
+recorded per column as filter_meta `extinction`):
 
     I_band(mu; A_V) = int I(lambda, mu) exp(-tau) S_w dlambda,
 

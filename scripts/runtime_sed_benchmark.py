@@ -7,7 +7,7 @@ paths, as a function of the number of bands.
          16 corners x n_band.
   specA  generic binned spectrum: the same interpolator over (teff, logg,
          feh) with N_lambda wavelengths trailing (8 corners x N_lambda),
-         reddened by exp(-A_V (a + b/R_V)/1.086) on the grid and
+         reddened by exp(-A_V (a + b/R_V)/MAG_PER_TAU) on the grid and
          integrated by a fixed [n_band x N_lambda] matrix.
   specB  per-filter weighted bins: (teff, logg, feh) with n_band x n_bin
          trailing, reddened per bin centre and summed per band.
@@ -27,6 +27,7 @@ import pytensor
 import pytensor.tensor as pt
 
 from exozippy.components.sed.bc_grid import RegularGridInterpolator
+from exozippy.components.sed.extinction import MAG_PER_TAU
 
 rng = np.random.default_rng(1)
 TEFF = np.concatenate(
@@ -108,7 +109,7 @@ def build_specA(nb, nlam):
     M = pt.as_tensor_variable(rng.uniform(0, 1, size=(nb, nlam)))
     t, g, z, a, rv = (pt.dscalar(n) for n in ("t", "g", "z", "a", "rv"))
     spec = interp.evaluate(pt.stack([t, g, z]))[0]
-    red = spec * pt.exp(-a * (ca + cb / rv) / 1.086)
+    red = spec * pt.exp(-a * (ca + cb / rv) / MAG_PER_TAU)
     flux = pt.dot(M, red)
     bc = 2.5 * pt.log10(flux) - 10 * pt.log10(t)
     w = pt.as_tensor_variable(rng.normal(size=nb))
@@ -126,7 +127,7 @@ def build_specB(nb, nbin):
     cb = pt.as_tensor_variable(rng.uniform(-0.5, 1.0, size=nb * nbin))
     t, g, z, a, rv = (pt.dscalar(n) for n in ("t", "g", "z", "a", "rv"))
     G = interp.evaluate(pt.stack([t, g, z]))[0]
-    red = G * pt.exp(-a * (ca + cb / rv) / 1.086)
+    red = G * pt.exp(-a * (ca + cb / rv) / MAG_PER_TAU)
     flux = pt.sum(red.reshape((nb, nbin)), axis=1)
     bc = 2.5 * pt.log10(flux) - 10 * pt.log10(t)
     w = pt.as_tensor_variable(rng.normal(size=nb))

@@ -15,6 +15,7 @@ from exozippy.components.sed.bc_grid import (
     bc_table_path,
     read_bc_table,
 )
+from exozippy.components.sed.extinction import TABLE_NIR_ALPHA, TABLE_RV
 from exozippy.components.sed.spectral_bc import SpectralBC
 from exozippy.models.NextGen import generate_NextGen_BC_Tables as gen
 from exozippy.models.NextGen.bc_tables import ensure_fbol_table
@@ -64,14 +65,16 @@ def main():
             .set_index(["teff", "logg", "feh", "Av"])
             .sort_index()
         )
-        s = SpectralBC(grid, names, law="shipped")
+        s = SpectralBC(grid, names)
         for t, g, z in nodes:
             bucket = worst_hole if (t, g, z) in HOLES else worst
             for av in AVS:
                 if (t, g, z, av) not in tab.index:
                     continue
                 ref = tab.loc[(t, g, z, av), s.filters_mist].to_numpy(float)
-                got = s.bc_np(t, g, z, av, clip=False)
+                got = s.bc_np(
+                    t, g, z, av, rv=TABLE_RV, alpha=TABLE_NIR_ALPHA, clip=False
+                )
                 for c, v in zip(s.filters_mist, np.abs(got - ref) * 1000):
                     bucket[c] = max(bucket.get(c, 0.0), float(v))
         print(f"{fac}: done", flush=True)

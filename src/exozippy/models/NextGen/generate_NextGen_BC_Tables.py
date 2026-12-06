@@ -53,10 +53,12 @@ from exozippy.components.sed.bc_grid import (
     resolve_filter_name,
     write_bc_table,
 )
+from exozippy.components.sed.extinction import TABLE_RV
 from exozippy.components.sed.magsys import MAGSYS_COLUMNS, magsys_table_path
 from exozippy.filters.filter import Filter
 from exozippy.models.NextGen.bc_tables import FBOL_TABLE
 from exozippy.models.NextGen.bolometric_correction import (
+    EXTINCTION,
     L0,
     NORMALIZATION,
     BolometricCorrection,
@@ -91,8 +93,9 @@ SPECTRA_PROCESSED_PATH_DEFAULT = Path(
     "/Volumes/Data/Spectra/BT-NextGen_AGSS2009_processed/"
 )
 
-# Fixed R_V (the extinction law in models/extinction_law.ascii)
-RV = 3.10
+# Fixed R_V of the tables' law (components/sed/extinction.py, TABLE_LAW;
+# recorded per column as filter_meta "extinction")
+RV = TABLE_RV
 
 # Magnitude system of the zeropoints BolometricCorrection uses
 MAG_SYSTEM = "Vega"
@@ -565,11 +568,14 @@ SPECTRA_TAG = (
 def _reusable(filter_meta: dict) -> bool:
     # "normalization" since review 8.9.13: a column normalized by sigma
     # Teff^4 (every column before it, including a synthesized cache
-    # column) is not current and is recomputed in full.
+    # column) is not current and is recomputed in full.  "extinction"
+    # since 2026-12 (one law, components/sed/extinction.py): a column
+    # reddened with models/extinction_law.ascii is not current either.
     return (
         filter_meta.get("generator") == GENERATOR
         and filter_meta.get("spectra") == SPECTRA_TAG
         and filter_meta.get("normalization") == NORMALIZATION
+        and filter_meta.get("extinction") == EXTINCTION
     )
 
 
@@ -705,6 +711,7 @@ def generate_bc_tables(
         "L0_W": L0,
         "model": MODEL,
         "normalization": NORMALIZATION,
+        "extinction": EXTINCTION,
     }
 
     # Existing columns this run recomputes from scratch (written by another
@@ -814,6 +821,7 @@ def generate_bc_tables(
                         "spectra": SPECTRA_TAG,
                         "generator": GENERATOR,
                         "normalization": NORMALIZATION,
+                        "extinction": EXTINCTION,
                         "generated": generated,
                     }
             if not recs:
