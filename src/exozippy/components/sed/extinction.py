@@ -1,6 +1,7 @@
 """The extinction law: CCM89 + O'Donnell 94 joined to a near-IR power law
-(review 8.9.2; at the end of this module), used by EVERY path that reddens
-a spectrum.
+(review 8.9.2) and, past 2.2 micron, to Gordon et al. (2021)'s mid-IR
+shape with the silicate features (at the end of this module), used by
+EVERY path that reddens a spectrum.
 
 ONE LAW, ONE CONSTANT (review 2.9.26 and the atmosphere review of
 2026-12).  The bolometric-correction tables (their A_V axis), the
@@ -57,10 +58,10 @@ MAG_PER_TAU = 2.5 / float(np.log(10.0))
 # R_V and A_V everywhere.  It is normalized at x = 1.82 (0.5495 micron),
 # where a = 1 and b = 0 exactly.
 #
-# Range.  CCM is defined on 0.3 <= x <= 10.  Redward of 3.3 micron its IR
-# power law (x^1.61) is EXTENDED, not held constant: constant would
-# overstate A_lambda in WISE W2-W4 and Spitzer IRAC, where the extinction is
-# already < 6% of A_V (the 9.7 micron silicate feature is not modeled).
+# Range.  CCM is defined on 0.3 <= x <= 10.  ``ccm89_ab`` extends its IR
+# power law (x^1.61) redward of 3.3 micron; the SED's law (below) does not
+# use that extension -- it replaces CCM's infrared with a near-IR power law
+# and, past 2.2 micron, a measured mid-IR shape with the silicate features.
 # Blueward of 0.1 micron (x > 10) x is clamped at 10; the model spectra
 # carry essentially no flux there for the stars the grid covers.
 # ---------------------------------------------------------------------------
@@ -153,10 +154,32 @@ def a_lambda_over_av_ccm(wavelength_micron, rv):
 # profile's near/far R_V mix (1/R_eff = f/R_near + (1-f)/R_far) remains an
 # exact sum of two layers that share the sight line's alpha.
 #
-# Redward of 3.3 micron (x < 0.3) the power law is extended as CCM's was.
-# Every Galactic-center study finds the law GRAYER past ~3 micron, so WISE
-# W2-W4 and Spitzer IRAC are underextincted here; the SED says so when such
-# a filter is fitted in this mode (sed.py, SED._warn_mid_ir_law).
+# THE MID-INFRARED SEGMENT (2026-12).  Redward of MID_IR_JOIN_MICRON
+# = 2.2 micron the power law gives way to the SHAPE of Gordon et al.
+# (2021, ApJ 916, 33)'s Milky Way average 1-32 micron curve -- a power law
+# (0.366 lambda**-1.480) plus two modified-Drude silicate features at 9.865
+# and 19.973 micron, fit to Spitzer IRS spectra of 75 sight lines -- scaled
+# to the family's own value at the join:
+#
+#   lambda > 2.2   A_lam/A_V = [A/A_V of the family at 2.2] G21(lam)/G21(2.2)
+#
+# Measured mid-IR curves are GRAYER than any near-IR power law (Indebetouw
+# et al. 2005; Wang & Chen 2019; G21), and they carry the 9.7 and 18 micron
+# silicate features: at alpha = 1.85 the power law alone gave A_W3/A_V =
+# 0.004, against 0.034 here and 0.037 in EXOFASTv2's table.  Only the SHAPE
+# is taken from G21, normalized at 2.2 micron, so R_V and alpha still set
+# the mid-IR's level through A_2.2/A_V (the mid-IR literature quotes
+# A_lam/A_Ks for the same reason: the shape varies far less between sight
+# lines than A_Ks/A_V does).  The join sits at the red edge of Ks so the
+# Ks/A_V ratio is the power law's.  The law is continuous at the join (in
+# value, not slope).  G21's own fit spans 1-32 micron; past 32 micron its
+# formula is EXTENDED (a smooth power law plus the 20 micron feature's tail),
+# where stellar SEDs carry negligible flux.
+#
+# In the (a, b, L) form: redward of the join L is frozen at its join value
+# and (a, b) are the join's coefficients times G21(lam)/G21(2.2) -- still one
+# product, smooth in R_V and alpha and linear in 1/R_V, with no branch in the
+# graph (the segment is chosen per FIXED bin center, in numpy).
 #
 # SEAM: NATAF'S ROMAN-BAND BULGE CURVE.  Nataf's group has announced a mean
 # bulge extinction curve in the Roman filters (a table, "late 2026").  When
@@ -179,11 +202,45 @@ NIR_JOIN_MICRON = 1.0 / NIR_JOIN_X
 CCM_NIR_ALPHA = 1.61
 
 
+#: Where the near-IR power law gives way to the mid-IR shape, micron.
+MID_IR_JOIN_MICRON = 2.2
+#: Gordon et al. (2021, ApJ 916, 33), G21_MWAvg: A_lam/A_V = scale
+#: lam**-alpha + two modified Drude profiles (amp, center, fwhm, asym), lam
+#: in micron.  Values as fit in that paper (dust_extinction's G21_MWAvg).
+G21_POWER_LAW = (0.366, 1.480)
+G21_SILICATES = (
+    (0.06893, 9.865, 2.507, -0.232),
+    (0.02684, 19.973, 16.989, -0.273),
+)
+
+
+def _modified_drude(lam, amp, center, fwhm, asym):
+    """G21's modified Drude profile: a Drude whose width varies smoothly
+    across the feature, ``asym`` = 0 being a standard Drude."""
+    gamma = 2.0 * fwhm / (1.0 + np.exp(asym * (lam - center)))
+    g = gamma / center
+    return amp * g**2 / ((lam / center - center / lam) ** 2 + g**2)
+
+
+def g21_mid_ir_shape(wavelength_micron):
+    """Gordon et al. (2021)'s Milky Way average A_lam/A_V (power law plus
+    the 10 and 20 micron silicate features).  Only its SHAPE is used, as
+    ``g21_mid_ir_shape(lam) / g21_mid_ir_shape(MID_IR_JOIN_MICRON)``."""
+    lam = np.asarray(wavelength_micron, float)
+    scale, slope = G21_POWER_LAW
+    out = scale * lam ** (-slope)
+    for sil in G21_SILICATES:
+        out = out + _modified_drude(lam, *sil)
+    return out
+
+
 def ccm89_nir_basis(wavelength_micron):
-    """Per-wavelength (a, b, L) of the CCM89 + near-IR power-law family:
-    A_lam/A_V = (a + b / R_V) exp(alpha L).  Blueward of the join (a, b)
-    are CCM/O'Donnell's and L = 0; redward they are the join's and
-    L = ln(x / 1.1)."""
+    """Per-wavelength (a, b, L) of the SED's law:
+    A_lam/A_V = (a + b / R_V) exp(alpha L).  Blueward of 0.909 micron (a, b)
+    are CCM/O'Donnell's and L = 0; from 0.909 to 2.2 micron they are the
+    join's and L = ln(x / 1.1); redward of 2.2 micron L is frozen at its
+    2.2 micron value and (a, b) are the join's times Gordon et al. (2021)'s
+    mid-IR shape, normalized to 1 at 2.2 micron."""
     wl = np.asarray(wavelength_micron, float)
     if np.any(~np.isfinite(wl)) or np.any(wl <= 0.0):
         raise ValueError(
@@ -199,12 +256,21 @@ def ccm89_nir_basis(wavelength_micron):
     a = np.where(ir, a_j, a)
     b = np.where(ir, b_j, b)
     L = np.where(ir, np.log(np.where(ir, x, NIR_JOIN_X) / NIR_JOIN_X), 0.0)
-    return a, b, L
+    mid = wl > MID_IR_JOIN_MICRON
+    L = np.where(mid, np.log(1.0 / (MID_IR_JOIN_MICRON * NIR_JOIN_X)), L)
+    shape = np.where(
+        mid,
+        g21_mid_ir_shape(np.where(mid, wl, MID_IR_JOIN_MICRON))
+        / g21_mid_ir_shape(MID_IR_JOIN_MICRON),
+        1.0,
+    )
+    return a * shape, b * shape, L
 
 
 def a_lambda_over_av_nir(wavelength_micron, rv, alpha):
     """A(lambda)/A_V of the SED's law (CCM89 + O'Donnell 94 blueward of
-    0.909 micron, a lambda**-alpha power law redward) at R_V = ``rv``."""
+    0.909 micron, a lambda**-alpha power law to 2.2 micron, Gordon et al.
+    2021's mid-IR shape redward) at R_V = ``rv``."""
     a, b, L = ccm89_nir_basis(wavelength_micron)
     return (a + b / float(rv)) * np.exp(float(alpha) * L)
 
@@ -223,7 +289,8 @@ def a_lambda_over_av_nir(wavelength_micron, rv, alpha):
 TABLE_RV = 3.1
 TABLE_NIR_ALPHA = 1.85
 TABLE_LAW = (
-    "CCM89 + O'Donnell 94, near-IR power law redward of 0.909 micron; "
+    "CCM89 + O'Donnell 94, near-IR power law redward of 0.909 micron, "
+    "Gordon et al. 2021 mid-IR shape redward of 2.2 micron; "
     f"R_V = {TABLE_RV}, alpha = {TABLE_NIR_ALPHA}"
 )
 

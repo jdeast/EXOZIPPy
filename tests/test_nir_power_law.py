@@ -32,11 +32,13 @@ def test_alpha_1p61_is_ccm89_up_to_ccms_own_break_at_the_join(rv):
     Then blueward of the join it IS CCM (bit for bit), and redward it is
       CCM times one constant: the ratio of CCM's optical polynomial to its
       infrared segment at x = 1.1, where CCM itself is discontinuous (the
-      new law starts from the optical side so that it is continuous).
+      new law starts from the optical side so that it is continuous) --
+      up to the mid-IR segment at 2.2 micron.
     """
-    new = ext.a_lambda_over_av_nir(LAM, rv, ext.CCM_NIR_ALPHA)
-    old = ext.a_lambda_over_av_ccm(LAM, rv)
-    blue = LAM < ext.NIR_JOIN_MICRON
+    lam = LAM[LAM <= ext.MID_IR_JOIN_MICRON]
+    new = ext.a_lambda_over_av_nir(lam, rv, ext.CCM_NIR_ALPHA)
+    old = ext.a_lambda_over_av_ccm(lam, rv)
+    blue = lam < ext.NIR_JOIN_MICRON
     np.testing.assert_array_equal(new[blue], old[blue])
     a_o, b_o = ext._odonnell_optical_ab(ext.NIR_JOIN_X)
     ir = ext.NIR_JOIN_X**ext.CCM_NIR_ALPHA * (0.574 - 0.527 / rv)
@@ -62,13 +64,14 @@ def test_alpha_moves_only_redward_of_the_join_and_steepens_the_nir():
     Given two alphas,
     Then the law blueward of the join is unchanged, and redward a larger
       alpha extincts less (A ~ (x/1.1)**alpha with x < 1.1) -- by exactly
-      (x/1.1)**Delta(alpha).
+      (x/1.1)**Delta(alpha), with x held at 1/2.2 past the mid-IR join.
     """
     lo = ext.a_lambda_over_av_nir(LAM, 2.0, 1.61)
     hi = ext.a_lambda_over_av_nir(LAM, 2.0, 2.2)
     blue = LAM <= ext.NIR_JOIN_MICRON
     np.testing.assert_array_equal(lo[blue], hi[blue])
-    x = 1 / LAM[~blue]
+    # Past the mid-IR join the power law's factor is frozen at 2.2 micron.
+    x = 1 / np.minimum(LAM[~blue], ext.MID_IR_JOIN_MICRON)
     np.testing.assert_allclose(
         hi[~blue] / lo[~blue], (x / ext.NIR_JOIN_X) ** (2.2 - 1.61), rtol=1e-12
     )
@@ -285,3 +288,85 @@ def test_a_ks_anchor_converts_to_av_through_the_fitted_alpha(
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     assert av_anchor(1.85, "a") > 1.1 * av_anchor(1.61, "b")
+
+
+# --------------------------------------------------------- the mid-IR
+
+
+@pytest.mark.parametrize("alpha", [1.2, 1.85, 3.0])
+@pytest.mark.parametrize("rv", [1.5, 3.1, 6.0])
+def test_the_law_is_continuous_at_the_mid_ir_join(alpha, rv):
+    """The mid-IR segment starts from the power law's value at 2.2 micron."""
+    lam = ext.MID_IR_JOIN_MICRON * np.array([1 - 1e-9, 1.0, 1 + 1e-9])
+    k = ext.a_lambda_over_av_nir(lam, rv, alpha)
+    np.testing.assert_allclose(k, k[1], rtol=1e-7)
+
+
+@pytest.mark.parametrize("alpha", [1.61, 1.85, 2.2])
+@pytest.mark.parametrize("rv", [1.96, 3.1])
+def test_past_2p2_micron_the_law_is_gordon_2021s_shape(alpha, rv):
+    """
+    Given the law redward of 2.2 micron,
+    Then it is Gordon et al. (2021)'s Milky Way average shape scaled to the
+      family's value at 2.2 micron: R_V and alpha set only its level.
+    """
+    lam = np.geomspace(2.3, 30.0, 200)
+    k = ext.a_lambda_over_av_nir(lam, rv, alpha)
+    k_join = ext.a_lambda_over_av_nir(ext.MID_IR_JOIN_MICRON, rv, alpha)
+    shape = ext.g21_mid_ir_shape(lam) / ext.g21_mid_ir_shape(
+        ext.MID_IR_JOIN_MICRON
+    )
+    np.testing.assert_allclose(k, k_join * shape, rtol=1e-12)
+
+
+def test_the_mid_ir_is_grayer_and_carries_the_silicate_feature():
+    """
+    Given the tables' law,
+    Then the mid-IR is far grayer than the near-IR power law extended
+      (A_W3/A_V ~ 0.03 where the power law gave 0.004) and the 9.7 micron
+      silicate feature is a local maximum.
+    """
+    w3 = float(ext.a_lambda_over_av_table(11.6))
+    assert 0.025 < w3 < 0.045
+    lam = np.linspace(7.0, 13.0, 601)
+    k = ext.a_lambda_over_av_table(lam)
+    assert 9.3 < lam[np.argmax(k)] < 10.2
+    assert k.max() > 2.5 * float(ext.a_lambda_over_av_table(7.5))
+
+
+def test_the_g21_curve_matches_g21s_own_measurements():
+    """
+    Given Gordon et al. (2021)'s curve as transcribed here,
+    When it is compared with that paper's photometric averages (their
+      A_lam/A_V and 1-sigma, as dust_extinction ships them in G21_PHOT.dat),
+    Then every point is within 1.5 sigma: the parameters were transcribed
+      correctly.
+    """
+    wave = np.array([1.235, 1.662, 2.159, 3.52, 4.45, 5.66, 7.67, 15.4, 23.36])
+    ext_ = np.array(
+        [
+            0.2739,
+            0.1671,
+            0.1082,
+            0.0542,
+            0.0409,
+            0.0258,
+            0.0193,
+            0.0269,
+            0.0287,
+        ]
+    )
+    unc = np.array(
+        [
+            0.0149,
+            0.0181,
+            0.0167,
+            0.0102,
+            0.0092,
+            0.0068,
+            0.0122,
+            0.0202,
+            0.0112,
+        ]
+    )
+    assert np.all(np.abs(ext.g21_mid_ir_shape(wave) - ext_) < 1.5 * unc)
