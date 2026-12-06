@@ -397,6 +397,37 @@ def read_bc_meta(path: Path | str) -> Dict:
     return json.loads(raw).get("meta", {})
 
 
+def require_table_law(path: Path | str, columns) -> None:
+    """Raise unless every one of ``columns`` of the table at ``path`` was
+    computed with the tables' extinction law (sed/extinction.py,
+    ``TABLE_LAW``, recorded per column as filter_meta "extinction").
+
+    A table column has an A_V axis, and table mode must never put two laws
+    in one fit: a column of the older models/extinction_law.ascii law
+    (published before 2026-12, no "extinction" key) next to a column
+    synthesized on this law would be off by up to ~0.1 mag in a band at
+    A_V = 8, silently.  So a stale table raises, naming the file; the
+    remedy is the package's pinned tables (utilities/zenodo_assets.py),
+    which carry this law."""
+    from .extinction import TABLE_LAW
+
+    filters = read_bc_meta(path).get("filters", {})
+    stale = {
+        c: filters.get(c, {}).get("extinction")
+        for c in columns
+        if filters.get(c, {}).get("extinction") != TABLE_LAW
+    }
+    if stale:
+        raise ValueError(
+            f"{path}: column(s) {sorted(stale)} were computed with "
+            f"extinction law(s) {sorted(set(map(str, stale.values())))}, "
+            f"not the tables' law {TABLE_LAW!r} (sed/extinction.py).  The "
+            f"table predates the one-law change or is a local copy; use "
+            f"the pinned tables (utilities/zenodo_assets.py) or regenerate "
+            f"it."
+        )
+
+
 def _canonical_keys(df: pd.DataFrame) -> pd.DataFrame:
     """Round the grid-key columns (see _KEY_DECIMALS); returns a copy."""
     df = df.copy()
@@ -492,6 +523,7 @@ def locate_bc_column(
     ensure_bc_tables(model_root, model, [facility])
     shipped = bc_table_path(model_root, model, facility)
     if shipped.is_file() and column in bc_table_filter_columns(shipped):
+        require_table_law(shipped, [column])
         return shipped
     synth_root = synthesized_model_root(model_root, model)
     if synth_root is None:

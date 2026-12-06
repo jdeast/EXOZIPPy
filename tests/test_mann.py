@@ -235,7 +235,7 @@ def test_config_errors_are_actionable(cfg, match):
         _mann(cfg)
 
 
-def test_ks_extinction_ratio_matches_the_shipped_law():
+def test_ks_extinction_ratio_matches_the_tables_law():
     """
     Given the extinction law the SED's BC grids are generated from,
     When A_Ks / A_V is computed at Ks (2.159 um) against V (0.55 um),
@@ -249,20 +249,15 @@ def test_ks_extinction_ratio_matches_the_shipped_law():
     M dwarfs.  Subtracting only the distance modulus handed the relations
     M_Ks + A_Ks: mass and radius biased LOW by ~5-8% at bulge extinctions
     (A_V ~ 2), several times the relations' own scatter.  Pinning the ratio
-    to the SHIPPED law (not a literature value) is the point of this test:
+    to the TABLES' law (not a literature value) is the point of this test:
     what the BC grid adds is exactly what mann.py removes, and if the law
-    file ever changes, this fails instead of silently splitting the two.
+    ever changes, this fails instead of silently splitting the two.
     """
-    import numpy as np
-
     from exozippy.components.mann.mann import KS_AV_RATIO
-    from exozippy.components.sed.bc_grid import DEFAULT_MODEL_ROOT
+    from exozippy.components.sed.extinction import a_lambda_over_av_table
 
-    lam, ext = np.loadtxt(
-        DEFAULT_MODEL_ROOT / "extinction_law.ascii", unpack=True
-    )
-    ratio = np.interp(2.159, lam, ext) / np.interp(0.55, lam, ext)
-    assert KS_AV_RATIO == pytest.approx(ratio, abs=5e-4)
+    ratio = float(a_lambda_over_av_table(2.159))
+    assert KS_AV_RATIO == pytest.approx(ratio, abs=5e-5)
 
 
 def test_dereddening_term_is_wired_into_build_likelihood():
