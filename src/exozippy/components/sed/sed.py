@@ -1668,31 +1668,6 @@ class SED(SightLineDust, Component):
             self._spectral_take = (
                 None if take == list(range(len(uniq))) else np.asarray(take)
             )
-            self._warn_mid_ir_law()
-
-    #: Past this mean wavelength (micron) the near-IR power law is
-    #: EXTRAPOLATED: every Galactic-center study finds the law grayer
-    #: there (extinction.py).
-    MID_IR_LAW_MICRON = 3.0
-
-    def _warn_mid_ir_law(self):
-        """Under fit_rv_dust, say which fitted filters lie where the near-IR
-        power law is extrapolated (WISE W2-W4, Spitzer IRAC): their
-        extinction is underestimated by an unknown factor."""
-        sp = self.spectral
-        lam = (sp.M @ sp.centre_um) / sp.M.sum(axis=1)
-        far = [
-            f for f, w in zip(sp.filters, lam) if w > self.MID_IR_LAW_MICRON
-        ]
-        if far:
-            logger.warning(
-                f"{self.log_tag()} The near-infrared extinction power law is "
-                f"extrapolated past {self.MID_IR_LAW_MICRON:g} micron, where "
-                f"the measured law is grayer, so the extinction in "
-                f"{', '.join(far)} is underestimated.\nOn a reddened sight "
-                f"line, drop those rows from the .sed file or widen their "
-                f"errors."
-            )
 
     def _check_color_columns(self):
         """A color row's two filters must be two BC columns.  ``neg_filter``

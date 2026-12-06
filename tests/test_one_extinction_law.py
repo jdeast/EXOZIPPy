@@ -40,7 +40,8 @@ def test_the_tables_law_is_ccm_in_the_optical_and_the_power_law_redward():
     Given the tables' law,
     When it is evaluated blueward and redward of the 0.909 micron join,
     Then it is CCM89 + O'Donnell at R_V = 3.1 blueward and the family's
-      alpha = 1.85 power law redward (A_Ks/A_V = 0.0951, where CCM's 1.61
+      alpha = 1.85 power law redward, with Gordon et al. 2021's mid-IR shape
+      past 2.2 micron (A_Ks/A_V = 0.0951, where CCM's 1.61
       gives 0.117 and the older extinction_law.ascii 0.125).
     """
     blue = np.array([0.36, 0.44, 0.55, 0.65, 0.8])
