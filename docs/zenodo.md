@@ -13,11 +13,11 @@ on zenodo.org.
 Create a personal access token at
 <https://zenodo.org/account/settings/applications/> with scopes
 `deposit:write` and `deposit:actions`, and save it alone on one line in
-`~/.config/zenodo/token` with `chmod 600` (the script refuses a file that is
+`~/.credentials/zenodo.txt` with `chmod 600` (the script refuses a file that is
 group/world readable). Override the path with `--token-file` or
 `$ZENODO_TOKEN_FILE`. The token is never accepted on the command line, and
 every message the script prints is passed through a redactor.
-`--sandbox` targets sandbox.zenodo.org with `~/.config/zenodo/sandbox_token`.
+`--sandbox` targets sandbox.zenodo.org with `~/.credentials/zenodo_sandbox.txt`.
 
 ## The workflow
 

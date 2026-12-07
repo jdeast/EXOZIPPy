@@ -76,7 +76,7 @@ Gaia RVs, and leaves them out of the starter fit when it exceeds their
 errors (an in-model blend term is jdeast/EXOZIPPy#640).
 
 Archive login: see exozippy.utilities.gaiaarchive (``--gaia-credentials``,
-default ``~/.gaia_credentials``; ``--no-gaia-login``).  Every step that
+default ``~/.credentials/gaia.txt``; ``--no-gaia-login``).  Every step that
 needs the network degrades to "could not get X (why)" rather than stopping
 the others; the summary at the end lists both.
 """
@@ -1926,7 +1926,7 @@ def build_parser():
         default=None,
         dest="gaia_credentials",
         help="Gaia archive credentials file (user on line 1, password on "
-        "line 2); default ~/.gaia_credentials when it exists",
+        "line 2); default ~/.credentials/gaia.txt when it exists",
     )
     p.add_argument(
         "--no-gaia-login",
