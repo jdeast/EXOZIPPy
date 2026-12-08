@@ -584,7 +584,7 @@ class SED(SightLineDust, Component):
 
     @classmethod
     def get_utilities(cls):
-        from ...utilities import mkdust, mkticsed
+        from ...utilities import getroman, mkdust, mkticsed
         from ...utilities.registry import (
             UtilitySpec,
             argparse_subprocess_runner,
@@ -615,6 +615,19 @@ class SED(SightLineDust, Component):
                 available=True,
                 build_parser=mkdust.build_parser,
                 run=argparse_subprocess_runner("exozippy.utilities.mkdust"),
+            ),
+            UtilitySpec(
+                name="getroman",
+                label="Roman WFI photometry",
+                description=(
+                    "Search the MAST Roman archive at a position and write "
+                    "the pipeline-catalog WFI magnitudes as SED rows "
+                    "(crowded, flagged or out-of-focus data commented out)."
+                ),
+                component_keys=["sed"],
+                available=True,
+                build_parser=getroman.build_parser,
+                run=argparse_subprocess_runner("exozippy.utilities.getroman"),
             ),
         ]
 
