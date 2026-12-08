@@ -17,6 +17,7 @@ from exozippy.utilities import getroman as gr
 
 RA, DEC = 267.88258, -29.56547
 ARCSEC = 1 / 3600.0
+EE08 = 0.89
 
 
 def ab_to_flux(m):
@@ -35,6 +36,7 @@ def write_catalog(
     fwhm=0.165,
     seed=0,
     extra=None,
+    psf_loss=0.0,
 ):
     """A catalog of ``n_field`` bright field stars on a fixed grid (the same
     stars in every catalog built with the same ``n_field``) plus the target
@@ -61,13 +63,22 @@ def write_catalog(
     )
     noise[n_field] = 0.0
     mag = np.array([r[2] for r in rows]) + zp + noise
-    flux = ab_to_flux(mag)
+    flux = ab_to_flux(mag)  # the TRUE total flux
     k = len(rows)
+    # Nearest-neighbor distances as the pipeline computes them.
+    pos = np.column_stack([e, n])
+    dd = np.hypot(*(pos[:, None, :] - pos[None, :, :]).transpose(2, 0, 1))
+    np.fill_diagonal(dd, np.inf)
     cols = {
         "ra": RA + e * ARCSEC / math.cos(math.radians(DEC)),
         "dec": DEC + n * ARCSEC,
-        "psf_flux": flux.astype("float32"),
+        # The PSF fit loses ``psf_loss`` mag (the commissioning catalogs'
+        # fault the aperture correction removes); the 0.8" aperture holds
+        # EE08 of the true flux.
+        "psf_flux": (flux * 10 ** (-0.4 * psf_loss)).astype("float32"),
         "psf_flux_err": (flux / 500).astype("float32"),
+        "aper08_flux": (flux * EE08).astype("float32"),
+        "nn_distance": dd.min(axis=1).astype("float32"),
         "psf_flags": np.zeros(k, "int32"),
         "warning_flags": np.zeros(k, "int32"),
         "image_flags": np.zeros(k, "int32"),
@@ -78,6 +89,8 @@ def write_catalog(
     meta = {
         "roman.meta.instrument.optical_element": filt,
         "roman.meta.coadd_info.time_mean": time_mean,
+        "source_catalog.ee_fractions": f"[0.518 0.693 0.826 {EE08} 0.943]",
+        "source_catalog.aperture_radii.circle_arcsec": "[0.1 0.2 0.4 0.8 1.6]",
     }
     pq.write_table(pa.table(cols).replace_schema_metadata(meta), str(path))
     return path
@@ -384,3 +397,43 @@ def test_the_cli_parses(monkeypatch):
     )
     assert seen["ra"] == 1.5 and seen["phot_type"] == ["Source", "Lens"]
     assert seen["pm"] == (3.0, -4.0) and seen["coord_epoch"] == 2016.0
+
+
+def test_the_psf_flux_is_tied_to_the_aperture_scale(tmp_path):
+    """Given a catalog whose PSF fit loses 0.3 mag (the commissioning
+    catalogs lose 0.13-0.43), when aperture-corrected on its isolated
+    stars, then apcor = 0.3 and the target comes out at its true
+    magnitude."""
+    path = write_catalog(tmp_path / "a_cat.parquet", psf_loss=0.3)
+    cols, info = gr.read_catalog(path)
+    apcor, sd, n = gr.aperture_correction(cols, info)
+    assert apcor == pytest.approx(0.3, abs=1e-4) and n >= gr.QA_MIN_STARS
+    m = gr.measure(
+        gr.apply_aperture_correction(cols, apcor), info, "a", RA, DEC
+    )
+    assert gr.flux_to_ab(m.flux) == pytest.approx(17.85, abs=1e-4)
+
+
+def test_a_catalog_with_no_isolated_stars_is_rejected_not_used_raw(
+    monkeypatch, tmp_path
+):
+    """Given a catalog with too few isolated bright stars to set an
+    aperture correction (here only the target), when getroman runs, then
+    it is rejected rather than read with its biased PSF flux."""
+    path = write_catalog(tmp_path / "a_cat.parquet", n_field=0, psf_loss=0.3)
+    monkeypatch.setattr(
+        gr,
+        "search",
+        lambda ra, dec, **kw: [
+            {
+                "fileSetName": "r_x_f146",
+                "optical_element": "F146",
+                "dataset_category": "skycell",
+                "productLevel": "3, 4",
+            }
+        ],
+    )
+    monkeypatch.setattr(gr, "fetch_catalog", lambda fs, cache: path)
+    out = gr.getroman(RA, DEC)
+    assert out["rows"] == {}
+    assert out["matches"][0].rejected.startswith("no aperture correction")

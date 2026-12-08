@@ -15,7 +15,10 @@ What it does, in order:
    downloaded once into the cache directory (~5 MB each) and kept.
 3. **Match.**  In each catalog the source nearest the position -- moved
    by the proper motion, when one is given, to that coadd's mean epoch --
-   is the match if it lies within ``--match-radius``.  Its PSF flux (nJy)
+   is the match if it lies within ``--match-radius``.  Every catalog's
+   PSF fluxes are first tied to its encircled-energy-corrected 0.8"
+   aperture on isolated stars (aperture_correction: the commissioning PSF
+   fits lose 0.13-0.43 mag).  Its PSF flux (nJy)
    is read with the catalog's flags, the ``is_extended`` flag, and every
    other catalog source within ``--crowd-radius``.
 4. **Combine.**  Per filter, the clean matches (all flags 0, not extended,
@@ -78,7 +81,17 @@ CATALOG_COLUMNS = (
     "is_extended",
     "psf_gof",
     "fwhm",
+    "aper08_flux",
+    "nn_distance",
 )
+# The aperture the PSF photometry is tied to (aperture_correction): the
+# catalog's 0.8" circle, index 3 of its aperture_radii / ee_fractions.
+APCOR_APERTURE_INDEX = 3
+APCOR_APERTURE_ARCSEC = 0.8
+# Isolated (no catalog neighbor within this, arcsec), unflagged point
+# sources with at least APCOR_MIN_SNR set the aperture correction.
+APCOR_ISOLATION = 1.5
+APCOR_MIN_SNR = 50.0
 FLAG_COLUMNS = ("psf_flags", "warning_flags", "image_flags")
 BLOCK_BEGIN = (
     "# >>> exozippy-getroman: regenerated on every run; edit outside this "
@@ -91,7 +104,13 @@ BLOCK_END = "# <<< exozippy-getroman <<<"
 # source inside it makes the match ambiguous rather than silently nearest.
 DEFAULT_MATCH_RADIUS = 0.25
 DEFAULT_CROWD_RADIUS = 0.4  # arcsec, ~ 2-3 PSF FWHM
-DEFAULT_FLOOR = 0.05  # mag: commissioning calibration, not declared final
+# mag: the absolute calibration of the commissioning prompt products, not
+# declared final by STScI.  After the aperture correction, isolated stars
+# on KMT-2019-BLG-0253's skycells match VVV DR2 (AB) to F158-H -0.01/-0.04,
+# F129-J -0.16/+0.02, F213-Ks +0.09/+0.15/+0.22 (each with 0.12-0.25 mag
+# scatter from VVV's seeing-limited blends and the band differences), so
+# the zero points are good to ~0.1 mag, not better.
+DEFAULT_FLOOR = 0.10
 # Image-quality gate (check_catalogs).  Each catalog's PSF magnitudes of
 # the bright point sources it shares with the filter's best-seeing catalog
 # must scatter by less than this (robust sd, mag).  Measured on the
@@ -120,33 +139,48 @@ def _post_json(url, payload, timeout=120):
         return json.loads(r.read())
 
 
-def search(ra, dec, radius_arcsec=0.5, page=2000):
+def search(ra, dec, radius_arcsec=0.5, page=2000, tries=3):
     """Every Roman WFI archive row whose footprint holds (ra, dec), as a
-    list of dicts (the archive's columns)."""
+    list of dicts (the archive's columns).  A timed-out or failed request
+    is retried ``tries`` times in all, 10 s apart (the archive was slow on
+    release day), then raises."""
     rows, offset = [], 0
     while True:
-        res = _post_json(
-            MAST_SEARCH_URL,
-            {
-                "target": [f"{ra} {dec}"],
-                "radius": radius_arcsec,
-                "radius_units": "arcseconds",
-                "limit": page,
-                "offset": offset,
-                "select_cols": [
-                    "fileSetName",
-                    "optical_element",
-                    "dataset_category",
-                    "productLevel",
-                    "program",
-                    "exposure_start_time",
-                ],
-            },
+        res = _retry(
+            tries,
+            lambda: _post_json(
+                MAST_SEARCH_URL,
+                {
+                    "target": [f"{ra} {dec}"],
+                    "radius": radius_arcsec,
+                    "radius_units": "arcseconds",
+                    "limit": page,
+                    "offset": offset,
+                    "select_cols": [
+                        "fileSetName",
+                        "optical_element",
+                        "dataset_category",
+                        "productLevel",
+                        "program",
+                        "exposure_start_time",
+                    ],
+                },
+            ),
         )
         rows += res["results"]
         offset += page
         if offset >= res["totalResults"] or not res["results"]:
             return rows
+
+
+def _retry(tries, fn):
+    for k in range(tries):
+        try:
+            return fn()
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if k == tries - 1:
+                raise
+            time.sleep(10)
 
 
 def coverage(rows):
@@ -223,6 +257,7 @@ class Match:
     # catalog never feeds a row, even a commented-out one.
     rejected: str = ""
     extended: bool = False
+    apcor: float = math.nan  # mag added to the pipeline PSF flux (brighter)
 
     @property
     def matched(self):
@@ -246,6 +281,8 @@ def read_catalog(path):
     for key in (
         "roman.meta.instrument.optical_element",
         "roman.meta.coadd_info.time_mean",
+        "source_catalog.ee_fractions",
+        "source_catalog.aperture_radii.circle_arcsec",
     ):
         if key not in meta:
             raise KeyError(f"{where} has no {key} in its metadata")
@@ -255,11 +292,73 @@ def read_catalog(path):
     cols = {
         c: t.column(c).to_numpy(zero_copy_only=False) for c in CATALOG_COLUMNS
     }
+    radii = _float_list(meta["source_catalog.aperture_radii.circle_arcsec"])
+    ee = _float_list(meta["source_catalog.ee_fractions"])
+    k = APCOR_APERTURE_INDEX
+    if len(radii) != len(ee) or len(radii) <= k:
+        raise ValueError(
+            f"{where}: {len(radii)} aperture radii but {len(ee)} "
+            "encircled-energy fractions"
+        )
+    if abs(radii[k] - APCOR_APERTURE_ARCSEC) > 1e-6:
+        raise ValueError(
+            f'{where}: aperture {k} is {radii[k]}", not the '
+            f'{APCOR_APERTURE_ARCSEC}" aper08_flux the aperture correction '
+            "reads"
+        )
     info = {
         "filter": meta["roman.meta.instrument.optical_element"],
         "mjd": Time(meta["roman.meta.coadd_info.time_mean"], scale="utc").mjd,
+        "ee08": ee[k],
     }
     return cols, info
+
+
+def _float_list(text):
+    """'[ 0.1  0.2 0.4]' (numpy's repr, as the catalogs store it) -> floats."""
+    return [
+        float(x) for x in text.strip().strip("[]").replace(",", " ").split()
+    ]
+
+
+def aperture_correction(cols, info):
+    """``(apcor, scatter, n)``: the median of psf_mag - aperture_mag over
+    the isolated, unflagged, bright point sources, the aperture magnitude
+    being the 0.8" aperture flux divided by the catalog's own encircled-
+    energy fraction there.
+
+    Why: in the romancal 1.2.0 commissioning catalogs the PSF fit loses
+    flux -- on KMT-2019-BLG-0253's skycells psf_flux is 0.13-0.43 mag
+    FAINTER than the EE-corrected aperture (F213 ~0.2, F158 ~0.27, F146
+    0.32-0.43, F106/F129 ~0.4), the same sense and size as a comparison
+    with VVV.  So the PSF photometry (the right estimator in a crowded
+    field) is tied to the aperture scale (the right total flux) on
+    isolated stars, as in any PSF-photometry reduction.  ``apcor`` is NaN
+    when fewer than QA_MIN_STARS stars qualify; the caller then rejects
+    the catalog rather than using an uncorrected flux."""
+    ok = _clean_points(cols, min_snr=APCOR_MIN_SNR)
+    ok &= np.asarray(cols["nn_distance"]) > APCOR_ISOLATION
+    ap = np.asarray(cols["aper08_flux"])
+    with np.errstate(invalid="ignore"):
+        ok &= np.isfinite(ap) & (ap > 0)
+    n = int(ok.sum())
+    if n < QA_MIN_STARS:
+        return math.nan, math.nan, n
+    d = -2.5 * np.log10(
+        np.asarray(cols["psf_flux"])[ok] / (ap[ok] / info["ee08"])
+    )
+    med = float(np.median(d))
+    return med, float(1.4826 * np.median(np.abs(d - med))), n
+
+
+def apply_aperture_correction(cols, apcor):
+    """``cols`` with psf_flux and psf_flux_err scaled by 10**(0.4 apcor)
+    (a positive apcor -- PSF fainter than the aperture -- brightens)."""
+    f = 10 ** (0.4 * apcor)
+    out = dict(cols)
+    out["psf_flux"] = np.asarray(cols["psf_flux"]) * f
+    out["psf_flux_err"] = np.asarray(cols["psf_flux_err"]) * f
+    return out
 
 
 def propagate(ra, dec, pmra, pmdec, epoch_from, mjd_to):
@@ -336,14 +435,16 @@ def measure(
     return m
 
 
-def _clean_points(cols):
-    """Mask of the bright, unflagged point sources used to compare coadds."""
+def _clean_points(cols, min_snr=None):
+    """Mask of the bright, unflagged point sources used to compare coadds
+    (and, with ``min_snr``, to set the aperture correction)."""
+    min_snr = QA_MIN_SNR if min_snr is None else min_snr
     ok = ~np.asarray(cols["is_extended"], dtype=bool)
     for c in FLAG_COLUMNS:
         ok &= np.asarray(cols[c]) == 0
     f, e = np.asarray(cols["psf_flux"]), np.asarray(cols["psf_flux_err"])
     with np.errstate(invalid="ignore", divide="ignore"):
-        ok &= (f > 0) & (e > 0) & (f / e >= QA_MIN_SNR)
+        ok &= (f > 0) & (e > 0) & (f / e >= min_snr)
     return ok
 
 
@@ -568,7 +669,9 @@ def sed_block(
     """The block's lines (markers excluded) for ``rows`` ({filter: Row})."""
     lines = [
         f"{indent}# Roman WFI, MAST pipeline (romancal) Level-4 skycell "
-        "catalogs, PSF flux,",
+        "catalogs, PSF flux tied to",
+        f'{indent}# the EE-corrected 0.8" aperture on isolated stars '
+        "(aperture correction),",
         f"{indent}# written by exozippy-getroman.  Each visit on its filter's "
         "reference zero point;",
         f"{indent}# err = hypot(stat, zp_sys, {floor}): zp_sys = rms of the "
@@ -738,8 +841,14 @@ def getroman(
         except Exception as e:
             report.miss(f"Roman catalog {fileset} ({_why(e)})")
             continue
+        apcor, ap_sd, ap_n = aperture_correction(cols, info)
+        info["apcor"] = (apcor, ap_sd, ap_n)
+        if math.isfinite(apcor):
+            cols = apply_aperture_correction(cols, apcor)
         loaded.append((fileset, cols, info))
-    quality = check_catalogs(loaded)
+    quality = check_catalogs(
+        [x for x in loaded if math.isfinite(x[2]["apcor"][0])]
+    )
     n_bad = 0
     for fileset, cols, info in loaded:
         m = measure(
@@ -753,7 +862,14 @@ def getroman(
             match_radius=match_radius,
             crowd_radius=crowd_radius,
         )
-        m.rejected = quality[fileset][0]
+        apcor, _, ap_n = info["apcor"]
+        m.rejected = (
+            quality[fileset][0]
+            if math.isfinite(apcor)
+            else f"no aperture correction (only {ap_n} isolated bright "
+            "star(s))"
+        )
+        m.apcor = apcor
         n_bad += bool(m.rejected)
         out["matches"].append(m)
     out["quality"] = quality
