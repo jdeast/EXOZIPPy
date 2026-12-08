@@ -263,6 +263,9 @@ with the reason. These are prompt products: a neighbor inside the PSF is
 never flagged, so check the star against high-resolution imaging before
 relying on a lens flux at the 0.1-mag level. `--phot-type` names the stars
 inside the PSF; that attribution is yours to make.
+Give the SOURCE position, not an alert coordinate. The match is purely
+positional, and alert coordinates are often a neighboring catalog star: for
+OGLE-2017-BLG-1434 the alert coordinate is 0.5" from the source.
 
 **Download TESS/Kepler/K2 light curves** (Roman data are planned):
 

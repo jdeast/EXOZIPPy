@@ -37,6 +37,15 @@ What it does, in order:
    / ``# <<< exozippy-getroman`` at the end of the ``filters:`` list, which
    every run regenerates; nothing outside it is touched.
 
+**The position must be the source's.**  The match is purely positional, so
+a coordinate that is not the source's lands on another star without any
+sign of trouble.  A microlensing alert coordinate is often the
+survey-catalog star nearest the event, not the source.  For
+OGLE-2017-BLG-1434, the OGLE alert coordinate is 0.51" from the source
+(Udalski et al. 2018), so the nearest Roman star is a different star.  Pass
+the source position from difference imaging or high-resolution imaging.
+The ambiguity check catches only two stars inside the match radius.
+
 **What the catalog cannot tell you.**  These are the pipeline's prompt
 products: STScI says the source detection was not tuned for flight data.
 In a crowded field (the Galactic bulge) the catalog is far from complete,
