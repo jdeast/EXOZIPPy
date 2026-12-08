@@ -269,7 +269,8 @@ class Match:
 
 
 def read_catalog(path):
-    """(table dict of numpy columns, {"filter", "mjd"}) of one
+    """(table dict of numpy columns, {"filter", "mjd", "ee08", "romancal"})
+    of one
     ``*_cat.parquet``.  The filter and the coadd's mean epoch are read from
     the file's own metadata, so a renamed file cannot lie about them."""
     import pyarrow.parquet as pq
@@ -310,6 +311,12 @@ def read_catalog(path):
         "filter": meta["roman.meta.instrument.optical_element"],
         "mjd": Time(meta["roman.meta.coadd_info.time_mean"], scale="utc").mjd,
         "ee08": ee[k],
+        # The pipeline version goes into the SED block's header: the
+        # commissioning pipeline will change, and a row must say which one
+        # made it.  Absent from a future catalog, it reads "unknown".
+        "romancal": meta.get(
+            "roman.meta.calibration_software_version", "unknown"
+        ),
     }
     return cols, info
 
@@ -898,8 +905,16 @@ def getroman(
             msg if r.live else f"{msg}, NOT USED: {'; '.join(r.reasons)}"
         )
     if sed is not None and rows:
+        versions = sorted({info["romancal"] for _, _, info in loaded})
         try:
-            out["sed"] = write_sed(sed, rows, phot_type=phot_type, floor=floor)
+            out["sed"] = write_sed(
+                sed,
+                rows,
+                phot_type=phot_type,
+                floor=floor,
+                note=f"Catalogs made by romancal {', '.join(versions)}; "
+                "rerun when MAST reprocesses.",
+            )
             report.ok(
                 f"{sum(r.live for r in rows.values())} live Roman row(s) "
                 f"in {Path(sed).name}"

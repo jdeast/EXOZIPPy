@@ -91,6 +91,7 @@ def write_catalog(
         "roman.meta.coadd_info.time_mean": time_mean,
         "source_catalog.ee_fractions": f"[0.518 0.693 0.826 {EE08} 0.943]",
         "source_catalog.aperture_radii.circle_arcsec": "[0.1 0.2 0.4 0.8 1.6]",
+        "roman.meta.calibration_software_version": "1.2.0",
     }
     pq.write_table(pa.table(cols).replace_schema_metadata(meta), str(path))
     return path
@@ -338,6 +339,9 @@ def test_getroman_writes_live_rows_and_drops_the_bad_visit(archive, tmp_path):
     got = yaml.safe_load(sed.read_text())["filters"]
     assert [g["name"] for g in got[1:]] == ["Roman/WFI.F146", "Roman/WFI.F213"]
     assert got[2]["mag"] == pytest.approx(17.80, abs=1e-3)
+    # The pipeline version is in the block: the commissioning pipeline
+    # will change, and a row must say which one made it.
+    assert "# Catalogs made by romancal 1.2.0;" in sed.read_text()
 
 
 def test_outside_the_footprint_nothing_is_fetched_or_written(
