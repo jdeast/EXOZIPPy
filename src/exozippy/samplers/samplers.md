@@ -868,6 +868,27 @@ would have thrown it away at every chunk boundary. scipy's own `maxiter` /
 fails if either engine stops reporting -- e.g. a private L-BFGS loop with its
 own `maxiter` comes back.
 
+**The round boundary is checked, not assumed.** Adopting the polished
+points, re-centering, re-whitening and re-deriving the seeds is a
+reparameterization, so round r+1 must start every seed at the lp round r
+reported. `polish._check_round_boundary` holds it to that: the only terms
+allowed to move are the soft-bound barriers (`low_bound.*`/`up_bound.*`),
+whose steepness the probe re-measures (`whitening.md`). Anything else moving
+RAISES, naming the seed -- a parameter that did not round-trip through
+`apply_polished_starts -> get_raw_starts` is a bookkeeping bug, and polishing
+on from the wrong point would hide it. A barrier moving by more than
+`polish_tol_nats(D)` is WARNED, naming the bound: the polished start lies
+outside it, the preliminary barrier was soft enough for the polish to cross
+it, and the measured one (one posterior sigma wide, ~440 nats per sigma of
+violation) costs the next round its budget climbing back. The case that
+motivated it: a 43-parameter binary-lens fit whose flux-format light
+curve had a baseline flux ~3700 in its own units, against the f_source and
+f_blend upper bounds of 1000 that defaults.yaml then carried (removed since,
+review 1.6.18). Round 1 left seed 6 at lp +31109; every seed started round 2
+291441 nats lower (seed 6 at -255695), all of it in those two barriers, and
+nothing said so. The summary's `boundary_dlps` records each boundary's
+per-seed lp change. Tests: `tests/test_polish_round_boundary.py`.
+
 **Why 400 steps for L-BFGS too.** Measured on ob140939's round 1 (preliminary
 whitening, threshold 8.5 nats): windows of 10 / 25 / 50 / 100 iterations fire
 13-110 iterations in, during the climb's slow first bend, 4.8-13 nats short

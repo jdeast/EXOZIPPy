@@ -1185,6 +1185,117 @@ def _warn_if_seeds_converged(system, model, lookup, origins_phys, r):
                 )
 
 
+# A round boundary (adopt, re-center, re-whiten, re-derive) is a
+# reparameterization: apart from the soft-bound barrier terms, every seed's lp
+# must come back to within rounding.  Measured on a 43-parameter binary-lens
+# fit (8 seeds, one flux-format light curve among eight): 0.000 nats.  The
+# relative half covers the decode rounding of a large-|lp| likelihood.
+_BOUNDARY_ABS_NATS = 0.01
+_BOUNDARY_REL = 1e-9
+
+
+def _bound_terms_fn(model):
+    """(names, fn) for the model's soft-bound barrier potentials
+    (``low_bound.*`` / ``up_bound.*``, the late-built ``.late`` ones
+    included), ``fn(raw_point) -> list of values``; ([], None) when the
+    model has none.  The barrier steepness lives in pytensor shared
+    variables the compiled function reads by reference, so one function
+    serves every round."""
+    pots = [
+        p
+        for p in model.potentials
+        if p.name and p.name.split(".", 1)[0] in ("low_bound", "up_bound")
+    ]
+    if not pots:
+        return [], None
+    fn = model.compile_fn(
+        model.replace_rvs_by_values(pots),
+        inputs=model.value_vars,
+        on_unused_input="ignore",
+    )
+    return [p.name for p in pots], fn
+
+
+def _boundary_state(starts, logp_fn, bound_fn):
+    """Per seed: (lp, soft-bound barrier term values) at a raw start."""
+    return [
+        (
+            float(logp_fn(s)),
+            np.zeros(0)
+            if bound_fn is None
+            else np.asarray([float(v) for v in bound_fn(s)], dtype=float),
+        )
+        for s in starts
+    ]
+
+
+def _check_round_boundary(r, seed_indices, before, after, names, tol):
+    """Hold a round boundary to its contract and report what moved.
+
+    ``before``/``after`` are per-seed (lp, barrier-term values) at the
+    adopted round-end point and at the re-derived start of round ``r``.
+    Everything except the barrier terms must be unchanged: a difference
+    there means a seed did not round-trip through apply_polished_starts ->
+    re-whitening -> get_raw_starts, an upstream bookkeeping bug, and it
+    RAISES naming the seed.  A barrier change larger than ``tol`` is
+    legitimate (the probe re-measures the barrier steepness, whitening.md)
+    but it means a polished seed sits OUTSIDE a soft bound, where a barrier
+    one measured sigma wide charges ~440 nats per sigma of violation -- and
+    the next round spends itself climbing back.  That is WARNED, naming the
+    bound(s).  Returns {seed index: lp change across the boundary}.
+    """
+    dlps, offenders = {}, {}
+    for k, (lp0, b0), (lp1, b1) in zip(seed_indices, before, after):
+        if lp0 == lp1:  # includes the same -inf on both sides
+            dlps[k] = 0.0
+            continue
+        db = b1 - b0
+        resid = (lp1 - lp0) - float(np.sum(db))
+        allowed = _BOUNDARY_ABS_NATS + _BOUNDARY_REL * abs(lp0)
+        if not np.isfinite(resid) or abs(resid) > allowed:
+            raise RuntimeError(
+                f"polish_rounds: seed {k} did not round-trip into round "
+                f"{r}: lp {lp0:.4f} at the adopted round-{r - 1} point, "
+                f"{lp1:.4f} at the re-derived round-{r} start, of which "
+                f"{float(np.sum(db)):+.4f} is soft-bound barrier steepness "
+                f"and {resid:+.4f} is not.  Adopting, re-centering and "
+                f"re-whitening are reparameterizations, so some parameter of "
+                f"this seed is not carried across exactly by "
+                f"System.apply_polished_starts -> get_raw_starts."
+            )
+        dlps[k] = lp1 - lp0
+        if abs(float(np.sum(db))) > tol:
+            offenders[k] = (lp0, lp1, db)
+    if offenders:
+        worst = {}
+        for _lp0, _lp1, db in offenders.values():
+            for name, d in zip(names, db):
+                if d < 0:
+                    worst[name] = min(worst.get(name, 0.0), float(d))
+        terms = ", ".join(
+            f"{n} ({d:+.1f} nats)"
+            for n, d in sorted(worst.items(), key=lambda t: t[1])
+        )
+        seeds = "; ".join(
+            f"seed {k}: {lp0:.1f} -> {lp1:.1f}"
+            for k, (lp0, lp1, _db) in offenders.items()
+        )
+        logger.warning(
+            f"Seed polish: re-whitening before round {r} moved the seeds' lp "
+            f"through soft-bound barriers ({seeds}); worst at "
+            f"{terms or 'no single term'}.  The polished start lies outside "
+            f"those bounds: the preliminary barrier was soft enough for the "
+            f"polish to cross it, the measured one (one posterior sigma "
+            f"wide) charges ~440 nats per sigma of violation, and the next "
+            f"round is spent climbing back.\n"
+            f"Check those bounds against the data (defaults.yaml or the "
+            f"params file): widen or remove a bound the data legitimately "
+            f"exceed, or give it a `bound_scale:` (physical units) if it is "
+            f"meant to be soft."
+        )
+    return dlps
+
+
 def polish_rounds(
     system,
     model,
@@ -1221,7 +1332,17 @@ def polish_rounds(
          (whitening.measure_and_whiten -- the same probe run.py runs next,
          in the same order; skipped when ``rewhiten`` is False, i.e.
          `measure_scales: false`, which asks for no probe);
-      2. re-derives every seed in the new raw coordinates (get_raw_starts);
+      2. re-derives every seed in the new raw coordinates (get_raw_starts)
+         and holds the boundary to its contract (_check_round_boundary):
+         each seed's lp must be what the last round reported, except for
+         the soft-bound barrier terms, whose steepness the probe
+         re-measures.  Anything else moving RAISES (a seed that did not
+         round-trip); a barrier moving more than ``tol`` is WARNED, naming
+         the bound -- the polished start lies outside it, and the measured
+         barrier makes the next round climb back (on a binary-lens fit
+         with a flux-format light curve whose baseline flux ~3700 sat
+         above an f_source/f_blend bound of 1000, every seed lost 291441
+         nats here, silently, until this check);
       3. polishes EVERY seed again with the same engine (a FRESH DE
          population jittered at one, now measured, unit; a fresh L-BFGS
          run).  Every seed, not only the ones still climbing: the DE
@@ -1255,7 +1376,9 @@ def polish_rounds(
     ``eval_timeout`` (seconds, None = wait forever; ``sampler:
     eval_timeout:``) bounds every logp call the DE engine and the
     between-round probe make (reviews 2.6.35, 2.6.41).  Returns a summary dict: ``method``,
-    ``rounds`` (one {seed index: gain} dict per round), ``reasons`` (the
+    ``rounds`` (one {seed index: gain} dict per round), ``boundary_dlps``
+    (one {seed index: lp change} dict per round boundary -- zero unless a
+    soft-bound barrier moved), ``reasons`` (the
     last round's {seed index: stop reason}), ``stop`` ("converged", "round
     cap" or "timeout") and ``wall_s``.
     """
@@ -1311,6 +1434,7 @@ def polish_rounds(
                 f"polish_raw_starts fills stops_out with one per seed"
             )
         system.apply_polished_starts(polished, seed_indices)
+        last_polished[:] = polished
         rounds.append(dict(zip(seed_indices, (float(d) for d in dlps))))
         kinds.clear()
         kinds.update((k, kind) for k, (kind, _txt) in zip(seed_indices, stops))
@@ -1320,7 +1444,9 @@ def polish_rounds(
         )
         return method
 
-    rounds, reasons, kinds = [], {}, {}
+    rounds, reasons, kinds, last_polished = [], {}, {}, []
+    boundary_dlps = []
+    bound_names, bound_fn = [], None
     method = _one_round(raw_starts, None)
 
     def _timed_out():
@@ -1356,6 +1482,12 @@ def polish_rounds(
             "so no re-whitening)"
         )
         logger.debug(f"Seed polish round {r}/{int(max_rounds)}: {how}; {why}.")
+        # The points the last round reported, scored in the coordinates it
+        # ran in, before anything below moves the coordinates: the boundary
+        # check compares the next round's start against exactly these.
+        if r == 2:
+            bound_names, bound_fn = _bound_terms_fn(model)
+        before = _boundary_state(last_polished, logp_fn, bound_fn)
         # Re-center first, exactly as run.py orders it before its own probe:
         # the probe measures around the anchor, which must be the start.
         system.recenter_whitening_anchor(model)
@@ -1377,6 +1509,16 @@ def polish_rounds(
                 f"apply_polished_starts writes every seed back, so the set "
                 f"cannot change between rounds"
             )
+        boundary_dlps.append(
+            _check_round_boundary(
+                r,
+                seed_indices,
+                before,
+                _boundary_state(raw_all, logp_fn, bound_fn),
+                bound_names,
+                tol,
+            )
+        )
         _one_round(raw_all, method)
         if origins_phys is not None:
             _warn_if_seeds_converged(system, model, lookup, origins_phys, r)
@@ -1393,6 +1535,7 @@ def polish_rounds(
     summary = {
         "method": method,
         "rounds": rounds,
+        "boundary_dlps": boundary_dlps,
         "reasons": dict(reasons),
         "stop": stop,
         "wall_s": wall_s,
