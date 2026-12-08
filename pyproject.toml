@@ -237,6 +237,7 @@ exozippy-gui = "exozippy.gui.app:main"
 # Input-preparation helpers (scripts/*.py are thin wrappers around the same
 # main()s, kept for the historical `python scripts/X.py` spelling).
 exozippy-getdata = "exozippy.utilities.getdata:main"
+exozippy-getroman = "exozippy.utilities.getroman:main"
 exozippy-mkticsed = "exozippy.utilities.mkticsed:main"
 # Runs the two above for a named system and adds the ExoFOP TOI and Gaia DR4
 # starting values and a starter fit.

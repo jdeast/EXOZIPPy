@@ -236,12 +236,33 @@ Keplerian orbit. The Gaia G epoch photometry joins the fit when it covers a
 predicted transit. A neighbour within 2 arcsec that would pull the Gaia RVs
 by more than their errors (`exozippy.utilities.rvsblend`) keeps them out.
 The DR4 parallax and G/BP/RP are written commented out, pending review of
-the DR4 papers and filter curves; Gaia DR3's stay active. It can be re-run: existing files are kept (`--overwrite` refetches),
+the DR4 papers and filter curves; Gaia DR3's stay active. It always checks
+the Roman footprint too (`exozippy-getroman`, below; `--no-roman` skips it). It can be re-run: existing files are kept (`--overwrite` refetches),
 and only its own block of the params file is rewritten. It ends with a list
 of what it got and what it could not get. The Gaia archive's anonymous queue
 is shared by everyone and fills up; with an archive account, put your user
 name and password on two lines of `~/.gaia_credentials` (`chmod 600` it) and
 the commands log in (`--gaia-credentials <file>` names another file).
+
+**Roman WFI photometry of one position, as SED rows:**
+
+```bash
+exozippy-getroman --ra 267.88258 --dec -29.56547 \
+    --sed event.sed.yaml --phot-type Source,Lens
+```
+
+Searches the MAST Roman archive (public since the 2026-12-08 commissioning
+release), downloads the pipeline's Level-4 skycell catalogs that cover the
+position, and writes one AB row per WFI filter into its own block of the SED
+file. Each catalog is first compared star by star with the filter's
+best-seeing catalog, so an out-of-focus coadd (the 2026-09-15 visit is 1-2
+mag off) is dropped. Each visit is then put on the reference's zero point,
+and the visits' zero-point spread enters the error. Rows whose star is
+flagged or has a catalog neighbor within 0.4" are written commented out,
+with the reason. These are prompt products: a neighbor inside the PSF is
+never flagged, so check the star against high-resolution imaging before
+relying on a lens flux at the 0.1-mag level. `--phot-type` names the stars
+inside the PSF; that attribution is yours to make.
 
 **Download TESS/Kepler/K2 light curves** (Roman data are planned):
 

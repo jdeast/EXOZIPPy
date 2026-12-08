@@ -60,6 +60,13 @@ What it does, in order (each step says what it got and what it could not):
    file, each marked "DR4 -- pending review of the DR4 papers and filter
    curves".  Gaia DR3 (mkticsed) stays the active parallax and G/BP/RP
    photometry until EXOZIPPy has the DR4 filter curves.
+   **Roman WFI photometry** (exozippy-getroman), ALWAYS checked: one
+   cone search of the MAST Roman archive at the star's Gaia position
+   (moved by its proper motion to each Roman epoch), and, when the star
+   is in the footprint, its pipeline-catalog magnitudes in the SED file's
+   own ``# >>> exozippy-getroman`` block (``--no-roman`` skips it).  Most
+   TOI hosts are outside the footprint, and a bright one saturates: its
+   rows are written commented out, with the reason.
 6. **A starter fit** ``<name>.yaml`` (written only if absent, or with
    ``--overwrite``): the star(s), one planet and orbit per TOI (and the NSS
    companion), the SED, every light curve, and -- the default from DR4 on --
@@ -1309,6 +1316,87 @@ def _run_mkticsed(tic, star, path, name, params, sed, overwrite, report):
     return info
 
 
+def roman_position(dr4_source, dr3_astrometry, info):
+    """``(ra, dec, (pmra, pmdec) or None, epoch)`` to look the star up in
+    the Roman archive at: the Gaia DR4 source (position at its
+    ``ref_epoch`` plus its proper motion), else Gaia DR3 (2016.0), else
+    the TIC position from mkticsed (J2000, no proper motion -- a fast
+    mover then misses the match radius and is reported unmatched), else
+    None.  ``dr3_astrometry`` is a callable returning the DR3 row or None,
+    so it is queried only when DR4 has nothing."""
+    src = dr4_source
+    if src is not None and _finite(src.get("ra"), src.get("dec")):
+        pm = (
+            (src["pmra"], src["pmdec"])
+            if _finite(src.get("pmra"), src.get("pmdec"))
+            else None
+        )
+        return src["ra"], src["dec"], pm, float(src["ref_epoch"])
+    row = dr3_astrometry()
+    if row is not None:
+        pm = (
+            (row["pmra"], row["pmdec"])
+            if _finite(row.get("pmra"), row.get("pmdec"))
+            else None
+        )
+        return row["ra"], row["dec"], pm, 2016.0
+    if info and _finite(info.get("ra"), info.get("dec")):
+        return float(info["ra"]), float(info["dec"]), None, 2000.0
+    return None
+
+
+def fetch_dr3_astrometry(archive, dr3_id):
+    """``{"ra", "dec", "pmra", "pmdec"}`` of a Gaia DR3 source (epoch
+    2016.0), or None."""
+    t = archive.query(
+        "SELECT ra, dec, pmra, pmdec FROM gaiadr3.gaia_source WHERE "
+        f"source_id = {int(dr3_id)}"
+    )
+    if len(t) == 0:
+        return None
+    return {
+        k: (None if np.ma.is_masked(t[k][0]) else float(t[k][0]))
+        for k in ("ra", "dec", "pmra", "pmdec")
+    }
+
+
+def _run_getroman(ids, dr4_source, info, archive, path, sed, report):
+    """Step 5b: the Roman WFI photometry of the star (exozippy-getroman),
+    ALWAYS checked: one archive cone search, and the catalogs only when
+    the star is in the Roman footprint.  The rows go in the SED file's own
+    getroman block when that file exists; a bright host is saturated
+    (flagged) and its rows come out commented, with the reason."""
+    from exozippy.utilities import getroman
+
+    print("      Roman WFI photometry (getroman) ...", flush=True)
+
+    def dr3():
+        if ids["dr3"] is None:
+            return None
+        try:
+            return fetch_dr3_astrometry(archive, ids["dr3"])
+        except Exception as e:
+            report.miss(
+                f"the Gaia DR3 position for the Roman lookup ({_why(e)})"
+            )
+            return None
+
+    pos = roman_position(dr4_source, dr3, info)
+    if pos is None:
+        report.miss("Roman WFI photometry (no position for the star)")
+        return None
+    ra, dec, pm, epoch = pos
+    return getroman.getroman(
+        ra,
+        dec,
+        sed=sed if sed.exists() else None,
+        pm=pm,
+        coord_epoch=epoch,
+        cache_dir=path / "roman",
+        report=report,
+    )
+
+
 def prepplanet(
     target,
     path=".",
@@ -1323,6 +1411,7 @@ def prepplanet(
     gaia_epoch=True,
     toi_table=None,
     archive=None,
+    roman=True,
 ):
     """Collect everything public for ``target`` into ``path``; returns the
     Report.  See the module docstring."""
@@ -1872,6 +1961,8 @@ def prepplanet(
         if sl:
             write_block(sed, sl)
             report.ok(f"{sed.name}: Gaia DR4 G/BP/RP rows, commented out")
+    if roman:
+        _run_getroman(ids, cat["source"], info, archive, path, sed, report)
 
     print("[6/6] Starter fit ...", flush=True)
     if write_fit:
@@ -1958,6 +2049,12 @@ def build_parser():
         dest="toi_table",
         help="a local copy of the ExoFOP TOI CSV (default: download it)",
     )
+    p.add_argument(
+        "--no-roman",
+        action="store_true",
+        dest="no_roman",
+        help="skip the Roman WFI footprint check and photometry",
+    )
     return p
 
 
@@ -1976,6 +2073,7 @@ def main(argv=None):
         lightcurves=not a.no_lightcurves,
         gaia_epoch=not a.no_gaia_epoch,
         toi_table=a.toi_table,
+        roman=not a.no_roman,
     )
 
 
