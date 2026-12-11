@@ -95,7 +95,11 @@ def test_new_bc_is_old_bc_plus_one_constant_per_node():
 def test_stale_normalization_is_not_reusable():
     """A column (published or a synthesized cache column) without the
     own-F_bol normalization in its provenance is recomputed, not reused."""
-    meta = {"generator": gen.GENERATOR, "spectra": gen.SPECTRA_TAG}
+    meta = {
+        "generator": gen.GENERATOR,
+        "spectra": gen.SPECTRA_TAG,
+        "extinction": gen.EXTINCTION,
+    }
     assert not gen._reusable(meta)
     assert gen._reusable({**meta, "normalization": NORMALIZATION})
 

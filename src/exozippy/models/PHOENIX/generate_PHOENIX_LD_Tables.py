@@ -9,7 +9,8 @@ Per (teff, logg, feh) node the intensity file I(lambda, mu) is streamed
 from the archive (specint.py), integrated through every filter profile
 with the SAME weighting and extinction law as the bolometric corrections
 (bolometric_correction._filter_set_data: SVO DetectorType weighting,
-models/extinction_law.ascii at R_V = 3.1, the Av axis of the BC tables)
+the tables' extinction law, components/sed/extinction.py TABLE_LAW, the
+Av axis of the BC tables)
 to I_band(mu; Av), and each profile is fitted with the linear and the
 quadratic law.  One table per facility and law,
 ``models/PHOENIX/LDs/{law}/{FACILITY}.ld.parquet``, in the BC tables'
@@ -116,7 +117,9 @@ from exozippy.components.sed.bc_grid import (
     resolve_filter_name,
     write_bc_table,
 )
+from exozippy.components.sed.extinction import MAG_PER_TAU, TABLE_RV
 from exozippy.models.NextGen.bolometric_correction import (
+    EXTINCTION,
     L0,
     _filter_set_data,
 )
@@ -131,7 +134,7 @@ logger = logging.getLogger(__name__)
 MODEL = "PHOENIX"
 LAWS: Tuple[str, ...] = ("linear", "quadratic")
 COEFFICIENTS = {"linear": ("u",), "quadratic": ("u1", "u2")}
-RV = 3.10
+RV = TABLE_RV
 FLUX_WEIGHTING = "detector"
 GENERATOR = "models/PHOENIX/generate_PHOENIX_LD_Tables.py"
 INTENSITIES_TAG = (
@@ -287,7 +290,7 @@ def band_intensities_raw(
     x = fdata["filter_wavelengths"][0]  # every row shares the grid
     inten = i_full[:, fdata["wave_mask"]]  # (n_mu, n_wave)
     av = np.asarray(av_pts, dtype=float)
-    tau_unit = fdata["extinction_modeled"] / fdata["V_band_extinction"] / 1.086
+    tau_unit = fdata["a_lambda_over_av"] / MAG_PER_TAU
     s = fdata["filter_profiles"]  # (n_filt, n_wave)
     dx = np.diff(x)
     trap = np.zeros(x.size)
@@ -572,8 +575,25 @@ def _intensities_frame(rows, av_pts):
         "shape": "(n_av, n_filters, n_mu), flattened, float32, normalized to mu = 1",
         "flux_weighting": FLUX_WEIGHTING,
         "Rv": RV,
+        "extinction": EXTINCTION,
     }
     return df
+
+
+def _require_this_law(path: Path, meta: dict) -> None:
+    """Raise unless the table or intermediate at ``path`` was reddened with
+    this pipeline's law (``EXTINCTION``).  Its Av axis is then on the same
+    law as anything this run adds to it; a product of the older
+    models/extinction_law.ascii law (no "extinction" key) would otherwise
+    be extended, refitted or hole-filled with new-law nodes, a mixed table
+    no check downstream could see."""
+    found = meta.get("extinction")
+    if found != EXTINCTION:
+        raise ValueError(
+            f"{path} was reddened with extinction law {found!r}, not this "
+            f"pipeline's {EXTINCTION!r}; run into a fresh --work-dir (or "
+            f"remove it) so every node is recomputed on one law."
+        )
 
 
 def load_intensities(model_root: Path | str, feh: float):
@@ -585,6 +605,7 @@ def load_intensities(model_root: Path | str, feh: float):
         return {}, {}, {}
     df = pd.read_parquet(path)
     meta = df.attrs.get("meta", {})
+    _require_this_law(path, meta)
     n_av = len(meta["av"])
     out, mus, filters = {}, {}, {}
     for r in df.itertuples(index=False):
@@ -606,6 +627,7 @@ def load_band_fluxes(model_root: Path | str, feh: float):
     if not path.is_file():
         return {}, {}
     df = pd.read_parquet(path)
+    _require_this_law(path, df.attrs.get("meta", {}))
     if "band_flux" not in df.columns:
         return {}, {}
     n_av = len(df.attrs["meta"]["av"])
@@ -744,6 +766,7 @@ def _existing_nodes(model_root, law, fac):
     path = ld_table_path(model_root, law, fac)
     if not path.is_file():
         return set()
+    _require_this_law(path, read_bc_meta(path))
     df = pd.read_parquet(path, columns=GRID_KEY_COLS)
     return {
         (float(t), float(g), float(z))
@@ -755,6 +778,7 @@ def _existing_bc_nodes(model_root, fac):
     path = bc_table_path(model_root, MODEL, fac)
     if not path.is_file():
         return set()
+    _require_this_law(path, read_bc_meta(path))
     df = pd.read_parquet(path, columns=GRID_KEY_COLS)
     return {
         (float(t), float(g), float(z))
@@ -847,6 +871,7 @@ def _write_bc_tables(
                 "flux_weighting": fdata["filter_weightings"][j],
                 "spectra": SPECTRA_TAG,
                 "bolometric": BOLOMETRIC,
+                "extinction": EXTINCTION,
                 "generator": GENERATOR,
                 "generated": generated,
             }
@@ -875,6 +900,7 @@ def _write_bc_tables(
                 "facility": fac,
                 "mag_system": MAG_SYSTEM,
                 "Rv": RV,
+                "extinction": EXTINCTION,
                 "L0_W": L0,
                 "model": MODEL,
                 "bolometric": BOLOMETRIC,
@@ -1094,6 +1120,7 @@ def generate_ld_tables(
                             "law": law,
                             "flux_weighting": FLUX_WEIGHTING,
                             "intensities": INTENSITIES_TAG,
+                            "extinction": EXTINCTION,
                             "method": METHOD,
                             "generator": GENERATOR,
                             "generated": generated,
@@ -1123,6 +1150,7 @@ def generate_ld_tables(
                         "model": MODEL,
                         "law": law,
                         "Rv": RV,
+                        "extinction": EXTINCTION,
                         "method": METHOD,
                         "intensities": INTENSITIES_TAG,
                         "padding": old_pad + new_pad,

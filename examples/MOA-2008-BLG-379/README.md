@@ -117,7 +117,8 @@ change.
 
 1. **The extinction law.**  The SED and BC grid apply one fixed law
    (`models/extinction_law.ascii`, close to Cardelli R_V = 3.1, and ~6%
-   high in the NIR; `components/sed/extinction.py`).  Toward this field
+   high in the NIR, when this was written; since 2026-12 the tables use
+   CCM89 + a near-IR power law at R_V = 3.1, `components/sed/extinction.py`).  Toward this field
    the bulge law is different: the paper's red-clump values are A_I =
    1.800, A_V = 3.315, A_K = 0.182, i.e. A_I/A_V = 0.543 and A_K/A_V =
    0.055, where ours gives 0.599 and 0.125.  No single `av` reproduces
