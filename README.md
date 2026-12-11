@@ -241,7 +241,7 @@ the Roman footprint too (`exozippy-getroman`, below; `--no-roman` skips it). It 
 and only its own block of the params file is rewritten. It ends with a list
 of what it got and what it could not get. The Gaia archive's anonymous queue
 is shared by everyone and fills up; with an archive account, put your user
-name and password on two lines of `~/.gaia_credentials` (`chmod 600` it) and
+name and password on two lines of `~/.credentials/gaia.txt` (`chmod 600` it) and
 the commands log in (`--gaia-credentials <file>` names another file).
 
 **Roman WFI photometry of one position, as SED rows:**

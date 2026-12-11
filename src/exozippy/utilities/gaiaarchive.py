@@ -11,7 +11,7 @@ HTTP 429 "User (anonymous) has reached the maximum number of jobs".  A
 registered archive account has a queue of its own.  ``GaiaArchive`` logs in
 through astroquery (``GaiaClass.login(credentials_file=...)``, which logs in
 to BOTH the TAP server and the data server) when a credentials file exists:
-``--gaia-credentials <file>``, default ``~/.gaia_credentials`` (user name on
+``--gaia-credentials <file>``, default ``~/.credentials/gaia.txt`` (user name on
 line 1, password on line 2, as astroquery reads it).  The file is read by
 astroquery only; nothing here reads, prints or logs its contents.  When the
 login fails, or the logged-in queue answers 429, the session falls back to
@@ -95,7 +95,7 @@ import zipfile
 import numpy as np
 
 GAIA_DR4_RELEASE = "Gaia DR4"
-DEFAULT_CREDENTIALS = "~/.gaia_credentials"
+DEFAULT_CREDENTIALS = "~/.credentials/gaia.txt"
 # The time origin of every DR4 epoch product: 2010-01-01T00:00:00 TCB.
 GAIA_TIME_ORIGIN = 2455197.5
 KMS_TO_MS = 1000.0
