@@ -371,6 +371,65 @@ parametrized over both samplers and both knobs. So the useful question is never 
 validated" -- it is **"which shared knobs does exactly one of the two
 samplers validate, and which shared buffers does exactly one of them
 manage?"** Ask it of anything `run.py` forwards to both.
+
+## `nthin` thins the PTDE draws IN MEMORY, not only at the save (6.4.7)
+
+`sampler: {nthin: N}` keeps every N-th post-tune draw. For `ptde` and
+`ptde_async` that now happens **in memory**: both loops write only draws
+0, N, 2N, ... (counted from the first post-tune draw; for async, each
+chain's own draws) into the T=1 buffers, at index `draw // N`, so a run
+holds `ceil(draws / N)` draws per chain at its peak. Before review 6.4.7 the
+buffers held EVERY draw and `nthin` acted only in `run._save_sampled_trace`:
+measured on spectroscopic fits (`n_temps 1`, `draws 100000`, `nthin 10`,
+~32-52 free parameters) the resident size grew ~190 kB per draw, and four
+such fits were killed at 19-24 GB on a 30 GB machine, one in the wrap-up
+after it had finished every draw. `store_hot_chains` (the hot rungs' own
+thinning) and `rung_thin_factor` (hot-rung proposals) never touched the T=1
+storage.
+
+What follows from storing thinned draws, and is deliberate:
+
+- **The saved trace is unchanged.** The draws kept are the ones save-time
+  `sel(draw=slice(None, None, N))` kept, and the proposal path never reads
+  the buffers, so for the same seed the saved values, `lp` and `draw`
+  coordinate are identical (pinned at `cores=1` for both samplers). The
+  trace's `draw` coordinate carries the TRUE draw numbers 0, N, 2N, ...
+  (`_common.assemble_inference_data`), exactly as `sel` left them, so the
+  trace plots in `run.py` keep plotting against the sampler's real draw
+  count. `nthin: 1` is bit-identical to before, early stop and hot group
+  included.
+- **The save thins each group once.** The PTDE trace is stamped
+  `posterior.attrs["nthin_in_memory"]` (`_common.NTHIN_IN_MEMORY_ATTR`),
+  covering `posterior` and `sample_stats` (`IN_MEMORY_THINNED_GROUPS`).
+  `_save_sampled_trace` thins only the groups a marked trace did not thin
+  -- the hot-rung group, which the save thinned before and still does --
+  and thins an UNMARKED trace whole. NUTS, numpyro, blackjax, nutpie and
+  demc return no marker and are thinned at the save as before. The rule is
+  keyed on what the trace says, not on the method name.
+  `posterior.attrs["nthin"]` is still written by the save, as
+  `outputs.modes` reads it.
+- **The convergence checks count STORED draws.** The early-stop test runs
+  on the thinned buffers, so the check schedule (100, 111, 123, ...) is in
+  stored draws: with `nthin: 10` the first check is at 1000 sampler draws.
+  Thinning a DE chain, whose autocorrelation spans many draws, lowers its
+  ESS only slightly (the ESS per STORED draw goes up), and `min_ess` now
+  means the ESS of the trace that will be saved -- which is what was always
+  reported.  A run may therefore stop a little later than it would have. The log line names both counts when
+  `nthin > 1`.
+- **The GUI progress payload's `n_draws` is in stored draws**, because the
+  snapshot writer (`gui/status.py`) slices the live buffers with it. It is
+  therefore the size of the trace that will be saved, not the step count.
+- **A value below 1 raises** (`run.py` for every method,
+  `_common.validate_nthin` inside both samplers). It used to mean "no
+  thinning".
+
+The 6.4.6 rule applies: the arms are
+`tests/test_ptde.py::test_both_samplers_store_only_every_nthin_th_draw`,
+`::test_in_memory_thinning_keeps_the_draws_save_thinning_kept` and
+`::test_convergence_checks_count_stored_draws`, each parametrized over
+`ptde_sample` and `ptde_async_sample`; the save side is
+`tests/test_save_thinning.py`.
+
 ## `de_partner_snapshot`: async takes DE partners from an archive, not from
 ## whatever is visible
 

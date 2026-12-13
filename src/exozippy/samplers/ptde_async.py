@@ -130,6 +130,7 @@ def ptde_async_sample(
     de_partner_snapshot=True,
     tune_forecast=_common.DEFAULT_TUNE_FORECAST,
     tune_forecast_after=_common.DEFAULT_TUNE_FORECAST_AFTER,
+    nthin=1,
 ):
     """
     Asynchronous Parallel Tempering + Differential Evolution sampler.
@@ -225,6 +226,14 @@ def ptde_async_sample(
                polishes and Laplace-characterizes anything they find.
                Memory: n_raw_elements x (n_temps-1) x n_chains x
                (draws/thin) float64.
+    nthin : int  -- keep only every nthin-th post-tune T=1 draw of EACH
+               CHAIN in memory (that chain's own draws 0, nthin, 2*nthin,
+               ..., at buffer index draw // nthin; default 1 keeps every
+               draw).  Same contract as ptde_sample's nthin: the
+               convergence checks and the progress payload count stored
+               draws, the trace's `draw` coordinate carries the true draw
+               numbers, and posterior.attrs[_common.NTHIN_IN_MEMORY_ATTR]
+               tells run.py's save not to thin again (review 6.4.7).
 
     Returns
     -------
@@ -272,7 +281,9 @@ def ptde_async_sample(
         store_hot_chains=store_hot_chains,
         cores=cores,
         eval_timeout=eval_timeout,
+        nthin=nthin,
     )
+    nthin = run.nthin
     lp_guard, rng, de_mode_hop = run.lp_guard, run.rng, run.de_mode_hop
     if swap_schedule == "deo":
         # Review 2.4.9 (c): this loop must not accept a DEO schedule
@@ -404,12 +415,19 @@ def ptde_async_sample(
     # chains.  That is the intended behavior: the worst-case over-allocation
     # is one DRAW_CHUNK beyond the leading chain, independent of how far the
     # chains have spread.
-    _cap0 = min(int(draws), _common.DRAW_CHUNK)
+    #
+    # Sized in STORED draws: each chain keeps only every nthin-th of its own
+    # draws (review 6.4.7).  per_chain_draws counts the draws each chain has
+    # TAKEN (what `draws` caps and the stop rule reads); per_chain_stored
+    # the ones it holds, which is what the buffers and the convergence
+    # checks are indexed by.
+    _cap0 = min(_common.n_stored_draws(draws, nthin), _common.DRAW_CHUNK)
     stored_raw = {
         k: np.zeros((n_chains, _cap0) + raw_start[k].shape) for k in model_keys
     }
     stored_lp = np.zeros((n_chains, _cap0))
     per_chain_draws = np.zeros(n_chains, dtype=int)
+    per_chain_stored = np.zeros(n_chains, dtype=int)
 
     n_accept = np.zeros(n_temps)
     n_propose = np.zeros(n_temps)
@@ -626,15 +644,23 @@ def ptde_async_sample(
         elif (
             _do_convergence
             and _next_check[0] is not None
-            and int(per_chain_draws.min()) >= _next_check[0]
+            and int(per_chain_stored.min()) >= _next_check[0]
         ):
-            n_check = int(per_chain_draws.min())
+            # In STORED draws, as in ptde.py: the test runs on the thinned
+            # buffers.  With nthin == 1 the two counts are the same number.
+            n_check = int(per_chain_stored.min())
             converged, rhat_val, ess_val, drift = _common._check_convergence(
                 stored_raw, n_check, min_ess, max_rhat, stored_lp
             )
             logger.info(
-                f"PTDE-async convergence @ min {n_check} draws/chain: "
-                f"max_rhat={rhat_val:.4f}  min_ess={ess_val:.1f}  "
+                (
+                    f"PTDE-async convergence @ min {n_check} draws/chain: "
+                    if nthin == 1
+                    else f"PTDE-async convergence @ min "
+                    f"{int(per_chain_draws.min())} draws/chain ({n_check} "
+                    f"stored, nthin={nthin}): "
+                )
+                + f"max_rhat={rhat_val:.4f}  min_ess={ess_val:.1f}  "
                 f"{convergence.format_drift(drift)}"
             )
             # GUI progress hook (bounded: fires once per geometric check).
@@ -940,17 +966,24 @@ def ptde_async_sample(
                     and per_chain_draws[i] < draws
                 ):
                     d = per_chain_draws[i]
+                    # Only every nthin-th draw of this chain is held, at
+                    # index d // nthin (review 6.4.7).
                     # Grow BEFORE the write: store_draw indexes into the
                     # dict this rebinds in place.  The rebinding of
                     # stored_lp happens in ptde_async_sample's own scope,
                     # so the closure cell _maybe_stop reads (it hands both
                     # buffers to _check_convergence and to the GUI progress
                     # payload) sees the new array, not a stale one.
-                    stored_lp = _common.grow_draw_storage(
-                        stored_raw, stored_lp, d + 1
-                    )
-                    layout.store_draw(stored_raw, current_state[k][i], i, d)
-                    stored_lp[i, d] = current_lp[k][i]
+                    if d % nthin == 0:
+                        s_idx = d // nthin
+                        stored_lp = _common.grow_draw_storage(
+                            stored_raw, stored_lp, s_idx + 1
+                        )
+                        layout.store_draw(
+                            stored_raw, current_state[k][i], i, s_idx
+                        )
+                        stored_lp[i, s_idx] = current_lp[k][i]
+                        per_chain_stored[i] = s_idx + 1
                     per_chain_draws[i] = d + 1
 
                 # Thinned hot-rung storage (see store_hot_chains).  The

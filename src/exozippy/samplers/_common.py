@@ -2692,6 +2692,7 @@ def assemble_inference_data(
     chain_seed_index,
     label,
     log,
+    nthin=1,
 ):
     """Convert the stored T=1 raw draws to physical space and build the
     arviz.InferenceData (posterior + sample_stats.lp + multi-seed attrs).
@@ -2699,6 +2700,12 @@ def assemble_inference_data(
     Flattens (n_chains, draws) -> (n_total,) per raw variable and runs the
     batched converter in chunks (bounds memory for large n_params/draws;
     chunk_size is independent of param count/shape, only of sample count).
+
+    ``actual_draws`` counts STORED draws.  With ``nthin`` > 1 those are the
+    in-memory-thinned draws 0, nthin, 2*nthin, ..., and the `draw`
+    coordinate carries those true draw numbers -- the coordinate save-time
+    `sel` thinning used to leave -- so the trace plots keep plotting
+    against the sampler's real draw count.
     """
     log.debug(
         f"{label}: converting {n_chains} x {actual_draws} draws to "
@@ -2737,11 +2744,16 @@ def assemble_inference_data(
             (n_chains, actual_draws) + arr.shape[1:]
         )
 
+    # nthin == 1 keeps az.from_dict's default coordinate, untouched.
+    coords = (
+        {"draw": np.arange(actual_draws) * int(nthin)} if nthin > 1 else None
+    )
     idata = az.from_dict(
         {
             "posterior": posterior_dict,
             "sample_stats": {"lp": stored_lp[:, :actual_draws]},
-        }
+        },
+        coords=coords,
     )
 
     # Multi-seed provenance (P4): record which solved seed each T=1 chain was
@@ -2763,6 +2775,51 @@ def assemble_inference_data(
 # that the reallocation is rare (one per 10k draws/chain), small enough that
 # a run stopped early has not reserved a trace it never wrote.
 DRAW_CHUNK = 10000
+
+
+# ---------------------------------------------------------------------------
+# In-memory thinning of the T=1 draws (`sampler: {nthin: N}`, review 6.4.7)
+#
+# Both PTDE loops keep only every nthin-th post-tune T=1 draw -- draw
+# numbers 0, nthin, 2*nthin, ... counted from the first post-tune draw, the
+# same draws run.py's save-time `sel(draw=slice(None, None, nthin))` keeps
+# -- at buffer index draw // nthin.  nthin used to act only at the save, so
+# the buffers held EVERY draw: ~190 kB/draw on a ~40-parameter fit, and four
+# nthin=10, draws=100000 fits were killed at 19-24 GB on a 30 GB machine.
+#
+# The trace a PTDE sampler returns is therefore already thinned, and says
+# so with posterior.attrs[NTHIN_IN_MEMORY_ATTR]; run._save_sampled_trace
+# reads that marker so it does not thin the same groups a second time.
+# Every other sampler (NUTS, numpyro, blackjax, nutpie, demc) returns no
+# marker and is still thinned at the save.  The marker covers exactly
+# IN_MEMORY_THINNED_GROUPS: the hot-rung group has its own thinning
+# (store_hot_chains) and is left to the save exactly as before.
+# ---------------------------------------------------------------------------
+
+NTHIN_IN_MEMORY_ATTR = "nthin_in_memory"
+IN_MEMORY_THINNED_GROUPS = ("posterior", "sample_stats")
+
+
+def validate_nthin(nthin, label):
+    """Return ``nthin`` as a plain int >= 1, or raise naming the sampler.
+
+    An integer type is required (a bool is refused): a float or a string
+    here is a caller bug, and silently truncating 2.5 to 2 would store a
+    different trace than the one asked for.
+    """
+    if isinstance(nthin, bool) or not isinstance(nthin, (int, np.integer)):
+        raise TypeError(
+            f"{label}: nthin must be an integer >= 1, got {nthin!r}"
+        )
+    if nthin < 1:
+        raise ValueError(f"{label}: nthin must be >= 1, got {nthin}")
+    return int(nthin)
+
+
+def n_stored_draws(n_draws, nthin):
+    """How many of the first ``n_draws`` post-tune draws are stored:
+    ceil(n_draws / nthin), i.e. draws 0, nthin, 2*nthin, ... below n_draws."""
+    return -(-int(n_draws) // int(nthin))
 
 
 def grow_draw_storage(stored_raw, stored_lp, needed, chunk=DRAW_CHUNK):
@@ -3119,6 +3176,11 @@ def progress_state(
     them.  The only thing that differed was the FIRST value -- sync counts
     draws taken, async the draw index it just checked at -- so that is the
     argument and the other eight are not.
+
+    ``n_draws`` is in STORED draws (after the in-memory nthin thinning,
+    review 6.4.7), because the GUI snapshot writer slices the live buffers
+    with it: ``stored_raw[k][:, :n_draws]``.  It is therefore also the
+    number of draws the saved trace will hold, not the sampler's step count.
     """
     return {
         "n_draws": n_draws,
@@ -3186,6 +3248,7 @@ class PtdeRun:
         "lp_guard",
         "de_mode_hop",
         "draws",
+        "nthin",
         "pool",
         "actual_cores",
     )
@@ -3221,6 +3284,7 @@ def prepare_ptde_run(
     store_hot_chains,
     cores=None,
     eval_timeout=None,
+    nthin=1,
 ):
     """Build the shared prologue for either PTDE sampler.  See PtdeRun.
 
@@ -3233,6 +3297,7 @@ def prepare_ptde_run(
     down; it is shut down here if the build raises.
     """
     de_mode_hop = validate_shared_ptde_args(swap_schedule, de_mode_hop, label)
+    nthin = validate_nthin(nthin, label)
     lp_guard = LpPlausibilityGuard(lp_plausibility_ceiling, label, log)
     rng = np.random.default_rng(seed)
 
@@ -3349,6 +3414,7 @@ def prepare_ptde_run(
         lp_guard=lp_guard,
         de_mode_hop=de_mode_hop,
         draws=draws,
+        nthin=nthin,
         pool=pool,
         actual_cores=actual_cores,
     )
@@ -3377,6 +3443,12 @@ def finish_ptde_run(
     furthest-ahead chain; sync has neither concept), `summary_kwargs` is
     passed through to stamp_and_log_run_summary, and `notes` are warnings
     emitted after the ladder report (async's "adapt_ladder never fired").
+
+    ``actual_draws`` is the number of post-tune T=1 draws TAKEN (per chain,
+    the slowest chain's for async); the buffers hold
+    n_stored_draws(actual_draws, run.nthin) of them, which is what the
+    trace is built from.  The trace is stamped NTHIN_IN_MEMORY_ATTR so the
+    save does not thin it again.
     """
     label, log = run.label, run.log
     if actual_draws == 0:
@@ -3395,7 +3467,7 @@ def finish_ptde_run(
     idata = assemble_inference_data(
         stored_raw,
         stored_lp,
-        actual_draws,
+        n_stored_draws(actual_draws, run.nthin),
         run.n_chains,
         run.raw_start,
         run.raw_var_names,
@@ -3404,7 +3476,9 @@ def finish_ptde_run(
         run.chain_seed_index,
         label,
         log,
+        nthin=run.nthin,
     )
+    idata.posterior.attrs[NTHIN_IN_MEMORY_ATTR] = int(run.nthin)
     run.hot.attach(idata, run.temperatures, log)
 
     # Ladder communication statistics, stamped on the trace so the mode
