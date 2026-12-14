@@ -710,23 +710,25 @@ jobs:
     name: pytest-latest-deps
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # Same suite as the matrix above, so the same 90-minute budget; a nightly
-    # cancelled at the cap would open the tracking issue below for a reason
-    # that has nothing to do with dependencies.
+    # SHARDED like the ubuntu matrix, from the same tests/durations.json
+    # split. It ran the whole suite in ONE job until 2026-12; the suite
+    # outgrew the 90-minute cap (cancelled at 75-86% three nights running,
+    # 2026-12-11..13), so the job never reached pytest's summary and a real
+    # failure in it went unnamed. Four shards put each at roughly a matrix
+    # job's wall clock.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 90
 
-    # Scoped to this job, not the workflow. Only this job files issues; nothing
-    # here needs write access to the repository contents.
+    # Read-only: the tracking issue is filed by latest-deps-issue below, ONCE
+    # for all shards. Per-shard issue steps would race, and a green shard
+    # would close the issue a red shard had just opened.
     permissions:
       contents: read
-      issues: write
 
-    # The open-on-failure and close-on-success steps below both look the
-    # tracking issue up by this exact title. Defined once so they cannot
-    # drift apart -- if they did, a green run would stop closing the issue
-    # a red run opened.
     env:
-      ISSUE_TITLE: "Nightly: suite fails against freshly resolved dependencies"
       # The machine-level Zenodo download cache; see the matrix job.
       EXOZIPPY_CACHE_DIR: "~/.cache/exozippy"
 
@@ -783,6 +785,15 @@ jobs:
       - name: Record what actually got resolved
         run: pip freeze | tee resolved.txt
 
+      # One shard's list is enough for the issue body (every shard resolves
+      # from the same ranges in the same night); latest-deps-issue reads it.
+      - name: Keep the resolved versions for the tracking issue
+        if: matrix.shard == 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: latest-deps-resolved
+          path: resolved.txt
+
       # Same computed worker count as the matrix job -- see the comment
       # there. No poetry in this job by design, so the script runs on the
       # bare interpreter; it imports nothing outside the standard library
@@ -791,7 +802,35 @@ jobs:
         run: |
           set -euo pipefail
           workers=$(python scripts/pytest_workers.py --explain)
-          pytest -q -n "$workers"
+          files=$(python scripts/pytest_shard.py \
+            --shard ${{ matrix.shard }} --of 4 --verify)
+          pytest -q -n "$workers" $files
+
+  # Files the tracking issue for the sharded job above, once per night. A
+  # 'cancelled' result counts as not passing: a shard that hits the
+  # 90-minute cap is cancelled, not failed, and that is how this job sat
+  # silently red-but-not-failed for three nights in 2026-12.
+  latest-deps-issue:
+    name: latest-deps-issue
+    needs: pytest-latest-deps
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    # The open and close steps both look the tracking issue up by this exact
+    # title. Defined once so they cannot drift apart -- if they did, a green
+    # run would stop closing the issue a red run opened.
+    env:
+      ISSUE_TITLE: "Nightly: suite fails against freshly resolved dependencies"
+    steps:
+      - name: Fetch the resolved versions
+        if: needs.pytest-latest-deps.result != 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: latest-deps-resolved
 
       # Email alone is a weak alarm for this job. A nightly that stays broken
       # for a week sends seven identical emails, which is how an alarm becomes
@@ -817,7 +856,7 @@ jobs:
       # instead be a transient API error -- rarer, and indistinguishable
       # from a real break when it happens.
       - name: Open or update the tracking issue on failure
-        if: failure()
+        if: needs.pytest-latest-deps.result != 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -827,7 +866,7 @@ jobs:
           TITLE="$ISSUE_TITLE"
 
           {
-            echo "The nightly unlocked-resolution job failed."
+            echo "The nightly unlocked-resolution job did not pass (result: ${{ needs.pytest-latest-deps.result }})."
             echo
             echo "This job installs with \`pip install \".[gui]\"\` -- no"
             echo "poetry.lock -- so it reflects what a user gets from PyPI"
@@ -841,7 +880,7 @@ jobs:
             echo
             echo '```'
             # Key packages first; the full list is in the run's logs.
-            grep -iE '^(pymc|pytensor|numpy|scipy|astropy|jax|jaxlib|numpyro|blackjax|nutpie|celerite2|exoplanet-core)' resolved.txt || true
+            grep -iE '^(pymc|pytensor|numpy|scipy|astropy|jax|jaxlib|numpyro|blackjax|nutpie|celerite2|exoplanet-core)' resolved.txt 2>/dev/null || true
             echo '```'
             echo "</details>"
           } > body.md
@@ -866,7 +905,7 @@ jobs:
       # it lasted. A genuine break is never masked -- this step cannot run
       # while the suite is failing.
       - name: Close the tracking issue when the suite is green again
-        if: success()
+        if: needs.pytest-latest-deps.result == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
