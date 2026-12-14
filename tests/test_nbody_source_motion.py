@@ -140,8 +140,8 @@ def test_a_static_source_beside_a_moving_one(tmp_path):
 def test_each_source_reads_its_own_orbit(tmp_path):
     system = _system(
         tmp_path,
-        ["L1", "S1", "C1.1", "S2", "C1.2"],
-        [_orbit("A", "S1", "C1.1"), _orbit("B", "S2", "C1.2")],
+        ["L1", "S1", "C1", "S2", "C2"],
+        [_orbit("A", "S1", "C1"), _orbit("B", "S2", "C2")],
         [
             {"body": "star.S1", "orbit": "A"},
             {"body": "star.S2", "orbit": "B"},
