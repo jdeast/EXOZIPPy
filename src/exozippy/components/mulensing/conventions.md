@@ -56,8 +56,9 @@ The old C30 was split into four rules: the shift itself (C6.1), the finite-sourc
 multiple-lens centroid (C6.2), the blended centroid (C6.3) and catalog solutions (C6.4).
 The renumbering moved no claim's content. Paper commits: `853b005` and `4debe14`
 (2026-12-10, the scheme and the astrometric topic), `23bc650` and `ecb5519` (2026-12-14,
-the last old-style references in the paper's prose, and `273eae7`, which dropped the
-review notes).
+the last old-style references in the paper's prose, `273eae7`, which dropped the
+review notes, and `ee6f271`, from the review). The `C<x>.<z>.<y>` subdivision is a rule for
+maintaining this list; the paper does not describe it because no topic uses it yet.
 
 ## Notation used below
 
