@@ -24,6 +24,8 @@ from exozippy.samplers import convergence, de_metropolis, nuts_options
 from exozippy.samplers._common import (
     DEFAULT_TUNE_FORECAST,
     DEFAULT_TUNE_FORECAST_AFTER,
+    IN_MEMORY_THINNED_GROUPS,
+    NTHIN_IN_MEMORY_ATTR,
     default_cores,
     map_draws,
 )
@@ -957,7 +959,15 @@ def _run_fit(config, gui, user_params=None):
         seed = int(_seed_raw)
         seed_source = "config"
     recompute_trace = sampler_cfg.get("recompute_trace", False)
+    # Storage thinning: keep every nthin-th draw.  The PTDE samplers apply
+    # it IN MEMORY (review 6.4.7: they used to hold every draw until the
+    # save, ~190 kB/draw on a ~40-parameter fit); every other sampler is
+    # thinned at the save (_save_sampled_trace).  Checked here, once, for
+    # every method: a value below 1 used to mean "no thinning" on one path
+    # and would raise on the other.
     nthin = int(sampler_cfg.get("nthin", 1))
+    if nthin < 1:
+        raise ValueError(f"sampler.nthin must be >= 1, got {nthin}")
     # Data-driven whitening: probe each raw element's true local scale from
     # the start and rescale the model's whitening in place before sampling.
     # On by default; 'measure_scales: false' keeps the preliminary scales
@@ -1568,6 +1578,7 @@ def _run_fit(config, gui, user_params=None):
                     progress_callback=gui.progress_callback,
                     tune_forecast=tune_forecast,
                     tune_forecast_after=tune_forecast_after,
+                    nthin=nthin,
                 )
             elif method == "ptde_async":
                 # The non-blocking PTDE dispatch loop (see samplers.md)
@@ -1607,6 +1618,7 @@ def _run_fit(config, gui, user_params=None):
                     progress_callback=gui.progress_callback,
                     tune_forecast=tune_forecast,
                     tune_forecast_after=tune_forecast_after,
+                    nthin=nthin,
                 )
             elif method == "nested":
                 # Nested sampling on the full model (samplers/nested.py):
@@ -3328,9 +3340,26 @@ def _save_sampled_trace(idata, trace_path, *, nthin, seed, stamp):
     The write itself can still fail (a full disk).  Then the draws are
     pickled beside the trace as a last record and the ORIGINAL error
     propagates -- this never continues past an unsaved trace.
+
+    Storage thinning happens ONCE per group.  The PTDE samplers thin their
+    T=1 draws in memory (review 6.4.7) and mark the trace with
+    ``posterior.attrs[NTHIN_IN_MEMORY_ATTR]``; for a marked trace only the
+    groups the sampler did NOT thin (the hot-rung group) are thinned here,
+    as they always were.  An unmarked trace -- NUTS, numpyro, blackjax,
+    nutpie, demc -- is thinned here whole, as before.  run_fit hands the
+    samplers the same nthin it hands this function.
     """
     if nthin > 1:
-        idata = idata.sel(draw=slice(None, None, nthin))
+        if NTHIN_IN_MEMORY_ATTR in idata.posterior.attrs:
+            for group in [
+                g
+                for g in idata.children
+                if g not in IN_MEMORY_THINNED_GROUPS
+                and "draw" in idata[g].dims
+            ]:
+                idata[group] = idata[group].sel(draw=slice(None, None, nthin))
+        else:
+            idata = idata.sel(draw=slice(None, None, nthin))
     # Record the storage thinning on the trace.  Consecutive stored draws
     # that are really nthin sampler steps apart make mode changes look more
     # independent than they are, so outputs.modes must be told rather than

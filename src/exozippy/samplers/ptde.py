@@ -1109,6 +1109,7 @@ def ptde_sample(
     store_hot_chains="auto",
     tune_forecast=_common.DEFAULT_TUNE_FORECAST,
     tune_forecast_after=_common.DEFAULT_TUNE_FORECAST_AFTER,
+    nthin=1,
 ):
     """
     Parallel Tempering + Differential Evolution sampler.
@@ -1236,6 +1237,15 @@ def ptde_sample(
                raised by the callback are logged and swallowed (see
                _safe_progress), so a monitoring failure never aborts the fit.
 
+    nthin : int  -- keep only every nthin-th post-tune T=1 draw IN MEMORY
+               (draws 0, nthin, 2*nthin, ..., at buffer index draw // nthin;
+               default 1 keeps every draw).  The convergence checks, the
+               progress payload and the returned trace all see the thinned
+               draws; the trace's `draw` coordinate carries the true draw
+               numbers and posterior.attrs[_common.NTHIN_IN_MEMORY_ATTR]
+               tells run.py's save not to thin again (review 6.4.7).  The
+               hot-rung group thins by store_hot_chains, not by this.
+
     Returns
     -------
     arviz.InferenceData with posterior and sample_stats["lp"] from T=1 chains.
@@ -1282,7 +1292,9 @@ def ptde_sample(
         store_hot_chains=store_hot_chains,
         cores=cores,
         eval_timeout=eval_timeout,
+        nthin=nthin,
     )
+    nthin = run.nthin
     # Names the step loop below reads.  Bound once here rather than threaded
     # through as run.* so the loop body stays the diff-free part.
     lp_guard, rng, de_mode_hop = run.lp_guard, run.rng, run.de_mode_hop
@@ -1331,7 +1343,8 @@ def ptde_sample(
 
     # Early-stop state: mutable list so the closure can write back to us.
     stop_requested = False
-    actual_draws = 0
+    actual_draws = 0  # post-tune T=1 draws TAKEN
+    n_stored = 0  # ... of which held in the buffers (every nthin-th)
     start_time = time.time()
     forecast.t0 = start_time  # the clock maxtime is measured on
     n_eval_timeouts = 0  # incremented by _eval_logps_safe (nonlocal)
@@ -1473,7 +1486,8 @@ def ptde_sample(
         # a user interrupt) otherwise reserves -- and, being np.zeros,
         # touches -- the entire trace it will never write.  See
         # _common.grow_draw_storage.
-        _cap0 = min(int(draws), _common.DRAW_CHUNK)
+        # Sized in STORED draws: only every nthin-th draw is kept.
+        _cap0 = min(_common.n_stored_draws(draws, nthin), _common.DRAW_CHUNK)
         stored_raw = {
             k: np.zeros((n_chains, _cap0) + raw_start[k].shape)
             for k in model_keys
@@ -1710,16 +1724,22 @@ def ptde_sample(
 
             # 5. store T=1 draws (buffers grow in chunks; see
             #    _common.grow_draw_storage for why they are not preallocated
-            #    at the full configured draw count)
+            #    at the full configured draw count).  Only every nthin-th
+            #    draw is kept, at index draw_idx // nthin (review 6.4.7;
+            #    _common.NTHIN_IN_MEMORY_ATTR); actual_draws still counts
+            #    every draw taken, n_stored the ones held.
             if phase == "draw":
-                stored_lp = _common.grow_draw_storage(
-                    stored_raw, stored_lp, draw_idx + 1
-                )
-                for i in range(n_chains):
-                    layout.store_draw(
-                        stored_raw, populations[0][i], i, draw_idx
+                if draw_idx % nthin == 0:
+                    s_idx = draw_idx // nthin
+                    stored_lp = _common.grow_draw_storage(
+                        stored_raw, stored_lp, s_idx + 1
                     )
-                    stored_lp[i, draw_idx] = logps[0][i]
+                    for i in range(n_chains):
+                        layout.store_draw(
+                            stored_raw, populations[0][i], i, s_idx
+                        )
+                        stored_lp[i, s_idx] = logps[0][i]
+                    n_stored = s_idx + 1
                 actual_draws = draw_idx + 1
 
                 # Thinned hot-rung storage (see store_hot_chains).  The
@@ -1871,18 +1891,27 @@ def ptde_sample(
                 )
                 break
 
+            # The check schedule counts STORED draws: the test runs on the
+            # thinned buffers, and its burn-in trim and ESS are in stored
+            # units.  With nthin == 1 the two counts are the same number.
             if (
                 phase == "draw"
                 and _next_check is not None
-                and actual_draws >= _next_check
+                and n_stored >= _next_check
             ):
                 converged, rhat_val, ess_val, drift = (
                     _common._check_convergence(
-                        stored_raw, actual_draws, min_ess, max_rhat, stored_lp
+                        stored_raw, n_stored, min_ess, max_rhat, stored_lp
                     )
                 )
                 logger.info(
-                    f"PTDE convergence @ {actual_draws} draws: "
+                    f"PTDE convergence @ {actual_draws} draws"
+                    + (
+                        f" ({n_stored} stored, nthin={nthin})"
+                        if nthin > 1
+                        else ""
+                    )
+                    + ": "
                     f"max_rhat={rhat_val:.4f}  min_ess={ess_val:.1f}  "
                     f"{convergence.format_drift(drift)}"
                 )
@@ -1892,7 +1921,7 @@ def ptde_sample(
                 _common._safe_progress(
                     progress_callback,
                     _common.progress_state(
-                        actual_draws,
+                        n_stored,
                         n_chains,
                         rhat_val,
                         ess_val,
