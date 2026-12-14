@@ -440,8 +440,8 @@ def test_ob161003_collapse_reconciles_against_the_presplit_recording():
     # untouched) and the post-split model at its exact start, built with
     # the EARTH PLACED AS THE RECORDING PLACED IT.  Review 1.10.13 moved
     # the observer to the instant it received each epoch's light (BJD_TDB
-    # minus the Roemer delay; conventions.md C4) and the frame velocity to
-    # a 0.05 d step (C5).  Both move the data term at a matched
+    # minus the Roemer delay; conventions.md C2.1) and the frame velocity to
+    # a 0.05 d step (C2.2).  Both move the data term at a matched
     # trajectory, legitimately, by ~1e-5 relative -- which is exactly the
     # motion this test's sharp edge exists to catch as a wiring bug.  So
     # the split is reconciled against the recording with the recording's

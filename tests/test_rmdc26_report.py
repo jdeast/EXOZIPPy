@@ -699,7 +699,7 @@ def test_the_extinction_caveat_only_above_rhat_1p3(R):
 def test_alpha_round_trips_degrees_to_radians_with_no_offset(R):
     """013's results.csv alpha is -51.04 deg.  The submitted value is a pure
     deg -> rad conversion wrapped to [0, 2 pi): never negated, no +180 (the
-    C21 source-trajectory shift JDE ruled out), and back to degrees it is
+    C8.5 source-trajectory shift JDE ruled out), and back to degrees it is
     the same angle."""
     deg = -51.04
     rad = float(R.alpha_submit(deg))
@@ -707,7 +707,7 @@ def test_alpha_round_trips_degrees_to_radians_with_no_offset(R):
     assert rad == pytest.approx(2 * math.pi - math.radians(51.04))
     back = math.degrees(rad)
     assert (back - deg) % 360.0 == pytest.approx(0.0, abs=1e-9)
-    assert abs((back - deg - 180.0) % 360.0) > 1.0  # not the C21 +180
+    assert abs((back - deg - 180.0) % 360.0) > 1.0  # not the C8.5 +180
     assert float(R.alpha_submit(139.56623453)) == pytest.approx(
         math.radians(139.56623453)
     )

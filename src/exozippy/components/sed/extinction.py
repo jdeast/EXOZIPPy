@@ -188,7 +188,7 @@ def a_lambda_over_av_ccm(wavelength_micron, rv):
 # name in spectral_bc.LAWS), with no change to the graph.  Reconcile its
 # convention first: a table in filter bands is effective-wavelength or
 # spectrum-specific, while this model integrates the reddened spectrum
-# through each passband (conventions.md C29).
+# through each passband (conventions.md C7.1).
 # ---------------------------------------------------------------------------
 
 #: CCM's own optical/infrared segment boundary, in inverse microns: the join.

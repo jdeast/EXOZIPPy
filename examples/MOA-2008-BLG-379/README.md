@@ -32,7 +32,7 @@ through MIST and its distance, `theta_E` through the Keck separation and
 the light curve's `t_E`, and so on.  Only the sky position is pinned.
 
 The `lensrel` observable is the light curve's own trajectory scaled by
-`theta_E`, evaluated at the Keck epochs and seen from the Earth (C9, C30
+`theta_E`, evaluated at the Keck epochs and seen from the Earth (C3.2, C6.1
 in `src/exozippy/components/mulensing/conventions.md`; `mulensing.md`,
 "The lens's position is derived from the source's"), so the heliocentric
 versus geocentric proper-motion conversion Bennett et al. do by hand
@@ -90,7 +90,7 @@ order (the full evaluation is in the pull request that added it):
 - **Times** are HJD (UTC) in the files, converted to BJD_TDB by
   `time_frame: hjd`, `time_scale: utc`; the paper's `t_0` (HJD') maps to
   BJD_TDB by +62.8 s.
-- **alpha and u_0** were MEASURED, by the C21 procedure: the light curves
+- **alpha and u_0** were MEASURED, by the C8.5 procedure: the light curves
   were scored at the paper's (u_0 < 0, s > 1) and (u_0 < 0, s < 1)
   solutions under the eight combinations `(+/-u_0) x (alpha, -alpha,
   180 +/- alpha)` and both lens origins (center of mass, host), with a
@@ -102,8 +102,8 @@ order (the full evaluation is in the pull request that added it):
   | center of mass | any other | 24,250 - 46,256 |
   | host | best | 7,767 / 11,646 |
 
-  So the paper's origin is the lens center of mass, as ours (C12), and its
-  `(u_0, alpha)` is our `(-u_0, alpha)` up to the C23 mirror, which only
+  So the paper's origin is the lens center of mass, as ours (C4.1), and its
+  `(u_0, alpha)` is our `(-u_0, alpha)` up to the C4.6 mirror, which only
   the weak parallax distinguishes.  The four seeds therefore span both
   mirror branches whichever of the two it is, and the comparison below is
   made on physical quantities, which the mirror does not change.
@@ -201,7 +201,7 @@ physically: its Hubble I magnitude, the red-clump extinction and MIST
 make it a ~5100 K, 0.76 Rsun bulge dwarf, theta_* = 0.46 uas, so rho =
 6.0e-4.  The light curve measures t_*/t_E = 4.0e-4 (theta_* = 0.30 uas).
 Scored on the archive light curves at the paper's solution with a
-uniform source (the C21 scan code), rho = 4.0e-4 gives chi2 1249.3 and
+uniform source (the C8.5 scan code), rho = 4.0e-4 gives chi2 1249.3 and
 6.0e-4 gives 1431.3 (+182).  The paper never imposes a theta_* from the
 source colour on the light curve (theta_E comes from the Keck mu_rel and
 t_E alone), so its analysis cannot see this; a joint physical model has

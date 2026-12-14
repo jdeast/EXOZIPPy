@@ -299,7 +299,7 @@ def test_run_fit_ob09020_trace_has_expected_variables(ob09020_result):
     }
     missing = expected - posterior_vars
     assert not missing, f"Missing expected posterior variables: {missing}"
-    # No sampled geometry coordinates in keplerian mode (C24, 5b).  The
+    # No sampled geometry coordinates in keplerian mode (C5.1, 5b).  The
     # event's t_E / theta_E / pi_E are pure-expression parameters and so
     # are never in idata.posterior either (they are reached through the
     # component's Parameter.posterior; see outputs.md) -- not asserted

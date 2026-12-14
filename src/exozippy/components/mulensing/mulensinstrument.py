@@ -750,7 +750,7 @@ class MulensInstrument(Instrument):
         system.mulensevent.t0_par[0] = self._t0_par
         # The frame anchors are the EVENT's (MulensEvent.geocentric_frame):
         # an astrometric dataset of a lensed source builds deviations in the
-        # same frame (conventions.md C30), so there is one owner, read at
+        # same frame (conventions.md C6.1), so there is one owner, read at
         # the final t0_par from here on.
         self._event = system.mulensevent
         self._event.set_line_of_sight(ra_rad, dec_rad)
@@ -2080,7 +2080,7 @@ class MulensInstrument(Instrument):
         treated just as any other observatory."
 
         Delegates to ``MulensEvent.skowron_deviations`` -- the frame has one
-        owner since the astrometric centroid shift (C30) consumes it too.
+        owner since the astrometric centroid shift (C6.1) consumes it too.
         """
         return self._event.skowron_deviations(t, xyz_abs)
 

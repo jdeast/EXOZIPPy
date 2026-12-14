@@ -2,9 +2,9 @@
 al. 2023's (alpha, psi, u_0) onto EXOZIPPy's per-companion alpha_j, and
 which origin, reproduces the published light curve?
 
-conventions.md C21: a paper's alpha can differ from ours by +180 (measured
+conventions.md C8.5: a paper's alpha can differ from ours by +180 (measured
 to the source's motion), by a reflection (opposite rotation sense), or
-both; u_0 is never touched by those, but the C23 mirror (-u_0, -alpha) is
+both; u_0 is never touched by those, but the C4.6 mirror (-u_0, -alpha) is
 a separate exact degeneracy without parallax.  For a THIRD body the sense
 of psi is a further unknown.  And the ORIGIN differs: Han+2023 centre
 their coordinates "at the effective position of the M1-M2 pair" (An & Han

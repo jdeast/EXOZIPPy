@@ -1,12 +1,12 @@
 """
-Source orbital motion -- xallarap (conventions.md C25; review 8.6.9).
+Source orbital motion -- xallarap (conventions.md C5.2; review 8.6.9).
 
 What is pinned here, and why each pin is the one that matters:
 
-  - The C9 first-principles reconstruction: the trajectory shift
+  - The C3.2 first-principles reconstruction: the trajectory shift
     (dtau, du) must equal the source's Keplerian sky offset -- rebuilt in
     numpy by this test's own Kepler solver and Thiele-Innes projection --
-    anchored at t0_par and projected on (tau_hat, beta_hat) with C7's
+    anchored at t0_par and projected on (tau_hat, beta_hat) with C2.4's
     minus (lens MINUS source).  The projection's absolute orientation is
     pinned first-principles by tests/test_skyframe.py /
     tests/test_astrometry.py; this test pins the xallarap COMPOSITION of
@@ -166,7 +166,7 @@ def _np_source_offset(t, tp, n, ecc, w, cosi, bigom, a_scale):
     sides would make it a tautology -- which is the disease review 2.6.13
     was, not the cure.
 
-    What it is NOT, since 2026-09: a second copy of the C25 xi_* mapping.
+    What it is NOT, since 2026-09: a second copy of the C5.2 xi_* mapping.
     That mapping now appears in exactly one place in this file,
     test_mm_xi_closed_form_mapping, which feeds it to the SHIPPED
     primitives.  A duplicate mapping sitting next to the real one is what
@@ -188,8 +188,8 @@ def test_shift_is_the_anchored_projected_source_orbit(xal_system):
     """
     Given: the built model's own resolved orbit/lens values,
     When: the (dtau, du) series is compared against this test's numpy
-      reconstruction of C25 (Kepler -> Thiele-Innes -> anchor at t0_par ->
-      project on (tau_hat, beta_hat) with C7's minus),
+      reconstruction of C5.2 (Kepler -> Thiele-Innes -> anchor at t0_par ->
+      project on (tau_hat, beta_hat) with C2.4's minus),
     Then: they agree to 1e-10 at every epoch, and both vanish at t0_par.
     """
     system, model = xal_system
@@ -230,7 +230,7 @@ def test_shift_is_the_anchored_projected_source_orbit(xal_system):
     tn, te = mu_n / mu_mag, mu_e / mu_mag
     np.testing.assert_allclose(dtau, -(dN * tn + dE * te), atol=1e-10)
     # du = -(dsigma . beta_hat) with beta_hat = (-tau_hat_E, +tau_hat_N),
-    # C9's +90 North-through-East rotation -- the SAME basis the parallax
+    # C3.2's +90 North-through-East rotation -- the SAME basis the parallax
     # terms use.  The sign of this line is review 2.6.13's bug: it was
     # -(dN * te - dE * tn) (the -90 rotation), which inverted the shift
     # the light curve actually applied.
@@ -253,7 +253,7 @@ def test_symbolic_magnification_consumes_the_shift(xal_system):
     When: compared to the Paczynski formula at the manually shifted
       (tau, u) built from the model's own trajectory pieces,
     Then: they agree to 1e-12 -- the shift enters at exactly the parallax
-      slot (C25), not somewhere else.
+      slot (C5.2), not somewhere else.
     """
     system, model = xal_system
     event = system.mulensevent
@@ -374,7 +374,7 @@ def test_config_validation():
             "companion": ["SComp"],
         }
     ]
-    # A linear source orbit is the degenerate drift C25 refuses.
+    # A linear source orbit is the degenerate drift C5.2 refuses.
     with pytest.raises(NotImplementedError, match="degenerate"):
         MulensEvent([{}], _cm(single, orbits=linear_s, sources=src_on_s))
     # The removed key names its replacement.
@@ -408,7 +408,7 @@ def test_mm_xi_closed_form_mapping():
     Given: random xi_* xallarap draws (the Zhai+2024 / Mroz+2026
       parameterization, as implemented by MulensModel -- the code Mroz+26
       used, so its track at published values IS the published motion),
-    When: the C25 closed-form mapping (bigomega = phi_pi + xi_Omega + 180,
+    When: the C5.2 closed-form mapping (bigomega = phi_pi + xi_Omega + 180,
       i = xi_i, omega_* = xi_omega, nu(t_0_xi) = xi_u - xi_omega -> tp,
       a_1/(D_S theta_E) = xi_a) is fed to the PRODUCTION primitives
       physics.source_offset_from_orbit + physics.xallarap_trajectory_shift
@@ -492,13 +492,13 @@ def test_mm_xi_closed_form_mapping():
         )
         tr1 = mm.Trajectory(t, parameters=m1.parameters)
         # The shift MulensModel APPLIES to its trajectory -- (tau, u) and
-        # MM's (x, y) are the same quantities (C18/C10), so this, with NO
+        # MM's (x, y) are the same quantities (C8.2/C3.3), so this, with NO
         # extra sign, is what EXOZIPPy's (dtau, du) must equal for the two
         # LIGHT CURVES to agree.
         dtau_mm = np.asarray(tr1.x) - np.asarray(tr0.x)
         du_mm = np.asarray(tr1.y) - np.asarray(tr0.y)
 
-        # The C25 mapping, stated once, readably.
+        # The C5.2 mapping, stated once, readably.
         phi_pi = np.arctan2(piEE, piEN)
         om_node = phi_pi + np.radians(xi_Om) + np.pi
         cosi = np.cos(np.radians(xi_i))
@@ -549,7 +549,7 @@ def test_mm_xi_closed_form_mapping():
 def test_binary_op_matches_mulensmodel_xallarap_lightcurve():
     """
     Given: the published OGLE-2017-BLG-0114 Std 2L1S + xallarap solution
-      (Mroz et al. 2026 Table B.1), its xi_* elements mapped through C25,
+      (Mroz et al. 2026 Table B.1), its xi_* elements mapped through C5.2,
       and the shift track MulensModel itself applies,
     When: VBMDirectMagOp computes the magnification with that track at its
       source_motion inputs (numpy level, no parallax on either side so the
@@ -608,7 +608,7 @@ def test_binary_op_matches_mulensmodel_xallarap_lightcurve():
     tr0 = mm.Trajectory(times, parameters=mm.Model(dict(base)).parameters)
     m_xi = mm.Model(dict(base, **xi))
     tr1 = mm.Trajectory(times, parameters=m_xi.parameters)
-    # the shift MM applies to (x, y) == our (tau, u); C18/C10 identity
+    # the shift MM applies to (x, y) == our (tau, u); C8.2/C3.3 identity
     dtau = np.asarray(tr1.x) - np.asarray(tr0.x)
     du = np.asarray(tr1.y) - np.asarray(tr0.y)
     full = mm.Model(dict(base, rho=RHO, s=S, q=Q, alpha=ALPHA, **xi))
@@ -639,7 +639,7 @@ def test_shipped_ob170114_production_track_matches_mulensmodel(monkeypatch):
     """
     Given: the SHIPPED examples/ob170114 configuration (Mroz et al. 2026
       Table B.1, "Std: 2L1S"), built the way a user builds it --
-      System(cfg, par) -> prepare() -> build_model() -- so the C25
+      System(cfg, par) -> prepare() -> build_model() -- so the C5.2
       xi_* -> EXOZIPPy mapping comes from the params file on disk and the
       projection comes from physics.xallarap_trajectory_shift,
     When: the (dtau, du) series is pulled out of the PRODUCTION builder
@@ -731,7 +731,7 @@ def test_shipped_ob170114_production_track_matches_mulensmodel(monkeypatch):
 
     # The reference: MulensModel's own applied shift at the PUBLISHED
     # xi_* elements (Mroz+26 Table B.1).  (tau, u) and MM's (x, y) are the
-    # same quantities (C18/C10), so this is the track EXOZIPPy must equal
+    # same quantities (C8.2/C3.3), so this is the track EXOZIPPy must equal
     # with no extra sign.
     base = dict(t_0=t_0, u_0=u_0, t_E=t_E)
     xi = dict(

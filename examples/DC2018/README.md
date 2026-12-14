@@ -92,7 +92,7 @@ chi2/N = 1.12 and motion does not help, so something else is in that curve.
 
 These events come back when the orbital-motion rung exists (the model does:
 a `type: uniform_rotation` / `keplerian` orbit named by the lens companion's `orbit:`, conventions.md
-C24). Architecture selection -- orbital motion, binary-star lenses, binary
+C5.1). Architecture selection -- orbital motion, binary-star lenses, binary
 sources, the challenge's CV and free-floating-planet classes -- is the
 roadmap item after static 2L1S works.
 
@@ -216,7 +216,7 @@ untouched; `configs/README.md` says how to port one.
   planet orbit's LINE OF NODES, so it maps onto EXOZIPPy's (= MulensModel's =
   MMEXOFAST's) by a per-event rule,
   `alpha_EXZ = alpha_key + 180 - atan2(sin(phase) cos(inc), cos(phase))`
-  (`key_alpha_to_exozippy` in `dc18_common.py`; claim C22 of
+  (`key_alpha_to_exozippy` in `dc18_common.py`; claim C8.6 of
   `src/exozippy/components/mulensing/conventions.md`). Measured 2026-10-02:
   19/19 events whose anomaly pins alpha (chi2 contrast >= 1000) match the
   light curve's own alpha to a median 0.10 deg, max 1.53 deg. The comparison
@@ -229,7 +229,7 @@ untouched; `configs/README.md` says how to port one.
   deleted (it always returned its closest candidate).
 - **u_0** is compared SIGNED: the key's sign maps by the identity. The only
   ambiguity is the exact no-parallax mirror (u_0, alpha) -> -(u_0, alpha)
-  (C23): a fit in the key's mirror branch is scored against the mirror
+  (C4.6): a fit in the key's mirror branch is scored against the mirror
   image and its u_0/alpha rows say "mirror tie" -- reported, not folded.
 - Event 1 is a cataclysmic variable, not a lensing event; expect the 2L1S
   fit to fail or diverge on it (the collector will show it as such).

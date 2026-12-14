@@ -1,6 +1,6 @@
 """A PLANETARY lens companion on a linear (Taylor) orbit (review 8.8.20).
 
-Linear lens orbital motion (C24) was only ever exercised with a stellar
+Linear lens orbital motion (C5.1) was only ever exercised with a stellar
 companion (examples/ob09020), and a planet companion was refused outright:
 Planet derived its Keplerian geometry (p, a, a/R*, b, K, teq, the transit
 durations) whenever ANY orbit component existed, so a planet on a Taylor
@@ -111,7 +111,7 @@ def test_the_planet_companion_track_matches_mulensmodel_linear_motion(
       get_alpha for the SAME user numbers with t_0_kep = t0_par, to float
       precision.
 
-    The reference is MulensModel's linear lens-motion branch (C18/C24: the
+    The reference is MulensModel's linear lens-motion branch (C8.2/C5.1: the
     rates map onto MulensModel's ds_dt / dalpha_dt by identity).  The user
     inputs are fed to MulensModel directly -- nothing is read back from the
     model -- so a rate unit slip (per day vs per year, rad vs deg), a

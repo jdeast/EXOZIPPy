@@ -24,7 +24,7 @@ The corrected, colour-anchored priors are:
 
 The widths now carry three terms: the clump's own fractional error, the
 reddening law's ~6% NIR shape uncertainty, and HALF THE SPREAD BETWEEN THE
-ANCHORS, which is the C29 convention systematic (on 194 the colour anchor
+ANCHORS, which is the C7.1 convention systematic (on 194 the colour anchor
 gives 9.01 and A_W149 gives 11.75).  The zeropoints stay at the
 simulation's own N(22.0, 0.02) -- see the sweep generator for why widening
 them was tried and rejected: with `filters: []` they are the only colour

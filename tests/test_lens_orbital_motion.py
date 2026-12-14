@@ -1,12 +1,12 @@
 """
-Lens orbital motion, linear mode (conventions.md C24; review 8.6.8).
+Lens orbital motion, linear mode (conventions.md C5.1; review 8.6.8).
 
 What is pinned here, and why each pin is the one that matters:
 
   - The per-epoch vbm_direct construction against MulensModel's LINEAR
     lens-motion branch (the reference implementation of the Skowron+2011
     parameterization; its linear branch is definitional in (ds_dt,
-    dalpha_dt), unlike its keplerian branch -- conventions.md section 6).
+    dalpha_dt), unlike its keplerian branch -- conventions.md Disagreements section).
     This is the SIGN test for the linear mode: a flipped dalpha_dt sense
     would disagree immediately, everywhere off t0_par.
   - Zero rates reproduce the static Op (to VBM's measured ~1e-14
@@ -14,7 +14,7 @@ What is pinned here, and why each pin is the one that matters:
     move any existing binary fit.
   - The A12/A16 mirror: with no parallax, (u_0, alpha, dalpha_dt) ->
     -(u_0, alpha, dalpha_dt) is an exact symmetry of the light curve --
-    the extension of C23's static mirror to orbital motion, and the reason
+    the extension of C4.6's static mirror to orbital motion, and the reason
     a sign for dalpha_dt is only meaningful jointly with sign(u_0).
   - The t0_par anchor: at t = t0_par the moving geometry IS (s_0, alpha_0),
     so the magnification there matches the static model exactly.
@@ -25,7 +25,7 @@ What is pinned here, and why each pin is the one that matters:
 
 The keplerian mode is validated separately against a first-principles
 synthetic orbit (NEVER against MulensModel's keplerian branch, which
-contradicts its own linear mode by a sign -- conventions.md section 6).
+contradicts its own linear mode by a sign -- conventions.md Disagreements section).
 """
 
 import logging
@@ -107,7 +107,7 @@ def _times_and_obs(n=400, span=150.0):
 
 
 def _series(times, p):
-    """The C24 linear series, alpha in degrees -- the definition itself."""
+    """The C5.1 linear series, alpha in degrees -- the definition itself."""
     dt_yr = (times - _T0_PAR) / DAYS_PER_YEAR
     return p["s"] + p["ds_dt"] * dt_yr, p["alpha"] + p["dalpha_dt"] * dt_yr
 
@@ -260,7 +260,7 @@ def test_orbital_motion_mirror_is_exact_without_parallax():
     Given: no parallax (zero deviations, zero pi_E),
     When: (u_0, alpha, dalpha_dt) -> -(u_0, alpha, dalpha_dt) with ds_dt
       unchanged,
-    Then: the light curve is identical to floating-point noise -- C23's
+    Then: the light curve is identical to floating-point noise -- C4.6's
       exact static mirror (Skowron A12) extended to orbital motion (A16
       with the parallax terms removed).
     """
@@ -464,7 +464,7 @@ def test_linear_mode_declares_rates_and_beta(linear_om_system):
     # user unit deg/yr -> internal rad/yr
     got = float(np.atleast_1d(system.orbit.dalpha_dt.initval)[0])
     np.testing.assert_allclose(got, np.radians(_MAP["dalpha_dt"]), rtol=1e-12)
-    # A lens orbit is anchored at t0_par (C24), whatever else reads it.
+    # A lens orbit is anchored at t0_par (C5.1), whatever else reads it.
     assert system.orbit.taylor_epoch[0] == _T0_PAR
 
 

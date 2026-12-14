@@ -37,7 +37,7 @@ astrometryinstrument:
     latex: "\\beta"
     description: "Companion Flux Fraction"
   # Blend photocenter offsets for a dataset that carries the astrometric
-  # microlensing centroid shift (conventions.md C30): the sky position of
+  # microlensing centroid shift (conventions.md C6.1): the sky position of
   # the blended light (everything in the aperture that is not the source,
   # the lens included), in mas from the reference position, held FIXED on
   # the sky.  Enter as f_b/(A f_s + f_b) * (x_b - x_s), the blend's drag on

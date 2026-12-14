@@ -90,7 +90,7 @@ sampler:
   # basins -- check modes.txt's 'mode changes' count, never the profile.
   # Converged (all 50000 draws: max_rhat/min_ess early stop off), with
   # the source pm prior in its correct Sgr-A*-relative frame
-  # (src/exozippy/components/mulensing/conventions.md C31), the split is
+  # (src/exozippy/components/mulensing/conventions.md C8.7), the split is
   # about 90/10 (89-94% across independent repeats): u0,-,- is the
   # solution Yee+2015's proper-motion argument prefers, with a lens at
   # ~3.3 kpc and ~0.23 Msun (hers: 3.1 +/- 0.4 kpc, 0.23 +/- 0.07).

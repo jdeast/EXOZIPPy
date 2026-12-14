@@ -46,7 +46,7 @@ def test_lnz_parser_keeps_the_value_off_the_error_bar(dc18, tmp_path):
 
 def test_u_0_is_compared_in_absolute_value(dc18):
     """(u_0, alpha) -> -(u_0, alpha) is EXACT for a static binary with no
-    parallax (conventions.md C23), so the mode-aware evaluator merges the
+    parallax (conventions.md C4.6), so the mode-aware evaluator merges the
     mirror pair by folding u_0.  It did not until 2026-09-24, and scored the
     sign as a pull.
     """
@@ -63,7 +63,7 @@ def test_the_two_dc2018_scorers_agree_on_the_u_0_mirror(
     the same truth table disagreed about the mirror for months.
 
     dc18_common now compares u_0 SIGNED in the fit's branch
-    (mirror_branch_truth; the key's sign maps by the identity, C22) while
+    (mirror_branch_truth; the key's sign maps by the identity, C8.6) while
     dc18_evaluate folds |u_0|.  For u_0 the two must give the same residual
     on every sign combination, and dc18_common must REPORT a mirrored
     comparison, not hide it.

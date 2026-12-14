@@ -238,7 +238,7 @@ mulensevent:
   # declared only when the lens star carries absolute astrometry, where it
   # places the lens: star.<lens>.ra/dec = the source's + this offset.  The
   # primary SOURCE's (t_0, u_0); `binary` adds the primary's offset from the
-  # lens center of mass (C12).  track_epoch / track_t0_par /
+  # lens center of mass (C4.1).  track_epoch / track_t0_par /
   # track_earth_pe / track_earth_pn are context constants
   # (MulensEvent.add_parameter).  No bounds on purpose: on a derived
   # parameter they would become live potentials.
@@ -485,7 +485,7 @@ lens:
         func_name: "calc_alpha"
         deps: [ "xalpha", "yalpha" ]
       from_orbit:
-        # keplerian lens orbital motion (C24): alpha = phi_pi - PA(axis)
+        # keplerian lens orbital motion (C5.1): alpha = phi_pi - PA(axis)
         # at t0_par, derived from the referenced orbit -- no sampled
         # xalpha/yalpha exist in this mode.  lens_t0_par is a SCALAR
         # context node (Lens.add_parameter), so the per-element slicing
@@ -498,7 +498,7 @@ lens:
                 "orbit.a[lens_kep_orbit_map]", "mulensevent.theta_E[event_map]",
                 "star.distance[primary_lens_map]",
                 "mulensevent.pi_E_N[event_map]", "mulensevent.pi_E_E[event_map]" ]
-  # Lens orbital motion, uniform_rotation mode (conventions.md C24; review 8.6.8):
+  # Lens orbital motion, uniform_rotation mode (conventions.md C5.1; review 8.6.8):
   # the RATES ds_dt / dalpha_dt are parameters of the companion's
   # `type: uniform_rotation` ORBIT (orbit/defaults.yaml), anchored at t0_par.  Only
   # the bound-orbit diagnostic beta below stays here, because it needs the
@@ -580,7 +580,7 @@ lens:
         func_name: "calc_s"
         deps: [ "log_s" ]
       from_orbit:
-        # keplerian lens orbital motion (C24): the reported s at t0_par,
+        # keplerian lens orbital motion (C5.1): the reported s at t0_par,
         # derived from the referenced orbit -- no sampled log_s exists in
         # this mode.  lens_t0_par is a scalar context node
         # (Lens.add_parameter).

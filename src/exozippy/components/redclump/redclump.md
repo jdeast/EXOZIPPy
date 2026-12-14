@@ -133,7 +133,7 @@ since the maps are built from the same clump stars.
 This REPLACES the monochromatic inversions (review 2.9.16(b)): `extinction.
 av_from_band_extinction` / `av_from_colour_excess` and mkticsed's `band_extinction` (which now
 raises with this migration) inverted a band extinction at one wavelength into a star.av prior,
-~15% off for a W149-width filter (conventions.md C29); the DC2018 generators put the
+~15% off for a W149-width filter (conventions.md C7.1); the DC2018 generators put the
 challenge's clump color excess on `color_excess_0` instead of an inverted `star.Source.av`
 prior. The challenge's own monochromatic convention is still not reproduced (JDE 2026-09-24: a
 caveat, not a feature).

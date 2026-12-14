@@ -2,7 +2,7 @@
 # MMEXOFAST run 20260624170138 (test_output/
 # ob180087_20260624170138_renorm_exozippy_init.json), one per seed.
 # Seed order is [Close_alt, Close] (Close_alt is preferred; seed 0 sets the
-# bounds).  alpha and q transfer unchanged (conventions.md C18, C14; README).
+# bounds).  alpha and q transfer unchanged (conventions.md C8.2, C4.3; README).
 # Times are full JDs: the JSON's t_0 plus 2450000.
 
 source.Source.t_0:

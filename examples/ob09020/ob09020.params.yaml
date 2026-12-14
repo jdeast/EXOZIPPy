@@ -4,7 +4,7 @@
 #     assumed source distance.
 #   Yee et al. 2016, ApJ 821, 121 (Y16): Table 7 (masses, D_L, q, orbit).
 #   Gaia DR3 4050356367410860160: the lens proper motion.
-# S11 Appendix A is EXOZIPPy's convention (conventions.md C17).  S11's t_E,
+# S11 Appendix A is EXOZIPPy's convention (conventions.md C8.1).  S11's t_E,
 # theta_E and pi_E are derived here, not seeded; every derivation is in
 # README.md ("Starting values").
 

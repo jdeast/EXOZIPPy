@@ -83,12 +83,12 @@ Both of the standard traps were checked against
 `src/exozippy/components/mulensing/conventions.md` rather than assumed:
 
 - **`alpha` transfers with no 180 degree shift.** MMEXOFAST calls
-  MulensModel, and C18 records that MulensModel's `alpha` is identical to
+  MulensModel, and C8.2 records that MulensModel's `alpha` is identical to
   ours -- the "shifted by 180 deg" note in MulensModel's own `Trajectory`
   docstring does not hold. Verified empirically here, not just read: building
   this model with the published `alpha = -105.71` gives a start logp **155.5
   nats better** than the same model with `alpha + 180`.
-- **`q` is not inverted.** C14's inversion, and the 180 degree `alpha` shift
+- **`q` is not inverted.** C4.3's inversion, and the 180 degree `alpha` shift
   that accompanies it, applies only when the lighter body is listed first.
   `q = 2.4e-3 << 1` with `star.Lens` leading the lens block, so the published
   value transfers as is.

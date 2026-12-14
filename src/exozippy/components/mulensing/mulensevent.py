@@ -76,7 +76,7 @@ from .physics import (
 logger = logging.getLogger(__name__)
 
 # Central-difference step (days) for the Earth's velocity at t0_par, which
-# spans the Skowron frame (conventions.md C5).  A CONVENTION, not a numerical
+# spans the Skowron frame (conventions.md C2.2).  A CONVENTION, not a numerical
 # detail: the velocity cancels exactly in u(t) but sets the reported t_E and
 # the direction of pi_E, so a (t_0, u_0) is comparable across codes only in
 # a frame built with the same step.  (omega h)^2/6 = 1.2e-7 relative here;
@@ -257,13 +257,13 @@ class MulensEvent(Component):
                 f"'mulensmodel', got '{self.backend}'."
             )
 
-        # Source orbital motion -- xallarap (C25), PER SOURCE (review 8.6.9,
+        # Source orbital motion -- xallarap (C5.2), PER SOURCE (review 8.6.9,
         # the source twin of 8.6.33): each source entry's `orbit:` names the
         # orbit it moves on, exactly as a lens companion's does; a source
         # without one is static beside moving ones.  The orbit's `type:` says
         # HOW it moves, and only keplerian is offered: a linear source drift
         # is degenerate with (t_E, t_0, u_0, alpha) in the light curve alone
-        # (C25) -- physics, not plumbing.  A source sits ALONE on one side of
+        # (C5.2) -- physics, not plumbing.  A source sits ALONE on one side of
         # its orbit; on the primary side its offset is the orbit's primary
         # track, a1 = a m_companion / m_total, on the companion side the
         # opposite track, a2 = -a m_primary / m_total (source_offset_from_
@@ -299,7 +299,7 @@ class MulensEvent(Component):
                     "quadratic) xallarap is deliberately not offered: a "
                     "low-order source drift is exactly degenerate with "
                     "(t_E, t_0, u_0, alpha) in the light curve alone "
-                    "(conventions.md C25).  Use a keplerian source orbit."
+                    "(conventions.md C5.2).  Use a keplerian source orbit."
                 )
             body = tuple(self.source_bodies[j])
             p_grp = [tuple(b) for b in prim[o]]
@@ -563,7 +563,7 @@ class MulensEvent(Component):
         source's (review 8.10.4), or None.
 
         The light curve fixes the lens-minus-source separation at every
-        instant (C9), so a lens star's ``ra``/``dec`` at the astrometric
+        instant (C3.2), so a lens star's ``ra``/``dec`` at the astrometric
         reference epoch are not free: they are the primary source's plus
         ``mulensevent.lens_offset_e/n``.  The flip happens exactly where
         that position is MEASURED -- the lens star is the target of a
@@ -649,7 +649,7 @@ class MulensEvent(Component):
 
     def host_offset(self, system):
         """The luminous primary's offset from the lens center of mass, on
-        C9's ``(tau_hat, beta_hat)`` axes in Einstein radii (C12/C15), from
+        C3.2's ``(tau_hat, beta_hat)`` axes in Einstein radii (C4.1/C4.4), from
         the companion geometry at t0_par: ``(0, 0)`` for a single lens.
         The tensor twin of the ``binary`` expression of
         ``lens_offset_e/n``; both call ``physics.host_offset_from_com``."""
@@ -1712,7 +1712,7 @@ class MulensEvent(Component):
         companions may move, each on its own orbit, beside static ones).
 
         Each row follows its own companion's mode.  The uniform_rotation
-        mode is DEFINITIONAL in these coordinates (C24):
+        mode is DEFINITIONAL in these coordinates (C5.1):
 
             s_j(t)     = s_j0     + ds_dt[o_j]     * (t - t0_par)/DAYS_PER_YEAR
             alpha_j(t) = alpha_j0 + dalpha_dt[o_j] * (t - t0_par)/DAYS_PER_YEAR
@@ -1721,7 +1721,7 @@ class MulensEvent(Component):
         t0_par, read THROUGH ``Orbit.state_vectors`` like every other
         consumer of an orbit (JDE 2026-11-03): the state is the pair's
         separation ``X, Y = s(t) (cos, sin) alpha(t)`` in the trajectory
-        frame and Einstein radii, from the LENS's (s_j0, alpha_j0), in C15's
+        frame and Einstein radii, from the LENS's (s_j0, alpha_j0), in C4.4's
         placement ``s (cos alpha, -sin alpha)``, and the row is its polar form -- s = |(X, Y)| and alpha = alpha_j0 plus the
         angle rotated from the anchor direction (continuous within half a
         turn of alpha_j0; the backends read alpha only through its sine and
@@ -1737,7 +1737,7 @@ class MulensEvent(Component):
         unit is rad/yr, so the rate converts here alongside alpha itself
         (_alpha_deg).  Skowron's gamma vocabulary maps as
         gamma_par = ds_dt/s_0 and gamma_perp = -dalpha_dt -- the minus is
-        C24's rule, and the binary light curve built from these definitions
+        C5.1's rule, and the binary light curve built from these definitions
         is pinned against MulensModel's linear branch (the reference
         implementation) in tests/test_lens_orbital_motion.py.
 
@@ -1774,7 +1774,7 @@ class MulensEvent(Component):
                 X, Y = X[:, 0], Y[:, 0]
                 # Strictly positive radicand floor (CLAUDE.md where-trap).
                 s_rows.append(pt.sqrt(pt.maximum(X**2 + Y**2, _S_SQ_FLOOR)))
-                # C15's placement is s (cos alpha, -sin alpha): the angle
+                # C4.4's placement is s (cos alpha, -sin alpha): the angle
                 # rotated from the anchor direction, with Y's sign undone.
                 ca, sa = pt.cos(alpha0), pt.sin(alpha0)
                 rotated = pt.arctan2(-ca * Y - sa * X, ca * X - sa * Y)
@@ -1783,7 +1783,7 @@ class MulensEvent(Component):
                 )
             elif mode == "keplerian":
                 # No anchor enters -- alpha(t) = phi_pi - PA_axis(t) is
-                # absolute (C15/C20/C24), and s(t) is the projected
+                # absolute (C4.4/C8.4/C5.1), and s(t) is the projected
                 # separation in Einstein units.  Adds NO free parameters
                 # (8.6.8 5b).
                 s_t, alpha_t_rad = lens_geometry_from_orbit(
@@ -1813,7 +1813,7 @@ class MulensEvent(Component):
 
     def _source_offset_series(self, times, system, index=0):
         """Per-epoch xallarap trajectory shift ``(dtau_t, du_t)`` of SOURCE
-        slot ``index``, or None for a static source (conventions.md C25;
+        slot ``index``, or None for a static source (conventions.md C5.2;
         review 8.6.9).
 
         That source's own barycentric sky offset -- on the primary side of
@@ -1822,9 +1822,9 @@ class MulensEvent(Component):
         (a linked binary source puts one source on each side), in Einstein
         units a/(D_S theta_E) -- anchored at t0_par (the shift VANISHES there,
         5d: same anchor as the parallax, so t_0/u_0 keep their meaning),
-        and projected on C9's (tau_hat, beta_hat) exactly where the
+        and projected on C3.2's (tau_hat, beta_hat) exactly where the
         parallax terms enter: parallax is the OBSERVER's offset, xallarap
-        is the SOURCE's, same slot, same sign discipline (C8/C9/C25).
+        is the SOURCE's, same slot, same sign discipline (C3.1/C3.2/C5.2).
 
         Built from the TIMES ARGUMENT, so the plotters' model grids carry
         the same moving source the likelihood fits.
@@ -1968,8 +1968,8 @@ class MulensEvent(Component):
         MulensModel carries a point or binary lens, a static or LINEARLY
         moving companion, and a static source.  A 3+ body lens, a companion
         on a keplerian orbit (MulensModel's keplerian branch contradicts its
-        own linear one by a sign, conventions.md section 6) and xallarap
-        (wired only through VBM, C25) are outside it.  The ``mulensmodel``
+        own linear one by a sign, conventions.md Disagreements section) and xallarap
+        (wired only through VBM, C5.2) are outside it.  The ``mulensmodel``
         backend raises on each; the plots that draw with MulensModel
         (``MulensInstrument``'s caustic figure and anomaly zooms) skip with
         this reason.
@@ -2001,7 +2001,7 @@ class MulensEvent(Component):
         the Op caller appends ``u1``.
 
         The derived chain (theta_E, t_E, rho, pi_E) is already referenced
-        to the TOTAL lens mass via mlens_total (C13), so the safe
+        to the TOTAL lens mass via mlens_total (C4.2), so the safe
         single-source params pass straight through -- only the companion
         geometry (s, q, alpha) is added, indexed by COMPANION (binary =
         companion 0 = VECTOR ELEMENT 1 of the lens component; element 0 is
@@ -2031,7 +2031,7 @@ class MulensEvent(Component):
                 # MulensModel's LINEAR branch is definitional in the same
                 # (ds_dt, dalpha_dt) and takes deg/yr; they are read off the
                 # companion's uniform_rotation state at t0_par (its epoch),
-                # in C15's placement s (cos alpha, -sin alpha):
+                # in C4.4's placement s (cos alpha, -sin alpha):
                 # ds/dt = (X VX + Y VY)/s, dalpha/dt = -(X VY - Y VX)/s^2.
                 o = lens.companion_orbit_idx[0]
                 X, Y, _, VX, VY, _ = system.orbit.state_vectors(
@@ -2078,12 +2078,12 @@ class MulensEvent(Component):
         return (u2 + 2.0) / pt.sqrt(u2 * (u2 + 4.0))
 
     def get_trajectory(self, times, obs_pos, system, index=0):
-        """The lens-minus-source separation on C9's ``(tau_hat, beta_hat)``
+        """The lens-minus-source separation on C3.2's ``(tau_hat, beta_hat)``
         basis, in Einstein units: ``(tau, beta)``, each ``(N,)``.
 
         This is the pair ``get_magnification`` always built inline; it is a
         method of its own because the astrometric centroid shift
-        (``get_centroid_shift``, conventions.md C30) needs the VECTOR, not
+        (``get_centroid_shift``, conventions.md C6.1) needs the VECTOR, not
         just ``|u|``.  Same inputs as ``get_magnification`` -- ``obs_pos``
         are the Skowron+2011 geocentric deviations in AU (``skowron_deviations``).
         The op sequence is the one the magnification always had, so the
@@ -2108,7 +2108,7 @@ class MulensEvent(Component):
         u_p = p["u_0"] + delta_n * p["pi_E_E"] - delta_e * p["pi_E_N"]
 
         # Xallarap enters at EXACTLY this slot: parallax is the OBSERVER's
-        # offset, this is the SOURCE's own (C25) -- this source's.
+        # offset, this is the SOURCE's own (C5.2) -- this source's.
         xal = self._source_offset_series(times, system, index)
         if xal is not None:
             tau_p = tau_p + xal[0]
@@ -2116,13 +2116,13 @@ class MulensEvent(Component):
         return tau_p, u_p
 
     def get_centroid_shift(self, times, obs_pos, system, index=0):
-        """Point-lens, point-source astrometric centroid shift (C30):
+        """Point-lens, point-source astrometric centroid shift (C6.1):
         ``(delta_N, delta_E)`` in mas, ``(N,)`` each, referenced to the
         source's UNLENSED position.
 
             delta_theta = - theta_E * dtheta / (|u|^2 + 2)
 
-        with ``dtheta`` the LENS-minus-SOURCE separation of C9 (so the
+        with ``dtheta`` the LENS-minus-SOURCE separation of C3.2 (so the
         shift points away from the lens).  ``dtheta`` is ``tau * tau_hat +
         beta * beta_hat`` in ``(N, E)``: ``tau_hat = mu_hat_rel,geo`` (the
         direction ``pi_E`` is derived from, and defined even when
@@ -2189,7 +2189,7 @@ class MulensEvent(Component):
             )
 
     # ------------------------------------------------------------------
-    # The Skowron+2011 geocentric frame (conventions.md C5, C6)
+    # The Skowron+2011 geocentric frame (conventions.md C2.2, C2.3)
     # ------------------------------------------------------------------
     def set_line_of_sight(self, ra_rad, dec_rad):
         """Record the source direction the geocentric frame is built for.
@@ -2212,7 +2212,7 @@ class MulensEvent(Component):
         component's ``__init__`` snapshot) and writes it back into that
         length-1 list precisely so later readers see the final value.
 
-        ``t0_par`` is a BJD_TDB tag like every other epoch (C4), so the
+        ``t0_par`` is a BJD_TDB tag like every other epoch (C2.1), so the
         Earth is placed where it was when it RECEIVED that light: at the
         reception instant ``t0_par - Roemer`` toward the source
         (``ephemeris.reception_instant``; review 1.10.13).  The velocity is
@@ -2222,7 +2222,7 @@ class MulensEvent(Component):
         cancels exactly in u(t) -- the rectilinear term and the deviations
         use the same one -- but it sets the REPORTED t_E and the direction
         of pi_E, and a (t_0, u_0) quoted by another code is only
-        comparable in a frame spanned by the same velocity (C5).
+        comparable in a frame spanned by the same velocity (C2.2).
         """
         from exozippy.ephemeris import get_observer_position, reception_instant
 
@@ -2258,7 +2258,7 @@ class MulensEvent(Component):
     def skowron_deviations(self, t, xyz_abs):
         """Absolute barycentric observer positions -> Skowron+2011 geocentric
         deviations (AU), the ONE ``obs_pos`` both magnification backends
-        and the centroid shift consume (C6):
+        and the centroid shift consume (C2.3):
 
             delta(t) = xyz_obs(t) - [xyz_earth(t0_par) + v_earth(t0_par) * (t - t0_par)]
 
@@ -2549,7 +2549,7 @@ class MulensEvent(Component):
         times_tensor = pt.as_tensor_variable(times)
         obs_tensor = pt.as_tensor_variable(obs_pos)
 
-        # Per-epoch xallarap trajectory shift (source orbital motion, C25)
+        # Per-epoch xallarap trajectory shift (source orbital motion, C5.2)
         # -- None for a static source.
         source_series = self._source_offset_series(times, system, index)
         if source_series is not None and self.backend == "mulensmodel":
@@ -2557,13 +2557,13 @@ class MulensEvent(Component):
                 "xallarap (a source on an orbit) requires backend: vbm_direct (the "
                 "point-source single-lens case takes the symbolic path "
                 "and needs neither).  MulensModel's native xi_* xallarap "
-                "is not wired as a backend -- unnecessary: C25's machinery "
+                "is not wired as a backend -- unnecessary: C5.2's machinery "
                 "covers it, and the xi_* mapping is verified "
-                "(conventions.md C25; a published xi_* solution seeds a "
+                "(conventions.md C5.2; a published xi_* solution seeds a "
                 "config directly, see examples/ob170114)."
             )
 
-        # Per-epoch companion geometry (lens orbital motion, C24) -- None
+        # Per-epoch companion geometry (lens orbital motion, C5.1) -- None
         # for a static lens.
         geometry_series = (
             self._companion_geometry_series(times, system)
@@ -2601,7 +2601,7 @@ class MulensEvent(Component):
                     "vbm_direct."
                     "  MulensModel's own keplerian lens motion contradicts "
                     "its linear mode by a sign and is not a usable reference"
-                    " (conventions.md section 6, measured 2026-08-27)."
+                    " (conventions.md Disagreements section, measured 2026-08-27)."
                 )
             param_list = self.mm_param_list(system, index)
             if effective_bandpass is not None:
@@ -2731,7 +2731,7 @@ class MulensEvent(Component):
     ):
         """``(A, delta_N, delta_E)`` at ``times`` for the astrometric
         consumer (``AstrometryInstrument._apply_lens``): the magnification
-        that weights the dilution and the centroid shift in mas (C30), from
+        that weights the dilution and the centroid shift in mas (C6.1, C6.3), from
         ONE evaluation.
 
         Point-source single lens (``uses_op`` False): the symbolic pair,
@@ -2742,7 +2742,7 @@ class MulensEvent(Component):
         (review 8.10.1 stage 2), ALWAYS VBM regardless of the photometric
         ``backend:``: MulensModel has no centroid, and VBM's ``astrox`` is
         the same centroid a MulensModel-backed light curve would imply
-        (C18: the trajectory conventions are identical; op.py's class
+        (C8.2: the trajectory conventions are identical; op.py's class
         docstring: the origin is the centre of mass in both).  The A this
         returns is therefore VBM's -- the same A the light curve fits under
         the default backend, and up to ~5 mmag from a ``backend:
@@ -2794,7 +2794,7 @@ class MulensEvent(Component):
     def _shift_to_sky(self, dtau, dbeta, scale):
         """``scale * (dtau * tau_hat + dbeta * beta_hat)`` in ``(N, E)``:
         the one rotation from the trajectory frame onto the sky that both
-        centroid paths use.  ``tau_hat = mu_hat_rel,geo`` (C9; defined even
+        centroid paths use.  ``tau_hat = mu_hat_rel,geo`` (C3.2; defined even
         with ``|pi_E|`` pinned at 0) and ``beta_hat`` is ``tau_hat``
         rotated +90 degrees North through East, ``(c, d) -> (-d, c)``."""
         mu_n = self.mu_dec_rel_geo.value[0]

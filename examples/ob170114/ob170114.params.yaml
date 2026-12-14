@@ -2,12 +2,12 @@
 # Table B.1, the "Std: 2L1S + parallax + xallarap" column (u_0-, close,
 # Planet-S1, inner: the BIC-preferred model), with the physical parameters
 # from their Table B.2 and the xallarap elements mapped through
-# conventions.md C25's VERIFIED xi_* -> EXOZIPPy transformation.
+# conventions.md C5.2's VERIFIED xi_* -> EXOZIPPy transformation.
 #
 # Convention note: Mroz+26 modeled this event with MulensModel, whose
-# trajectory conventions are EXOZIPPy's (C18 identity), so t_0, u_0 (sign
+# trajectory conventions are EXOZIPPy's (C8.2 identity), so t_0, u_0 (sign
 # included), t_E, rho, pi_E_N/E, s, q and alpha drop straight in.  Only the
-# xi_* orbital elements need the C25 mapping (their frame is
+# xi_* orbital elements need the C5.2 mapping (their frame is
 # tau_hat-referenced; mapping corrected in review 2.6.13):
 #
 #     bigomega  = phi_pi + xi_Omega + 180 = 37.252 + 250.0 + 180
@@ -29,7 +29,7 @@ star.dec:
     sigma: 0
 
 # --------------------------------------------------------------------
-# Trajectory -- Table B.1 Std 2L1S, verbatim (C18 identity)
+# Trajectory -- Table B.1 Std 2L1S, verbatim (C8.2 identity)
 # --------------------------------------------------------------------
 source.Source.t_0:
     initval: 2457899.3            # +2.7/-3.4
@@ -50,7 +50,7 @@ lens.b.q:
     initval: 0.0219               # +0.0054/-0.0039 -> M_b ~ 11.5 M_J
 
 # --------------------------------------------------------------------
-# The source binary -- the xallarap orbit (C25 mapping above)
+# The source binary -- the xallarap orbit (C5.2 mapping above)
 # --------------------------------------------------------------------
 orbit.S.period:
     initval: 221.5                # +55/-39 d (xi_P)
@@ -64,12 +64,12 @@ orbit.S.secosw:
 orbit.S.sesinw:
     initval: -0.35953             # sqrt(e) sin(207.3)
 orbit.S.cosi:
-    initval: 0.86163              # i = xi_i = 30.5 deg (C25)
+    initval: 0.86163              # i = xi_i = 30.5 deg (C5.2)
 orbit.S.bigomega:
-    initval: 107.252              # = phi_pi + xi_Omega + 180 (C25, mod 360)
+    initval: 107.252              # = phi_pi + xi_Omega + 180 (C5.2, mod 360)
 
 # --------------------------------------------------------------------
-# Physical parameters (Table B.2 Std 2L1S + the C25 amplitude closure)
+# Physical parameters (Table B.2 Std 2L1S + the C5.2 amplitude closure)
 # --------------------------------------------------------------------
 # M_h is the value that closes theta_E = kappa M_tot |pi_E| with the
 # printed theta_E and |pi_E| (0.50 to the paper's 2 s.f.; README).

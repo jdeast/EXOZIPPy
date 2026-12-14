@@ -9,7 +9,7 @@ differs from event to event --
 
 -- because the key measures the SOURCE's direction of motion from the planet
 orbit's LINE OF NODES, and theta_axis is the projected planet's angle from
-that line at t_0 (conventions.md C22; dc18_common.key_alpha_to_exozippy).
+that line at t_0 (conventions.md C8.6; dc18_common.key_alpha_to_exozippy).
 This script is the measurement, kept because the conclusion was once the
 opposite and the next person to doubt it should be able to re-run it in an
 hour rather than re-derive it.
@@ -18,7 +18,7 @@ hour rather than re-derive it.
 
 WHAT IT DOES.  For every 2L1S event it holds the answer key's own t_0, u_0,
 t_E, rho, s and q fixed, scans alpha over [0, 360) in MulensModel's
-convention (which is EXOZIPPy's and MMEXOFAST's -- conventions.md C18,
+convention (which is EXOZIPPy's and MMEXOFAST's -- conventions.md C8.2,
 re-measured end to end 2026-10-02), fits the source fluxes linearly at each
 step, and takes the alpha the light curve itself prefers.  It then tests
 the node-line rule above, and the GLOBAL transformations that were tested
@@ -207,7 +207,7 @@ def one_event(event):
             alpha_fit=best,
             offset=float(wrap(best - truth["alpha"])),
             offset_reflected=float(wrap(best + truth["alpha"])),
-            # The node-line rule (conventions.md C22): fit - predicted
+            # The node-line rule (conventions.md C8.6): fit - predicted
             # concentrates at 0 where the anomaly pins alpha.
             phase=phase,
             inc=inc,
@@ -337,7 +337,7 @@ def main(argv=None):
         pmg = np.array([r["pa_murel_gal"] for r in sub])
         pme = np.array([r["pa_murel_eq"] for r in sub])
         node = np.array([r["residual_node_rule"] for r in sub])
-        report("fit - node-line rule  (C22)", node)
+        report("fit - node-line rule  (C8.6)", node)
         print(
             f"  {'':36s} |fit - rule| median {np.median(np.abs(node)):.2f}"
             f"  max {np.abs(node).max():.2f} deg"

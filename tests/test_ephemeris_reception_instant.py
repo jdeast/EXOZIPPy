@@ -3,7 +3,7 @@
 A BJD_TDB tag is the arrival time at the solar-system barycenter; the
 observer received that light earlier, by the Roemer delay (r . n_hat)/c, up
 to 8.3 min, during which the Earth moves 1e-4 AU.  Every observer-position
-lookup now solves for that instant first (conventions.md C4).  Four pins:
+lookup now solves for that instant first (conventions.md C2.1).  Four pins:
 
 1. ``reception_instant`` against astropy's own barycentric light-travel time.
 2. A spacecraft's delay is computed with the SPACECRAFT's position, not the
@@ -16,7 +16,7 @@ lookup now solves for that instant first (conventions.md C4).  Four pins:
    trajectory time, so its returned tau exposes the term epoch by epoch; it
    matches astropy's barycentric delay, and ours, to a millisecond.
 4. ``MulensEvent.geocentric_frame`` anchors at the reception instant of
-   ``t0_par`` with the physical velocity (C5); a data-free event gets its
+   ``t0_par`` with the physical velocity (C2.2); a data-free event gets its
    line of sight from the source star at stage 3, and before that it
    refuses to guess one.
 """
@@ -270,7 +270,7 @@ def test_geocentric_frame_anchors_at_the_reception_instant_of_t0_par(tmp_path):
     Then the position is the Earth at the reception instant of t0_par
       (not at the tag), and the velocity is the physical one to 3e-7
       relative (astropy's own posvel at that instant), i.e. the +/-0.05 d
-      central difference of C5.
+      central difference of C2.2.
     """
     system = _build(tmp_path)
     event = system.mulensevent

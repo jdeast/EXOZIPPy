@@ -134,7 +134,7 @@ def get_symbol_map(event_cfg, system_config):
     # In keplerian orbital-motion mode NONE of the geometry symbols
     # (alpha's arctan2 pair, s <-> log_s) map: the geometry is derived
     # from the referenced orbit and no sampled coordinate exists for the
-    # engine to seed (conventions.md C24).  A companion is in that mode
+    # engine to seed (conventions.md C5.1).  A companion is in that mode
     # when its `orbit:` names an orbit of type keplerian (the default).
     orbit_names = component_instance_names(system_config, "orbit")
     types = orbit_types(system_config)

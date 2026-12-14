@@ -109,7 +109,7 @@ def lens_geometry_from_orbit(
     pi_E_E,
 ):
     """``(s(t), alpha(t) [rad])`` of lens companion 0 driven by a Keplerian
-    orbit -- the C24 keplerian projection, built on the SAME kernel and
+    orbit -- the C5.1 keplerian projection, built on the SAME kernel and
     Thiele-Innes owner every other projection uses (orbit.physics
     ``state_vector_terms`` / ``thiele_innes_xy``; review 4.8.2).
 
@@ -121,9 +121,9 @@ def lens_geometry_from_orbit(
         PA_axis(t) = atan2(dE, dN)
         alpha(t)   = phi_pi - PA_axis(t),   phi_pi = atan2(pi_E_E, pi_E_N)
 
-    The MINUS is C24's `d(PA_axis)/dt = -dalpha/dt` rule (alpha runs
+    The MINUS is C5.1's `d(PA_axis)/dt = -dalpha/dt` rule (alpha runs
     opposite to the axis's own position angle); it is absolute -- no
-    t0_par anchor enters, because C15/C20's alpha IS `phi_pi - PA(axis)`
+    t0_par anchor enters, because C4.4/C8.4's alpha IS `phi_pi - PA(axis)`
     at every epoch.  Adds NO free parameters: every input is already in
     the graph (8.6.8 5b), which is the Skowron+2011 over-constraint the
     ob09020 example tests.
@@ -219,7 +219,7 @@ def source_offset_from_orbit(
 ):
     """``(sigma_N, sigma_E)``: the luminous source's own sky offset from its
     barycenter, in Einstein radii, driven by a Keplerian orbit -- the
-    xallarap primitive (C25; review 8.6.9).
+    xallarap primitive (C5.2; review 8.6.9).
 
     ``a1`` is the SOURCE's barycentric semi-major axis [R_sun]
     (= a * m_companion / m_total for the orbit's primary body), projected
@@ -245,13 +245,13 @@ def source_offset_from_orbit(
 
 
 def xallarap_trajectory_shift(dsig_N, dsig_E, mu_n_hat, mu_e_hat):
-    """``(dtau, du)`` from an anchored source offset (C25).
+    """``(dtau, du)`` from an anchored source offset (C5.2).
 
-    The trajectory is LENS minus SOURCE (C7), so a source displaced by
+    The trajectory is LENS minus SOURCE (C2.4), so a source displaced by
     ``+dsigma`` shifts the relative position by ``-dsigma``, projected on
-    C9's basis: ``tau_hat = mu_hat_rel,geo = (tN, tE)`` and
+    C3.2's basis: ``tau_hat = mu_hat_rel,geo = (tN, tE)`` and
     ``beta_hat = (-tau_hat_E, +tau_hat_N)`` -- the +90 deg North-through-East
-    rotation, exactly the basis the PARALLAX terms use (C10 display 1:
+    rotation, exactly the basis the PARALLAX terms use (C3.3 display 1:
     ``u = u_0 + delta_n pi_E_E - delta_e pi_E_N`` is
     ``u = u_0 - |pi_E| (delta . beta_hat)`` with this beta_hat, and the
     parallax sign is pinned first-principles by
@@ -262,7 +262,7 @@ def xallarap_trajectory_shift(dsig_N, dsig_E, mu_n_hat, mu_e_hat):
 
     The ``du`` line carried the OPPOSITE sign until review 2.6.13 (2026-09),
     built from a mislabelled ``beta_hat = (tau_hat_E, -tau_hat_N)`` -- the
-    MINUS-90 rotation -- in conventions.md C25.  The C25 xi_* mapping had
+    MINUS-90 rotation -- in conventions.md C5.2.  The C5.2 xi_* mapping had
     been tuned against that inverted projection, so the two errors cancelled
     in the track-level parity test while the LIGHT CURVE applied the source
     offset with the wrong sign: measured on examples/ob170114 (Mroz et al.
@@ -271,7 +271,7 @@ def xallarap_trajectory_shift(dsig_N, dsig_E, mu_n_hat, mu_e_hat):
     at the published values (one 3001-point grid, no parallax on either
     side), and against the real OGLE photometry the wrong sign cost
     chi2 = 781,739 on 351 points where the corrected chain gives 2,062 and
-    MulensModel itself 2,063.  With this sign and the corrected C25 mapping
+    MulensModel itself 2,063.  With this sign and the corrected C5.2 mapping
     the direct Op reproduces MulensModel's xallarap light curve to 4e-16,
     and the shipped examples/ob170114 model reproduces its full 2L1S +
     parallax + xallarap curve to 0.03% (tests/test_xallarap.py).
@@ -292,7 +292,7 @@ def calc_beta(pi_rel, theta_E, s, ds_dt, dalpha_dt, d_source):
                / (8 pi^2 theta_E [pi_E + pi_s/theta_E]^3)
 
     with kappa M_sun = KAPPA [mas] (constants.py), theta_E in mas,
-    gamma = (ds_dt/s, -dalpha_dt) in 1/yr (C24: gamma_perp = -dalpha_dt,
+    gamma = (ds_dt/s, -dalpha_dt) in 1/yr (C5.1: gamma_perp = -dalpha_dt,
     and only |gamma|^2 enters), and pi_s = 1000/d_source [mas] the source
     parallax.  Skowron: this ratio "must absolutely be less than unity, if
     the system is bound", typically 0.25-0.6 -- which is why the potential
@@ -838,7 +838,7 @@ def calc_s(log_s):
 # --- The lens's sky position, derived from the source's (review 8.10.4) ---
 #
 # The light curve fixes where the lens is relative to the source at every
-# instant: C9's lens-minus-source separation, seen from the geocenter at
+# instant: C3.2's lens-minus-source separation, seen from the geocenter at
 # t0_par (where the Skowron deviation is zero by construction), is
 # theta_E * [((t0_par - t_0)/t_E) tau_hat + u_0 beta_hat].  Seen from the
 # observer each star is displaced by its own parallax times the parallax
@@ -854,15 +854,15 @@ def calc_s(log_s):
 # which reproduces the light curve's own trajectory at EVERY epoch exactly
 # (the residual is (mu_geo - mu_helio + pi_rel v_perp)(t - t0_par), zero by
 # calc_mu_*_rel_geo), so a lens track built from it IS the trajectory the
-# light curve fits.  t_0/u_0/alpha refer to the lens CENTER OF MASS (C12);
+# light curve fits.  t_0/u_0/alpha refer to the lens CENTER OF MASS (C4.1);
 # the luminous primary sits at host_offset_from_com from it.
 
 
 def host_offset_from_com(s, alpha, q):
     """The primary lens body's position relative to the lens center of
-    mass, ``(x, y)`` in Einstein radii on C9's ``(tau_hat, beta_hat)`` axes.
+    mass, ``(x, y)`` in Einstein radii on C3.2's ``(tau_hat, beta_hat)`` axes.
 
-    C15 puts companion ``j`` at ``s_j (cos alpha_j, -sin alpha_j)`` from the
+    C4.4 puts companion ``j`` at ``s_j (cos alpha_j, -sin alpha_j)`` from the
     primary, so the center of mass sits at ``q/(1+q)`` of that vector and
     the primary at minus it.  One companion; ``(s, alpha, q)`` broadcast.
     """
@@ -891,7 +891,7 @@ def lens_offset_en(
     """``(dE, dN)`` in mas: the barycentric lens-minus-source offset at
     ``epoch`` (see the block comment above).  ``earth_pe``/``earth_pn`` are
     the Earth's parallax factors at ``t0_par`` (``skyframe.parallax_factors``
-    of its position at the reception instant, C4); ``host_x``/``host_y``
+    of its position at the reception instant, C2.1); ``host_x``/``host_y``
     the primary's offset from the center of mass (``host_offset_from_com``)."""
     tau_n = mu_dec_rel_geo / mu_rel_geo_mag
     tau_e = mu_ra_rel_geo / mu_rel_geo_mag

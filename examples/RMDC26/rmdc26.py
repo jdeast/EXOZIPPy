@@ -132,9 +132,9 @@ CONVENTIONS = (
     "fitted binary-axis angle with NO conversion: the angle from the "
     "primary->companion axis to the direction of LENS motion relative to "
     "the source, counter-clockwise (North through East) -- identical to "
-    "MulensModel and to Skowron+2011 as written (C15, C18). q = m_companion "
-    "/ m_primary (C14). piEN/piEE are the geocentric parallax components in "
-    "the same frame (C8-C10), anchored at t_ref = t0_par, and are DERIVED "
+    "MulensModel and to Skowron+2011 as written (C4.4, C8.2). q = m_companion "
+    "/ m_primary (C4.3). piEN/piEE are the geocentric parallax components in "
+    "the same frame (C3.1-C3.3), anchored at t_ref = t0_par, and are DERIVED "
     "from the physical lens/source model (masses, distances, proper "
     "motions), not free light-curve parameters. Fluxes are F = 10**(-0.4 m) "
     "on the challenge's own (AB) magnitudes, zero point 0, band 0 = F146, "
@@ -898,7 +898,7 @@ ALPHA_SENTENCE = (
 #: Short form of the PI's conventions, one bullet each, in every note.
 CONVENTION_BULLETS = (
     ALPHA_SENTENCE,
-    "piEN/piEE are in the VBM / conventions.md frame (geocentric, C8-C10), "
+    "piEN/piEE are in the VBM / conventions.md frame (geocentric, C3.1-C3.3), "
     "anchored at t_ref = t0_par.",
     "Fluxes F0/F1/F2 _S/_B are F = 10**(-0.4 m_AB) on the challenge's AB "
     "magnitudes (zero point 0); 0 = F146, 1 = F087, 2 = F213.",
@@ -915,7 +915,7 @@ T0_MIN = 2.4e6
 
 def alpha_submit(alpha_deg):
     """The submitted alpha: degrees -> radians and NOTHING else (JDE ruled
-    the VBM convention: no C21 +180, no sign flip, no C19 q-inversion
+    the VBM convention: no C8.5 +180, no sign flip, no C8.3 q-inversion
     shift), wrapped to [0, 2 pi)."""
     return np.mod(np.deg2rad(np.asarray(alpha_deg, dtype=float)), 2 * math.pi)
 

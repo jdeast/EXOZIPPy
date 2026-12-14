@@ -1,5 +1,5 @@
 """Astrometric microlensing: the point-lens centroid shift inside the
-astrometric model (conventions.md C30; review 8.10.1 stage 1).
+astrometric model (conventions.md C6.1; review 8.10.1 stage 1).
 
 Three layers, from physics to wiring:
 
@@ -43,7 +43,7 @@ def test_point_lens_centroid_closed_form_matches_image_solve():
       units),
     When the two images are solved from the lens equation, each weighted by
       its own magnification, and the flux-weighted centroid is formed,
-    Then centroid - source == u/(u^2 + 2) (C30) and centroid - lens ==
+    Then centroid - source == u/(u^2 + 2) (C6.1) and centroid - lens ==
       u (u^2 + 3)/(u^2 + 2) (VBM's astrox), and the peak of the shift sits
       at u = sqrt(2) with 0.3536.  The direct centroid-minus-source is a
       catastrophic cancellation at small u (mulensing.md, "The point-lens
@@ -92,7 +92,7 @@ def _base_params(mu_lens=(0.0, 5.0), mu_source=(0.0, 0.0)):
     """Lens 0.5 Msun at 4 kpc, source at 8 kpc: theta_E = 0.7135 mas.
 
     Default relative proper motion is DUE NORTH (lens pm_dec = +5 mas/yr,
-    source at rest), so tau_hat = North and beta_hat = East (C9): with
+    source at rest), so tau_hat = North and beta_hat = East (C3.2): with
     u_0 > 0 the lens passes EAST of the source.
     """
     return {
@@ -181,12 +181,12 @@ def pspl_system():
 def test_centroid_shift_points_away_from_the_lens(pspl_system):
     """
     Given a lens moving due North that passes EAST of the source (u_0 > 0
-      under C9), evaluated with zero observer deviations (no parallax),
+      under C3.2), evaluated with zero observer deviations (no parallax),
     When get_centroid_shift is evaluated at closest approach and well after,
     Then at t_0 the shift is WEST (delta_E < 0, delta_N ~ 0) with magnitude
       theta_E u_0/(u_0^2 + 2), and after t_0 -- lens now NORTH of the source
       -- the shift has a SOUTHward component (delta_N < 0); and the vector
-      equals -theta_E dtheta/(u^2+2) built from C9's basis to 1e-12.
+      equals -theta_E dtheta/(u^2+2) built from C3.2's basis to 1e-12.
     """
     system, model = pspl_system
     event = system.mulensevent
@@ -228,7 +228,7 @@ def test_centroid_shift_points_away_from_the_lens(pspl_system):
     )
     assert A[3] - 1.0 < 1e-3 and np.hypot(dE[3], dN[3]) > 0.05 * theta_e
 
-    # the full vector from C9's basis, mu_rel,geo taken from the model
+    # the full vector from C3.2's basis, mu_rel,geo taken from the model
     mu_mag = np.hypot(mu_e, mu_n)
     tau_n, tau_e = mu_n / mu_mag, mu_e / mu_mag
     beta_n, beta_e = -tau_e, tau_n
@@ -410,7 +410,7 @@ def test_dilution_and_blend_drag_algebra(lensed_files):
       the pieces it is built from (the linear terms, A, the raw shift, g),
     Then full - lin == w_s * shift + w_b * (x_b - lin) with w_s = A/(A+g),
       w_b = g/(A+g) and x_b the (pinned, zero) blend offset -- _apply_lens
-      does what C30 says -- and the raw shift is theta_E u/(u^2+2) on the
+      does what C6.1 says -- and the raw shift is theta_E u/(u^2+2) on the
       SAME |u| the magnification uses.
 
     One system, not two: a lensed dataset without a light curve is

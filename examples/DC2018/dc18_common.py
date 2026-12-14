@@ -26,13 +26,13 @@ without importing it, so this workflow needs only the data tree, not an
 MMEXOFAST source checkout on sys.path. The DC18 time origin is JD 2458234.0:
 master-file t0 is relative to it, the light curves are full BJD.
 
-Alpha and u_0 conventions (conventions.md C22, measured 2026-10-02; tables
+Alpha and u_0 conventions (conventions.md C8.6, measured 2026-10-02; tables
 in docs/alpha_conventions.md sec 4): the master file's alpha
 maps onto EXOZIPPy's (= MulensModel's = MMEXOFAST's) by an EVENT-DEPENDENT
 rule -- see key_alpha_to_exozippy below -- and u_0 by the identity, sign
 included.  compare_event therefore reports a truth and a pull for both.  The
 one thing these no-parallax events cannot identify is the exact mirror
-(u_0, alpha) -> -(u_0, alpha) (C23): a fit in the mirror branch is scored
+(u_0, alpha) -> -(u_0, alpha) (C4.6): a fit in the mirror branch is scored
 against the key's mirror image and the row SAYS so, rather than being
 folded into |u_0| silently.
 """
@@ -448,7 +448,7 @@ def read_mmexofast_solutions(json_path):
 
 # Orbital periods below this make the static 2L1S comparison of alpha
 # unreliable: the simulator moves the lens, the key's alpha is the t_0
-# geometry, and a static fit finds the anomaly-epoch compromise (C22).
+# geometry, and a static fit finds the anomaly-epoch compromise (C8.6).
 SHORT_PERIOD_YR = 2.0
 
 
@@ -460,7 +460,7 @@ def key_alpha_to_exozippy(alpha_key, phase, inc):
 
     All angles in degrees; `phase` and `inc` are the master file's columns of
     those names.  The key measures the SOURCE's direction of motion (the +180
-    of conventions.md C21) against the planet orbit's LINE OF NODES, not
+    of conventions.md C8.5) against the planet orbit's LINE OF NODES, not
     against the binary axis; theta_axis is the projected planet's angle from
     that line at t_0 -- the same projection that reproduces the key's s
     (event 4: 0.1086 a / r_E = 2.482 vs the key's 2.48124).  The node angle
@@ -505,7 +505,7 @@ def mirror_branch_truth(u_0_truth, alpha_truth, u_0_fit):
     """(u_0, alpha, mirrored) of the truth in the FIT's u_0 branch.
 
     (u_0, alpha) -> -(u_0, alpha) is an exact symmetry of a static binary
-    without parallax (conventions.md C23, Skowron Eq. A12), and these
+    without parallax (conventions.md C4.6, Skowron Eq. A12), and these
     events have |pi_E| ~ 0.02, so a fit in the opposite u_0 branch from the
     key is the same physical solution, not a miss -- and nothing in the
     data can say which branch is "right".  It is scored against the key's
@@ -521,7 +521,7 @@ def mirror_branch_truth(u_0_truth, alpha_truth, u_0_fit):
 
 MIRROR_NOTE = (
     "fit is in the key's no-parallax mirror branch, (u_0, alpha) -> "
-    "-(u_0, alpha): an exact tie (C23), scored against the mirror image"
+    "-(u_0, alpha): an exact tie (C4.6), scored against the mirror image"
 )
 
 
@@ -561,7 +561,7 @@ def sigma_pull(truth_val, fit_val, err_hi, err_lo, angle=False):
 #   lmu_l, lmu_b, smu_l, smu_b   mas/yr   lens / source proper motions,
 #            GALACTIC, heliocentric.  murel == |lmu - smu| to 1e-5 relative,
 #            so the key's murel is the HELIOCENTRIC relative proper motion,
-#            the same quantity as our mulensevent.mu_rel_mag (C5, C7; NOT
+#            the same quantity as our mulensevent.mu_rel_mag (C2.2, C2.4; NOT
 #            mu_rel_geo_mag).  The column label does not say whether mu_l
 #            carries cos(b); it is taken as mu_l* (the magnitude check passes
 #            either way, and at |b| < 2.1 deg on these events cos(b) > 0.999,
@@ -574,7 +574,7 @@ def sigma_pull(truth_val, fit_val, err_hi, err_lo, angle=False):
 # The key does NOT give the direction of mu_rel directly; it is rebuilt from
 # the four galactic components, rotated onto the local (E, N) axes at the
 # event, as the position angle EAST OF NORTH of the LENS relative to the
-# SOURCE (C2, C7).  Nothing is approximated silently: every one of these
+# SOURCE (C1.2, C2.4).  Nothing is approximated silently: every one of these
 # checks is re-run per event by physical_truth and a failure is a note on
 # the row.
 #
@@ -708,7 +708,7 @@ def physical_draws(trace_path, config_path=None, summary_path=None):
     1).
 
     a_perp = s * theta_E * D_L, per draw: theta_E [mas] times D_L [kpc] is
-    AU, and s is in Einstein radii of the TOTAL lens mass (C13), the same
+    AU, and s is in Einstein radii of the TOTAL lens mass (C4.2), the same
     theta_E -- so this is the projected separation the key's s * rE is.
     """
     import xarray as xr
@@ -1037,7 +1037,7 @@ def compare_event(
     """Build the per-event truth/MMEXOFAST/EXOZIPPy comparison table.
 
     Returns a list of row dicts (one per parameter) and writes them as CSV
-    when out_csv is given. Convention handling (conventions.md C22): alpha's
+    when out_csv is given. Convention handling (conventions.md C8.6): alpha's
     truth is the key's value mapped by key_alpha_to_exozippy and its pull is
     taken on the circle; u_0 is compared SIGNED.  Each solution (EXOZIPPy's
     and every MMEXOFAST one) whose u_0 sign is opposite the key's is scored
@@ -1076,7 +1076,7 @@ def compare_event(
             notes["alpha"].append(
                 f"P = {period:.2f} yr < {SHORT_PERIOD_YR:g} yr: lens orbital "
                 "motion moves alpha over the event; a static fit cannot "
-                "match the key's t_0 geometry (C22)"
+                "match the key's t_0 geometry (C8.6)"
             )
     else:
         truth["alpha"] = None

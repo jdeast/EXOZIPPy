@@ -245,7 +245,7 @@ These notes used to sit inline in `KMT-2021-BLG-1122L.params.yaml`.
 "effective position" of the M1-M2 pair (Fig. 4 caption; Di Stefano & Mao
 1996), the primary displaced by `q_2/((1+q_2) s_2)` toward M2, while
 EXOZIPPy's origin is the center of mass of all the lens bodies
-(conventions.md C13). The translation `D = COM - EFF` in the trajectory
+(conventions.md C4.2). The translation `D = COM - EFF` in the trajectory
 frame moves the closest approach by `t_0' = t_0 - D_tau t_E` and
 `u_0' = u_0 + D_u`; with this geometry that is +4.37 d and +0.012, and the
 optimum sits at `t_0 = 2459374.592`, `u_0 = 0.138`.

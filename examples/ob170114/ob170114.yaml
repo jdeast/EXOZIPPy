@@ -1,14 +1,14 @@
 # OGLE-2017-BLG-0114: a planetary binary lens WITH SOURCE ORBITAL MOTION
 # (xallarap) -- the shipped worked example of a source moving on a
 # keplerian orbit, named by the source entry's `orbit:` (conventions.md
-# C25; review 8.6.9).
+# C5.2; review 8.6.9).
 #
 # references:
 #   * Mroz, M. J., et al. 2026 (arXiv:2606.20555) -- the comprehensive
 #     analysis this example reproduces: 2L1S/2L2S + parallax + xallarap,
 #     with both the "standard" (xi_*) and "astrophysical source" (ET)
 #     parameterizations.  Seeds below are their Table B.1 "Std: 2L1S"
-#     column (the BIC-preferred model), mapped through C25's verified
+#     column (the BIC-preferred model), mapped through C5.2's verified
 #     xi_* -> EXOZIPPy transformation.
 #   * Poleski et al. 2021 (arXiv:2104.02079) -- the discovery analysis
 #     (OGLE-2017-BLG-0114Lb as a wide-orbit planet candidate; Mroz+26
@@ -40,7 +40,7 @@ planet:
   - name: "b"
 
 # The SOURCE binary's orbit.  The source entry's `orbit:` consumes it: the luminous source's barycentric track, in Einstein units
-# a_1/(D_S * theta_E), enters the trajectory at the parallax slot (C25).
+# a_1/(D_S * theta_E), enters the trajectory at the parallax slot (C5.2).
 orbit:
   - name: "S"
     primary:   ["Source"]

@@ -1874,7 +1874,7 @@ class Star(Component):
             self.manifest.setdefault("distance", None)
 
         # The proper motion relative to Sgr A* (mulensing/conventions.md
-        # C31): derived from the absolute pm and the star's position, so a
+        # C8.7): derived from the absolute pm and the star's position, so a
         # pm quoted against the bulge (OGLE/KMT relative astrometry) is
         # written on THIS parameter and never silently read as absolute, and
         # results report both frames.  Declared only where the frame means

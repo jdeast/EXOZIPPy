@@ -137,7 +137,7 @@ class Lens(Component):
         self._primary_source_ndx = int(src_bodies[0][1])
         n_sources = len(src_bodies)
 
-        # Lens orbital motion (C24) is a property of the ORBIT a companion
+        # Lens orbital motion (C5.1) is a property of the ORBIT a companion
         # moves on: its `orbit:` key names an orbit block, and that orbit's
         # `type:` decides the mode -- keplerian derives s(t)/alpha(t) from
         # its elements, uniform_rotation supplies the rates ds_dt/dalpha_dt.  The
@@ -175,7 +175,7 @@ class Lens(Component):
                 raise NotImplementedError(
                     f"lens.{j + 1}: orbit {ref!r} is type: {t}; a lens "
                     f"companion moves on a keplerian, a uniform_rotation "
-                    f"(constant ds_dt, dalpha_dt; conventions.md C24) or a "
+                    f"(constant ds_dt, dalpha_dt; conventions.md C5.1) or a "
                     f"constant_velocity (the straight line those rates start "
                     f"at t0_par) orbit; the backends take no relative "
                     f"acceleration."
@@ -184,7 +184,7 @@ class Lens(Component):
                 # A keplerian orbit gives its COMPANION GROUP's position
                 # relative to its PRIMARY GROUP, which is companion j's
                 # (s_j, alpha_j) -- defined relative to the lens primary
-                # (C15) -- only when the groups are exactly [primary] and
+                # (C4.4) -- only when the groups are exactly [primary] and
                 # [companion j].  Anything else is a hierarchical system
                 # (8.6.33 phase 2) and would silently give the wrong
                 # geometry.  A uniform_rotation orbit only holds rates of (s_j,
@@ -304,7 +304,7 @@ class Lens(Component):
 
         Companion slot j is LENS ELEMENT j+1; element 0, the masked
         primary, has no s.  A keplerian-mode companion has no log_s (s is
-        derived from the orbit, C24), so a bound there stays a soft barrier
+        derived from the orbit, C5.1), so a bound there stays a soft barrier
         on s and is not translated.
         """
         n = self.n_elements
@@ -382,7 +382,7 @@ class Lens(Component):
                     "The orbit instance (name or index) THIS companion moves "
                     "on, mirroring astrometryinstrument's rel-mode "
                     "vocabulary; absent = a static s/alpha.  The orbit's "
-                    "type decides the motion (conventions.md C24): "
+                    "type decides the motion (conventions.md C5.1): "
                     "'keplerian' drives s(t)/alpha(t) from its elements with "
                     "NO new free parameters; 'uniform_rotation' expands about "
                     "t0_par "
@@ -513,7 +513,7 @@ class Lens(Component):
             up = self.config_manager.user_params
             for j in range(self.n_companions):
                 if self.companion_motion[j] == "keplerian":
-                    continue  # alpha is derived from the orbit (C24)
+                    continue  # alpha is derived from the orbit (C5.1)
                 elem = j + 1
                 ca_entry = user_entry(up, f"lens.{elem}.xalpha") or {}
                 sa_entry = user_entry(up, f"lens.{elem}.yalpha") or {}
@@ -621,7 +621,7 @@ class Lens(Component):
             table = {
                 "primary": {},
                 "companion": dict(static_geom),
-                # Uniformly rotating lens (C24): the companion's orbit is
+                # Uniformly rotating lens (C5.1): the companion's orbit is
                 # type: uniform_rotation, whose rates ds_dt/dalpha_dt (orbit
                 # parameters, anchored at t0_par -- the parallax anchor, one
                 # epoch is what makes the two effects composable) move the
@@ -634,7 +634,7 @@ class Lens(Component):
                     # a reported lower bound, checked post-fit.
                     "period_min": "default",
                 },
-                # keplerian mode (C24): NO sampled geometry coordinates at
+                # keplerian mode (C5.1): NO sampled geometry coordinates at
                 # all -- s and alpha are DERIVED from the referenced orbit
                 # (evaluated at t0_par for the reported values; the
                 # per-epoch series goes to the backends via
@@ -888,7 +888,7 @@ class Lens(Component):
             if m in LENS_TAYLOR_TYPES
         ]
         if linear:
-            # The bound-orbit rope for the linear rates (C24; Skowron A19):
+            # The bound-orbit rope for the linear rates (C5.1; Skowron A19):
             # ONE LENS ORBIT, ONE BOUND (review 8.6.18) -- so one bound per
             # linearly moving companion, each on its own element (review
             # 8.6.33), never on element 0, whose pinned bookkeeping value
