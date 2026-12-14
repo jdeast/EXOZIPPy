@@ -15,7 +15,7 @@ import pytest
 import yaml
 from astropy.table import Table
 
-from exozippy.utilities import getdata, mkticsed
+from exozippy.utilities import getdata, getroman, mkticsed
 from exozippy.utilities import prepplanet as pp
 
 FIX = Path(__file__).parent / "fixtures" / "gaia_dr4"
@@ -208,6 +208,13 @@ def offline(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mkticsed, "mkticsed", fake_mkticsed)
     monkeypatch.setattr(getdata, "run", fake_run)
+    # The Roman step always runs; offline, the star is outside the footprint.
+    calls["roman"] = []
+    monkeypatch.setattr(
+        getroman,
+        "search",
+        lambda ra, dec, **kw: calls["roman"].append((ra, dec)) or [],
+    )
     monkeypatch.setattr(
         pp,
         "exofop_target",
@@ -372,7 +379,11 @@ def test_toi585_gets_toi_and_nss_starts_and_a_joint_starter_fit(
     assert '# - name: "GaiaDR4_BP"' in fit_text
     assert "6 of 101 epochs in a predicted transit window" in fit_text
     assert any("epoch astrometry" in m for m in rep.missed)
-    assert calls == {"mkticsed": 1, "getdata": 1}
+    assert calls == {
+        "mkticsed": 1,
+        "getdata": 1,
+        "roman": [(134.373, -39.778)],
+    }
 
 
 def test_a_second_run_is_idempotent(offline, tmp_path):
@@ -729,3 +740,56 @@ def test_a_kept_fit_without_the_instance_comments_the_start_out(
     assert "the fit config declares no rvinstrument.GaiaRVS" in text
     assert "orbit.b.period" not in params  # no orbit block either
     assert "planet.b.p" in params
+
+
+def test_the_roman_position_prefers_dr4_then_dr3_then_the_tic():
+    """Given DR4, DR3 and TIC positions, when the Roman lookup position is
+    chosen, then DR4 (at its ref_epoch, with its proper motion) wins, DR3
+    is asked only without DR4, and the TIC position (J2000, no proper
+    motion) is the last resort."""
+    dr4 = {
+        "ra": 10.0,
+        "dec": -5.0,
+        "pmra": 1.0,
+        "pmdec": 2.0,
+        "ref_epoch": 2017.5,
+    }
+    dr3 = {"ra": 10.1, "dec": -5.1, "pmra": 3.0, "pmdec": 4.0}
+    asked = []
+
+    def dr3_fn():
+        asked.append(1)
+        return dr3
+
+    assert pp.roman_position(dr4, dr3_fn, {"ra": 1, "dec": 2}) == (
+        10.0,
+        -5.0,
+        (1.0, 2.0),
+        2017.5,
+    )
+    assert asked == []
+    assert pp.roman_position(None, dr3_fn, None) == (
+        10.1,
+        -5.1,
+        (3.0, 4.0),
+        2016.0,
+    )
+    assert pp.roman_position(None, lambda: None, {"ra": 1.0, "dec": 2.0}) == (
+        1.0,
+        2.0,
+        None,
+        2000.0,
+    )
+    assert pp.roman_position(None, lambda: None, None) is None
+
+
+def test_prepplanet_always_checks_the_roman_footprint(offline, tmp_path):
+    calls, toi = offline
+    pp.prepplanet(
+        "TOI-585",
+        path=tmp_path / "t",
+        toi_table=toi,
+        archive=FakeArchive(),
+        lightcurves=False,
+    )
+    assert len(calls["roman"]) == 1
