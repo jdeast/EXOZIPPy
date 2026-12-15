@@ -160,7 +160,7 @@ RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
         # models/NextGen/bc_tables.py (fetched per facility on first use,
         # via components/sed/bc_grid.py).
         "nextgen_bc_tables": ZenodoRecord(
-            record_id=24502316,
+            record_id=25220245,
             concept_record_id=23074950,
             title="Bolometric Correction Grids for EXOZIPPy",
             creators=("Eastman, Jason", "Sandhaus, Phoebe"),
@@ -168,52 +168,52 @@ RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
             files=_pins(
                 {
                     "2MASS.bc.parquet": (
-                        4569353,
-                        "e1652abdc37fdaa0d5184082c934d556",
+                        4657662,
+                        "e107d9083fa1e835fbd8d13db51fc930",
                     ),
                     "DECam.bc.parquet": (
-                        7633956,
-                        "d1de7d2982f3d063d30e4c61f9158d4d",
+                        7637171,
+                        "edb88bcea550ba869f97cf015c6e4aad",
                     ),
                     "Euclid.bc.parquet": (
-                        6041200,
-                        "62024fc0e1c50282d6c7f4316ded6514",
+                        6146526,
+                        "5edc51191582bd958b9d5ac03293b1e9",
                     ),
                     "GAIA.bc.parquet": (
-                        8980305,
-                        "2cc2d287845c545311d3603d9d8e7ca1",
+                        9190688,
+                        "a2549c1a2b4e06e749be20c8fda72ebb",
                     ),
                     "GALEX.bc.parquet": (
-                        3099515,
-                        "312aa5c70cb4af590f4c3ea72c7c2a2f",
+                        3172554,
+                        "989cd4b509c765f0eeeb7bc51b61530a",
                     ),
                     "Gemini.bc.parquet": (
-                        3099750,
-                        "338a0e5c881dbc74c90178f1e6877484",
+                        3183670,
+                        "fc282c27d8e16f0327c46dbaa71d3024",
                     ),
                     "Generic.bc.parquet": (
-                        26620455,
-                        "8be88a528f8c44cfef3938fbb3fe8aca",
+                        27097640,
+                        "bae2d90221e86d72fe7d18682e24e83d",
                     ),
                     "HST.bc.parquet": (
-                        16714152,
-                        "e15b38a7954be5965bd7aa4308d793d6",
+                        16721880,
+                        "853e94691ae34dfa2e28f2f3f2de8c87",
                     ),
                     "Keck.bc.parquet": (
-                        7509518,
-                        "63cba00fba46704f3bc8f8441793c648",
+                        7651977,
+                        "60a809d4f9cd87ae3df4f3e2d5370f5a",
                     ),
                     "Kepler.bc.parquet": (
-                        1629395,
-                        "606e467e3c667fe9dbc0c3bd8fa26e08",
+                        1678086,
+                        "a6c76b802266415a7b14c198c924ac06",
                     ),
                     "MANIFEST.txt": (
                         1285,
-                        "8c65d179e6c6c24e33bb0321bf76739c",
+                        "90e6948028e5f3f405629b7289748138",
                     ),
                     "MOA.bc.parquet": (
-                        1676007,
-                        "3d79808e26f102186d775261ef34a1c8",
+                        1676215,
+                        "5943fc83a7ca05b4a5ea8c696af9c90f",
                     ),
                     "NextGen.fbol.parquet": (
                         155502,
@@ -224,111 +224,142 @@ RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
                         "329bf1f6472232aac6a99cd1030d206f",
                     ),
                     "PAN-STARRS.bc.parquet": (
-                        6039010,
-                        "1c76d5b1521cd837f02d55b9dfc91751",
+                        6124442,
+                        "302bcb4f70f535565f4dc1d5e973760e",
                     ),
                     "Roman.bc.parquet": (
-                        11919432,
-                        "991c29ea7d093b6a00dba3b2b2d01f6d",
+                        12124062,
+                        "2835365b7e05d637a057d8ed1fa0a96f",
                     ),
                     "SLOAN.bc.parquet": (
-                        7509081,
-                        "51b6c69b2ff514c9c8a27568197c14d1",
+                        7627940,
+                        "544ff3787bf8c53a22b62f19eeffa1c0",
                     ),
                     "Spitzer.bc.parquet": (
-                        1676029,
-                        "348c1cb2ec201be2f7587c72de974434",
+                        1676249,
+                        "53099f20ea893d085662e601e462a582",
                     ),
                     "TESS.bc.parquet": (
-                        1629230,
-                        "3dd067c5d3fda3b763eab4e19e360784",
+                        1668835,
+                        "9dfb9fc635b3fe00fa4527e0e7e0b01e",
                     ),
                     "TYCHO.bc.parquet": (
-                        8979781,
-                        "2de0966f5e079f2da7895f9d53169473",
+                        9157485,
+                        "ed3ea5e7af491a713f4984f5d82c26b1",
                     ),
                     "UKIRT.bc.parquet": (
-                        1676013,
-                        "2c27deca8fd0c6ef467305e98295fdbe",
+                        1676233,
+                        "4cca5443ceaa221234efe2236806f156",
                     ),
                     "VISTA.bc.parquet": (
-                        7635878,
-                        "94efb16c0d4f9f3eb33a0caaf4278f67",
+                        7639094,
+                        "8314f4812828a7fe7250787708b880c2",
                     ),
                     "WISE.bc.parquet": (
-                        6039244,
-                        "a33bed3bf859c6648d5874573ddcc6b9",
+                        6146459,
+                        "be75bf46c29d0a0d39b113fbf79cc28b",
                     ),
                 }
             ),
             superseded=MappingProxyType(
                 {
                     "2MASS.bc.parquet": (
+                        "e1652abdc37fdaa0d5184082c934d556",
                         "df84dc4426a1b29e7eceebb55d798c08",
                         "41ff8f2f6e9a1b88f3f085f128dfcc2a",
                     ),
-                    "DECam.bc.parquet": ("70125ddd529509a919dbd8e581b581fa",),
+                    "DECam.bc.parquet": (
+                        "d1de7d2982f3d063d30e4c61f9158d4d",
+                        "70125ddd529509a919dbd8e581b581fa",
+                    ),
                     "Euclid.bc.parquet": (
+                        "62024fc0e1c50282d6c7f4316ded6514",
                         "bdb1ae5800983b1e0d5c409fbe626bef",
                         "cc8ab258863d077a7b9aec4b57fbf927",
                         "44925baf29ad0d1d4d3cedd4d45abc07",
                     ),
                     "GAIA.bc.parquet": (
+                        "2cc2d287845c545311d3603d9d8e7ca1",
                         "0c9654322c0d31ea8fa79a8dee7a3093",
                         "073dcf7acbd6195478954cc13a9fd742",
                     ),
                     "GALEX.bc.parquet": (
+                        "312aa5c70cb4af590f4c3ea72c7c2a2f",
                         "d2e5d6ff3d9684d5a9bcf95ff3e56221",
                         "e5f774a917144a0c942ea65e2a613b11",
                     ),
                     "Gemini.bc.parquet": (
+                        "338a0e5c881dbc74c90178f1e6877484",
                         "efae58a2bd2ec304f096279749bdec37",
                         "73e689d4edafe76052f29f16e5ee9d52",
                     ),
                     "Generic.bc.parquet": (
+                        "8be88a528f8c44cfef3938fbb3fe8aca",
                         "a652a7f764e5e59666cdc04fc8cfe866",
                         "4e067a46d646edd2991141f5a3cdd728",
                     ),
-                    "HST.bc.parquet": ("e3d1aa595ddaed04abd3864f5428d5ac",),
+                    "HST.bc.parquet": (
+                        "e15b38a7954be5965bd7aa4308d793d6",
+                        "e3d1aa595ddaed04abd3864f5428d5ac",
+                    ),
                     "Keck.bc.parquet": (
+                        "63cba00fba46704f3bc8f8441793c648",
                         "73ac7988b7b485955190ce43f62151af",
                         "7b0be59aef0304dcc68b03a7831b7b85",
                     ),
                     "Kepler.bc.parquet": (
+                        "606e467e3c667fe9dbc0c3bd8fa26e08",
                         "6e506f9f70df6480522cc84842a55773",
                         "9b21575a77dd737b6f0fa4d43c00b52d",
                     ),
                     "MANIFEST.txt": (
+                        "8c65d179e6c6c24e33bb0321bf76739c",
                         "10c38a1260e0b7c05169e47d62a57ccd",
                         "17928a49ba335de1754341dae2ab9b74",
                     ),
-                    "MOA.bc.parquet": ("6626f019e4bfea76729c99742d2125bd",),
+                    "MOA.bc.parquet": (
+                        "3d79808e26f102186d775261ef34a1c8",
+                        "6626f019e4bfea76729c99742d2125bd",
+                    ),
                     "PAN-STARRS.bc.parquet": (
+                        "1c76d5b1521cd837f02d55b9dfc91751",
                         "99051cdc9a0aedbdcdfb73ed97026916",
                         "8f5d5a4c24ad21a93028b52e4414e1ab",
                     ),
                     "Roman.bc.parquet": (
+                        "991c29ea7d093b6a00dba3b2b2d01f6d",
                         "e573360c53ad4d8bfd2df39973e208df",
                         "5e431ef09b0a65a4471f6598f7f7cdae",
                     ),
                     "SLOAN.bc.parquet": (
+                        "51b6c69b2ff514c9c8a27568197c14d1",
                         "de6cccbd1aa0d3369d917c1169e6212d",
                         "95c997b768f763faf51ed41305ff2dcb",
                     ),
                     "Spitzer.bc.parquet": (
+                        "348c1cb2ec201be2f7587c72de974434",
                         "b8be7a6b8eafc0c032c1e3a76a162d52",
                     ),
                     "TESS.bc.parquet": (
+                        "3dd067c5d3fda3b763eab4e19e360784",
                         "a5d1b015f0defe7fd36162cd23834c71",
                         "af9cabbe4018da49e57ccf88c48072ca",
                     ),
                     "TYCHO.bc.parquet": (
+                        "2de0966f5e079f2da7895f9d53169473",
                         "5fe4ed31af26dc765d84d5dfef8ed4cd",
                         "6cbe366d4c185da85d9ab399d609b517",
                     ),
-                    "UKIRT.bc.parquet": ("c030d83c8f74dcba384523551b00ddf4",),
-                    "VISTA.bc.parquet": ("db43d98f986e61339d60241a3cb8814c",),
+                    "UKIRT.bc.parquet": (
+                        "2c27deca8fd0c6ef467305e98295fdbe",
+                        "c030d83c8f74dcba384523551b00ddf4",
+                    ),
+                    "VISTA.bc.parquet": (
+                        "94efb16c0d4f9f3eb33a0caaf4278f67",
+                        "db43d98f986e61339d60241a3cb8814c",
+                    ),
                     "WISE.bc.parquet": (
+                        "a33bed3bf859c6648d5874573ddcc6b9",
                         "8d48b1c02b733f10c0e77d49f246372e",
                         "7738d148d3dd9e0a37c84720d3737614",
                     ),
@@ -577,7 +608,7 @@ RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
         # Consumer: models/PHOENIX/ld_tables.py (fetched per facility on first
         # use, via components/band/ldgrid.py).
         "phoenix_ld_tables": ZenodoRecord(
-            record_id=23522329,
+            record_id=25220296,
             concept_record_id=23522328,
             title=(
                 "Limb-Darkening Coefficient Grids for EXOZIPPy from PHOENIX "
@@ -588,111 +619,234 @@ RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
             files=_pins(
                 {
                     "2MASS.linear.ld.parquet": (
-                        4379980,
+                        4382986,
+                        "e1ddbb874743cff18e31c2c894f12ae1",
+                    ),
+                    "2MASS.quadratic.ld.parquet": (
+                        8593989,
+                        "1a8d545a2c18de1f6930d450e03b5eaa",
+                    ),
+                    "DECam.linear.ld.parquet": (
+                        7189694,
+                        "6fd59c0c550add47f2ff3a1944b44349",
+                    ),
+                    "DECam.quadratic.ld.parquet": (
+                        14207932,
+                        "82ca968aa22536c3632686e81a623d36",
+                    ),
+                    "Euclid.linear.ld.parquet": (
+                        5786346,
+                        "1318d3c2709bea04081ae01e1cc10d14",
+                    ),
+                    "Euclid.quadratic.ld.parquet": (
+                        11400971,
+                        "f5d883e1f0288b44aab3c34b29731771",
+                    ),
+                    "GAIA.linear.ld.parquet": (
+                        8594115,
+                        "a2f884908f1d1a99ff86f729cd53df3f",
+                    ),
+                    "GAIA.quadratic.ld.parquet": (
+                        17017066,
+                        "6f976ef3f5f2f3ebe88021a6352e821e",
+                    ),
+                    "GALEX.linear.ld.parquet": (
+                        2979684,
+                        "b442e2e983506021e8302adf8f788406",
+                    ),
+                    "GALEX.quadratic.ld.parquet": (
+                        5787170,
+                        "9dd4e57825acba94ca12436f447d4949",
+                    ),
+                    "Gemini.linear.ld.parquet": (
+                        2979905,
+                        "663ca00beda6b5fb95845f36863261cd",
+                    ),
+                    "Gemini.quadratic.ld.parquet": (
+                        5787608,
+                        "2d4494612b177f7fb1ca95a082263e52",
+                    ),
+                    "Generic.linear.ld.parquet": (
+                        24031865,
+                        "7e750ba0d8a32a0e904cc9187bf861b0",
+                    ),
+                    "Generic.quadratic.ld.parquet": (
+                        47895469,
+                        "048d904a095c41b1f00129043682d2f4",
+                    ),
+                    "HST.linear.ld.parquet": (
+                        15612494,
+                        "3dd6ee4859d243f0d6e7c9609121c09c",
+                    ),
+                    "HST.quadratic.ld.parquet": (
+                        31055177,
+                        "6bc14e3eb98c424db3fb963ec4bffd8f",
+                    ),
+                    "Keck.linear.ld.parquet": (
+                        7189961,
+                        "e98562d5e0bc2c73ee5181dd906d4c92",
+                    ),
+                    "Keck.quadratic.ld.parquet": (
+                        14208490,
+                        "c3da209dced4df7aa3bae0407265ba79",
+                    ),
+                    "Kepler.linear.ld.parquet": (
+                        1576173,
+                        "e53965024f8969c74ea877aa52ce2574",
+                    ),
+                    "Kepler.quadratic.ld.parquet": (
+                        2979982,
+                        "2f05f45fa54a1f25d6d615b6667196cf",
+                    ),
+                    "MANIFEST.txt": (
+                        2414,
+                        "82594a7726c214a426b9554daedd6708",
+                    ),
+                    "MOA.linear.ld.parquet": (
+                        1576117,
+                        "9a06787cd2f5bb659cd4841f460fa9af",
+                    ),
+                    "MOA.quadratic.ld.parquet": (
+                        2979885,
+                        "460a13918e6723a652485e892b43692f",
+                    ),
+                    "PAN-STARRS.linear.ld.parquet": (
+                        5786066,
+                        "0fb1ee8b445416dfa44c19fb05bdc1ba",
+                    ),
+                    "PAN-STARRS.quadratic.ld.parquet": (
+                        11400395,
+                        "e3247c74c8c2441cf88f7835455dd0c5",
+                    ),
+                    "Roman.linear.ld.parquet": (
+                        11400139,
+                        "5b541322f64308c9acf3f14f5c765296",
+                    ),
+                    "Roman.quadratic.ld.parquet": (
+                        22629675,
+                        "00a0d0a69814140264e412247b3db6ff",
+                    ),
+                    "SLOAN.linear.ld.parquet": (
+                        7189546,
+                        "4a6cd8babbd89d7a00f32ef55d1b94b4",
+                    ),
+                    "SLOAN.quadratic.ld.parquet": (
+                        14207638,
+                        "be8fe5faf1a16d7161b63420ad4bb318",
+                    ),
+                    "TESS.linear.ld.parquet": (
+                        1576005,
+                        "492f06ad839c2cf7e784226b2ffdb031",
+                    ),
+                    "TESS.quadratic.ld.parquet": (
+                        2979665,
+                        "100d9749c963dd75017337ad11f4e0c3",
+                    ),
+                    "TYCHO.linear.ld.parquet": (
+                        8593629,
+                        "d3cfc527d07a0d0719aded04cc0fec03",
+                    ),
+                    "TYCHO.quadratic.ld.parquet": (
+                        17016083,
+                        "ec96656a701d001bb9adb889fdac57be",
+                    ),
+                    "UKIRT.linear.ld.parquet": (
+                        1576132,
+                        "e023a442327552220c97507c20ac7ba7",
+                    ),
+                    "UKIRT.quadratic.ld.parquet": (
+                        2979907,
+                        "97114a905acdbfcb1c9a9c62675fcb50",
+                    ),
+                    "VISTA.linear.ld.parquet": (
+                        7189786,
+                        "d3f5c3878127c3e20da1b5da18987947",
+                    ),
+                    "VISTA.quadratic.ld.parquet": (
+                        14208142,
+                        "6e4abea2f4ebded62e98e272d32f18f2",
+                    ),
+                }
+            ),
+            superseded=MappingProxyType(
+                {
+                    "2MASS.linear.ld.parquet": (
                         "21f4e2538bf4bbce2928aec56e917741",
                     ),
                     "2MASS.quadratic.ld.parquet": (
-                        8588726,
                         "296aa5cb0d281444eb28275048abfb89",
                     ),
                     "Euclid.linear.ld.parquet": (
-                        4379856,
                         "5fb73f507c65bd971bd0c2dc67079150",
                     ),
                     "Euclid.quadratic.ld.parquet": (
-                        8588489,
                         "7ff5482bd898193d6a176a5e082efc84",
                     ),
                     "GAIA.linear.ld.parquet": (
-                        8588853,
                         "deca6a3b4053d7ccfd37fe1973a285de",
                     ),
                     "GAIA.quadratic.ld.parquet": (
-                        17007304,
                         "713c3ebed2d42b20657b8c3f77f6359a",
                     ),
                     "GALEX.linear.ld.parquet": (
-                        2977439,
                         "71831d82908afb447ba4e33a3e3bbf24",
                     ),
                     "GALEX.quadratic.ld.parquet": (
-                        5783416,
                         "3965b4110a68026dac0cfab7859df74f",
                     ),
                     "Gemini.linear.ld.parquet": (
-                        2977659,
                         "0f66ea266b3ca2765c7fe87d807a25e1",
                     ),
                     "Gemini.quadratic.ld.parquet": (
-                        5783855,
                         "9e99d2f2a0f9c2c84ec2b5a22e4e6519",
                     ),
                     "Generic.linear.ld.parquet": (
-                        24018332,
                         "7a55091e866c777bfd97e79ab2231495",
                     ),
                     "Generic.quadratic.ld.parquet": (
-                        47869168,
                         "189d6572238d56da02fa9488b39ceecc",
                     ),
                     "Keck.linear.ld.parquet": (
-                        7185462,
                         "2dfc6816257fcd08a26d4a70e47341a0",
                     ),
                     "Keck.quadratic.ld.parquet": (
-                        14200232,
                         "68c814123f9dac4daab53e594c233454",
                     ),
                     "Kepler.linear.ld.parquet": (
-                        1574677,
                         "1e796c4856682617f4b573ad967c6b6f",
                     ),
                     "Kepler.quadratic.ld.parquet": (
-                        2977736,
                         "397160f55c09ed885f68a08c8fe6f7bc",
                     ),
-                    "MANIFEST.txt": (
-                        1752,
-                        "e6ea1b84b2bffc130a221ce5f5828ffe",
-                    ),
+                    "MANIFEST.txt": ("e6ea1b84b2bffc130a221ce5f5828ffe",),
                     "PAN-STARRS.linear.ld.parquet": (
-                        5782300,
                         "483b69c42f674b3f32e7ad527aa0fb8f",
                     ),
                     "PAN-STARRS.quadratic.ld.parquet": (
-                        11393637,
                         "269333e4d72efec6163d66bc95dd23ad",
                     ),
                     "Roman.linear.ld.parquet": (
-                        11393383,
                         "fcec5bb65614f95349c6e0518df062aa",
                     ),
                     "Roman.quadratic.ld.parquet": (
-                        22616905,
                         "4d85c928a14197b2975f05018f241244",
                     ),
                     "SLOAN.linear.ld.parquet": (
-                        7185032,
                         "7106885ec766b6f9b157fe337e5e6f56",
                     ),
                     "SLOAN.quadratic.ld.parquet": (
-                        14199381,
                         "cee9b7a234d1326f98965cab6700c94f",
                     ),
                     "TESS.linear.ld.parquet": (
-                        1574509,
                         "28adb44377b3591c36138f024ab84bfe",
                     ),
                     "TESS.quadratic.ld.parquet": (
-                        2977405,
                         "7788e5f2e2902fbac2745eeb25aa3f4d",
                     ),
                     "TYCHO.linear.ld.parquet": (
-                        8588367,
                         "d345f87bee6732f903d3cd79c7192512",
                     ),
                     "TYCHO.quadratic.ld.parquet": (
-                        17006318,
                         "be724e28358cc2fe78b26035391677bd",
                     ),
                 }
@@ -828,6 +982,96 @@ RECORDS: Mapping[str, ZenodoRecord] = MappingProxyType(
                 }
             ),
         ),
+        "phoenix_bc_tables": ZenodoRecord(
+            record_id=25222594,
+            concept_record_id=25222593,
+            title=(
+                "Bolometric Correction Grids for EXOZIPPy from PHOENIX-ACES "
+                "spectra"
+            ),
+            creators=("Eastman, Jason", "Sandhaus, Phoebe"),
+            citation_key=None,
+            files=_pins(
+                {
+                    "2MASS.bc.parquet": (
+                        4384126,
+                        "860f3fed6b8bb3d13e844e3252150070",
+                    ),
+                    "DECam.bc.parquet": (
+                        7191725,
+                        "2d576950a18d8dd99c71080cdeca82a9",
+                    ),
+                    "Euclid.bc.parquet": (
+                        5787938,
+                        "0a0913b58a4293869cb1cbadcda3b579",
+                    ),
+                    "GAIA.bc.parquet": (
+                        8596591,
+                        "4c2206d0417175dc8c6e2d02e4f911bb",
+                    ),
+                    "GALEX.bc.parquet": (
+                        2980429,
+                        "14f905b6000454cea11c3451be9356f7",
+                    ),
+                    "Gemini.bc.parquet": (
+                        2980649,
+                        "c94a3a952ddceed0fddfa430b3d49d04",
+                    ),
+                    "Generic.bc.parquet": (
+                        24039093,
+                        "d07a781c4d1e0fbc014c2f51afc9ef24",
+                    ),
+                    "HST.bc.parquet": (
+                        15617122,
+                        "ac381ef00e442a53dc6e9edfde478c4c",
+                    ),
+                    "Keck.bc.parquet": (
+                        7191995,
+                        "5534feaf7578767af754ce91f9d11d09",
+                    ),
+                    "Kepler.bc.parquet": (
+                        1576474,
+                        "d831ce97a43e13c7348df62657abe023",
+                    ),
+                    "MANIFEST.txt": (
+                        1050,
+                        "31d06e9e1bbf7f8f8c5dcb0804cc9592",
+                    ),
+                    "MOA.bc.parquet": (
+                        1576427,
+                        "78ea057f37425104364fc20e0268683b",
+                    ),
+                    "PAN-STARRS.bc.parquet": (
+                        5787670,
+                        "427b6dabd51b5fc703963c68e5cf8461",
+                    ),
+                    "Roman.bc.parquet": (
+                        11403475,
+                        "708fc161a20fb1d365a57d7184067648",
+                    ),
+                    "SLOAN.bc.parquet": (
+                        7191578,
+                        "d8483fc59b29e19367c6123e448ee9b4",
+                    ),
+                    "TESS.bc.parquet": (
+                        1576319,
+                        "4088207de9fa7379a303e1c4df4d64c9",
+                    ),
+                    "TYCHO.bc.parquet": (
+                        8596094,
+                        "49c035a356923036b0fa89ab8c11627e",
+                    ),
+                    "UKIRT.bc.parquet": (
+                        1576433,
+                        "e8312e16707110dcb3835fcfbf508998",
+                    ),
+                    "VISTA.bc.parquet": (
+                        7191836,
+                        "716181e6b302ab892d2141629b0cc647",
+                    ),
+                }
+            ),
+        ),
     }
 )
 
@@ -858,15 +1102,7 @@ ON_DEMAND: frozenset[str] = frozenset(
 # its line here and name its owner in OWNERS.  A name may not be in both
 # (tests/test_zenodo_assets.py), so the registry cannot keep calling a
 # published record pending.
-PENDING: Mapping[str, str] = MappingProxyType(
-    {
-        "phoenix_bc_tables": (
-            "the PHOENIX-ACES bolometric-correction tables, generated by "
-            "`python -m exozippy.models.PHOENIX.generate_PHOENIX_LD_Tables "
-            "--products bc` (models/PHOENIX/README.md)"
-        ),
-    }
-)
+PENDING: Mapping[str, str] = MappingProxyType({})
 
 
 class RecordPendingError(LookupError):
@@ -888,6 +1124,7 @@ OWNERS: Mapping[str, str] = MappingProxyType(
         "mist_eep_grids": "exozippy.models.MIST.eep_grid",
         "claret_ld_tables": "exozippy.models.Claret.claret_tables",
         "phoenix_ld_tables": "exozippy.models.PHOENIX.ld_tables",
+        "phoenix_bc_tables": "exozippy.models.PHOENIX.bc_tables",
         "nextgen_spectra_r20000": "exozippy.models.NextGen.bc_synthesis",
         "nextgen_runtime_spectra": "exozippy.models.NextGen.runtime_spectra",
         "zelakiewicz2025_ukirt_extinction": "exozippy.utilities.mkdust",

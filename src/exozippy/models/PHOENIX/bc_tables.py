@@ -13,10 +13,10 @@ every failure a RuntimeError naming the file, the record and the way out
 (never a FileNotFoundError, which the SED reads as "this model has no
 tables").
 
-Until the record is published it is PENDING in the registry, and asking
-for a table raises saying so.  Tables generated locally are used through
-an explicit ``model_root:`` (a tree holding ``PHOENIX/BCs/``), which is
-never fetched into.
+Were the record PENDING in the registry (as it was before its first
+version), asking for a table would raise saying so.  Tables generated
+locally are used through an explicit ``model_root:`` (a tree holding
+``PHOENIX/BCs/``), which is never fetched into.
 
     exozippy-fetch-phoenix-bc-tables     # every table, for offline use
 """

@@ -188,7 +188,7 @@ version: at (4000, 0.5) V -0.894 / -0.990 / -1.290 and J 1.601 / 1.606 /
 1.315 for MIST / PHOENIX / NextGen.
 
 The tables are published as Zenodo record `phoenix_bc_tables`
-(`utilities/zenodo_assets.py`, PENDING until it exists) and fetched per
+(`utilities/zenodo_assets.py`) and fetched per
 facility on first use by `bc_tables.py`; `exozippy-fetch-phoenix-bc-tables`
 pre-fetches them. `PHOENIX.magsys.csv` is written by the same run and
 depends only on the filter profiles, so it is tracked and identical, row
