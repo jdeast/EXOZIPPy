@@ -29,15 +29,17 @@ faint against this catalog because the MAST PSF flux is the flux inside
 Coverage is decided first, from the per-filter footprint files (~250 kB
 each): a position outside every footprint never touches the big file.
 
-The catalog has no per-star magnitude error.  The default, 0.05 mag, is
-the paper's floor on its absolute calibration, "no better than ~0.04 mag"
+The catalog has no per-star magnitude error.  The default, 0.05 mag (0.06 in
+F146, below), is the paper's floor on its absolute calibration, "no better than ~0.04 mag"
 and a lower limit for commissioning data (Terry et al. 2026, Section 4.1),
 added in quadrature to the ~0.03 mag visit-to-visit scatter of one star in
 the MAST catalogs.  We measured the scatter between this catalog and the MAST
 catalogs at 16.5-20.5 AB as <~0.05 mag per star, which agrees.  F146 is
 the least certain filter: it is measured with one PSF for all colors, and
 its scatter against the MAST catalogs is 0.044 mag, against 0.010-0.026 in
-the other seven (the paper's Table 4).  Saturated stars carry up to 50%
+the other seven (the paper's Table 4).  That excess, sqrt(0.044**2 -
+0.02**2) ~ 0.04 mag, is added in quadrature to 0.05, so F146's default is
+0.06 (``DEFAULT_ERRS``).  Saturated stars carry up to 50%
 larger errors; getroman writes them as NOT USED.
 """
 
@@ -61,6 +63,8 @@ FILTERS = ("F062", "F087", "F106", "F129", "F146", "F158", "F184", "F213")
 MATCH_ORDER = ("F146", "F213", "F087", "F158", "F129", "F184", "F106", "F062")
 MATCHED = "MATCHED_CAT.parquet"
 DEFAULT_ERR = 0.05
+# F146 also carries its single-PSF color term (module docstring).
+DEFAULT_ERRS = {f: (0.06 if f == "F146" else DEFAULT_ERR) for f in FILTERS}
 DEFAULT_MATCH_RADIUS = 0.06  # arcsec, the catalog's own matching radius
 DEFAULT_WINDOW = 0.3  # mag, first half-width around the prediction
 MAX_WINDOW = 1.2  # mag; beyond this the prediction is not worth trusting
