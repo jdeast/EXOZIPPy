@@ -1,6 +1,6 @@
 """Astrometric microlensing, stage 2: the centroid shift from
 VBMicrolensing's astrox accumulators through ``VBMDirectMagOp(astrometry=True)``
-(conventions.md C30; review 8.10.1).
+(conventions.md C6.2; review 8.10.1).
 
 What is pinned, and against what:
 
@@ -148,7 +148,7 @@ def _op_eval(op, p, times, obs):
     "companions",
     [
         [(1.2, 0.3, np.radians(30.0))],
-        [(0.8, 2.5, np.radians(-110.0))],  # q > 1 is legal (C14)
+        [(0.8, 2.5, np.radians(-110.0))],  # q > 1 is legal (C4.3)
         [(1.2, 0.3, np.radians(30.0)), (0.6, 0.05, np.radians(200.0))],
     ],
 )

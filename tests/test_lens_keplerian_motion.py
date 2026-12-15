@@ -1,5 +1,5 @@
 """
-Lens orbital motion, keplerian mode (conventions.md C24; review 8.6.8
+Lens orbital motion, keplerian mode (conventions.md C5.1; review 8.6.8
 5a/5b).
 
 What is pinned here, and why each pin is the one that matters:
@@ -13,7 +13,7 @@ What is pinned here, and why each pin is the one that matters:
     (Omega -> -Omega, i -> 180 - i; Skowron 5.2) -- so it is pinned
     against a synthetic orbit of KNOWN geometry, never against a fit, and
     NEVER against MulensModel's keplerian branch (which contradicts its
-    own linear mode by a sign; conventions.md section 6).
+    own linear mode by a sign; conventions.md Disagreements section).
   - sign(cos i) is measurable: flipping cos i flips the alpha rotation
     sense -- the one thing lens orbital motion measures that nothing else
     here can (8.6.8).
@@ -156,7 +156,7 @@ def test_alpha_runs_opposite_the_axis_pa(kep_system):
     Given: the keplerian series and the axis PA from get_sky_position
       (whose absolute orientation is pinned first-principles elsewhere),
     When: both are evaluated over an orbital period,
-    Then: alpha(t) == phi_pi - PA_axis(t) at every epoch -- C24's minus,
+    Then: alpha(t) == phi_pi - PA_axis(t) at every epoch -- C5.1's minus,
       the sign that chi2 cannot see.
     """
     system, model = kep_system

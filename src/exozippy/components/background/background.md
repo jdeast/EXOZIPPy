@@ -4,7 +4,7 @@
 star block models, as ONE object per sightline. Read this before giving the blended light
 of a microlensing target any parameter of its own, before adding a prior on the background's
 fluxes or colors, and before letting another component (the SED) read it. Related:
-`src/exozippy/components/mulensing/mulensing.md` ("The blended photocenter moves"), C30 in
+`src/exozippy/components/mulensing/mulensing.md` ("The blended photocenter moves"), C6.3 in
 `src/exozippy/components/mulensing/conventions.md`.
 
 ## What it is, and what it is not

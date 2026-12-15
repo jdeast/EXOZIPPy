@@ -1,4 +1,4 @@
-"""The DC2018 answer key's alpha maps onto ours (conventions.md C22).
+"""The DC2018 answer key's alpha maps onto ours (conventions.md C8.6).
 
     alpha_EXZ = alpha_key + 180 - atan2(sin(phase) cos(inc), cos(phase))
 
@@ -6,7 +6,7 @@ The pairs below are copied from the 2026-10-02 measurement
 (docs/alpha_conventions.md sec 4, produced by
 scripts/dc18_alpha_convention.py): the key's alpha, phase and inc for one
 event, and the alpha the light curve itself prefers at the key's other
-parameters (MulensModel, which is EXOZIPPy's convention, C18).  Copied, not
+parameters (MulensModel, which is EXOZIPPy's convention, C8.2).  Copied, not
 read, so the test does not need the DC2018 data tree.
 """
 
@@ -65,7 +65,7 @@ def test_key_alpha_maps_onto_the_light_curves_own_alpha(common, event):
 
 
 def test_no_global_offset_explains_the_pairs(common):
-    """Why the key was wrongly recorded as unmappable (C22 as first written):
+    """Why the key was wrongly recorded as unmappable (C8.6 as first written):
     the correction theta_axis differs per event, so `fit - key` is not a
     constant.  If this ever concentrated, the mapping above would be
     redundant -- and the pairs would have been mis-copied."""

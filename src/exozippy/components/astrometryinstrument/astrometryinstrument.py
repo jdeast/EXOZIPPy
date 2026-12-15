@@ -41,9 +41,9 @@ Supports three data modes (set per instrument via 'mode' in the config):
          the two components' errors (|corr| < 1).  Being a DIFFERENCE in
          one image it is immune to that image's frame registration, which
          a pair of abs datasets is not.  Modeled as theta_E times the
-         light curve's own trajectory at the observer (C9; the primary
-         offset from the lens center of mass for a binary lens, C12),
-         minus the source's own centroid shift (C30) -- the source is
+         light curve's own trajectory at the observer (C3.2; the primary
+         offset from the lens center of mass for a binary lens, C4.1),
+         minus the source's own centroid shift (C6.1) -- the source is
          measured through its images, the lens is not lensed.  Requires a
          mulensevent and its light curve; the primary source only.
 
@@ -179,11 +179,11 @@ on by default for Hipparcos data fit with another absolute dataset, and
 abscissae of the FAST and NDAC consortia are correlated and are treated as
 independent unless getdata merged them (--hip-merge-consortia).
 
-Astrometric microlensing (conventions.md C30; review 8.10.1 stage 1).  A
+Astrometric microlensing (conventions.md C6.1-C6.3; review 8.10.1 stage 1).  A
 gaia/abs dataset of a microlensing source carries, inside the
 five-parameter model, the point-lens centroid shift of the two images,
 delta_theta = -theta_E * dtheta/(u^2 + 2) (mas; dtheta the lens-minus-
-source separation of C9, so the shift points AWAY from the lens, peaks at
+source separation of C3.2, so the shift points AWAY from the lens, peaks at
 0.354 theta_E at u = sqrt(2) and decays only as theta_E/u -- support for
 years around the event, which is why it lives here and not in an event-
 window add-on).  theta_E enters as a linear amplitude on the trajectory
@@ -1276,7 +1276,7 @@ class AstrometryInstrument(Instrument):
                 "doc": (
                     "gaia/abs/catalog only. Model the astrometric microlensing "
                     "centroid shift of this dataset's star when it is a "
-                    "microlensing source (conventions.md C30): the "
+                    "microlensing source (conventions.md C6.1, C6.3): the "
                     "point-lens shift theta_E*u/(u^2+2) away from the lens, "
                     "diluted by the blend and with the blend's own drag. "
                     "Default true whenever a mulensevent: block exists and "
@@ -1523,7 +1523,7 @@ class AstrometryInstrument(Instrument):
                 ref_ndx = int(system.mulensevent.source_bodies[0][1])
             if mode == "lensrel":
                 # The trajectory is the PRIMARY SOURCE's line of sight, so
-                # the observer is placed toward it (C4); star_ndx plays no
+                # the observer is placed toward it (C2.1); star_ndx plays no
                 # part in this mode.
                 if event is None:
                     raise ValueError(
@@ -2021,7 +2021,7 @@ class AstrometryInstrument(Instrument):
                 self.manifest["fluxfrac"], pinned["overrides"]
             )
 
-        # Astrometric microlensing (conventions.md C30).  Resolved here,
+        # Astrometric microlensing (conventions.md C6.3).  Resolved here,
         # at stage 3, because it needs source.star_map (stage 2) and it
         # declares parameters: the blend photocenter offsets, one pair per
         # LENSED gaia/abs dataset and INACTIVE elsewhere (the fluxfrac
@@ -3025,12 +3025,12 @@ class AstrometryInstrument(Instrument):
         """(dE, dN) in mas of a 'lensrel' dataset: the resolved lens minus
         its source, as one image measures them.
 
-        The lens-minus-source separation is theta_E times C9's trajectory at
+        The lens-minus-source separation is theta_E times C3.2's trajectory at
         the observer (``dev``: its Skowron deviations, as for every other
         consumer of the trajectory), with the luminous primary placed at its
-        offset from the lens center of mass (C12, ``MulensEvent.host_offset``).
+        offset from the lens center of mass (C4.1, ``MulensEvent.host_offset``).
         The source is measured through its images, so its position carries
-        the centroid shift (C30) and the difference loses it; the lens's own
+        the centroid shift (C6.1) and the difference loses it; the lens's own
         light is not lensed.  Neither is diluted by a blend: a resolved pair
         fit separates the two stars, which is the point of the mode.  The
         same trajectory, so the same t_E/pi_E/xallarap; years after the
@@ -3087,7 +3087,7 @@ class AstrometryInstrument(Instrument):
             dE = dE + dE_orb
             dN = dN + dN_orb
 
-        # Astrometric microlensing (C30), last: the shift and the blend
+        # Astrometric microlensing (C6.1, C6.3), last: the shift and the blend
         # drag are both referenced to the SOURCE's own track, which is what
         # (dE, dN) is at this point.
         i = d.get("index")
@@ -3122,7 +3122,7 @@ class AstrometryInstrument(Instrument):
 
     def _apply_lens(self, system, i, t, dev, dE, dN, P_E=None, P_N=None):
         """Add the microlensing centroid shift to the source track (dE, dN)
-        of lensed dataset ``i`` (conventions.md C30).
+        of lensed dataset ``i`` (conventions.md C6.1, C6.3).
 
         ``P_E``/``P_N`` are the parallax factors at ``t`` (the caller's,
         as for the source track); the blend split needs them for its
@@ -3479,7 +3479,7 @@ class AstrometryInstrument(Instrument):
                     dev = None
                     lens_source = getattr(self, "_lens_source", None)
                     if lens_source and lens_source[i] is not None:
-                        # The observer's geocentric deviations (C6) at
+                        # The observer's geocentric deviations (C2.3) at
                         # THIS dataset's epochs, in the frame t0_par
                         # anchors.
                         dev = system.mulensevent.skowron_deviations(
@@ -4600,7 +4600,7 @@ class AstrometryInstrument(Instrument):
             )
         if lensed:
             # The full model of a lensed source: linear + orbit + the
-            # microlensing centroid shift and blend drag (C30).
+            # microlensing centroid shift and blend drag (C6.1, C6.3).
             dE_full, dN_full = self._eval_lensed(system, i, t_dense, vals)
             axL.plot(
                 dE_full,

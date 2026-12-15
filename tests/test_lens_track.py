@@ -2,7 +2,7 @@
 8.10.4; mulensing.md "The lens's position is derived from the source's").
 
 The light curve fixes the lens-minus-source separation at every instant
-(C9), so a lens star carrying absolute astrometry gets DERIVED ra/dec --
+(C3.2), so a lens star carrying absolute astrometry gets DERIVED ra/dec --
 the source's plus mulensevent.lens_offset_e/n -- and the resolved-pair
 observable gets its own mode, 'lensrel'.  Pinned here:
 
@@ -14,7 +14,7 @@ observable gets its own mode, 'lensrel'.  Pinned here:
 3. 'lensrel' equals the lens track minus the source track minus the
    source's centroid shift, and its correlated-error likelihood is the
    bivariate normal.
-4. The binary-lens host offset is C15's primary relative to the center of
+4. The binary-lens host offset is C4.4's primary relative to the center of
    mass, and a binary builds through the `binary` expression.
 5. The galactic model's sight line reads the source when anchored on a
    derived lens.
@@ -160,7 +160,7 @@ def test_lens_track_is_theta_E_times_the_trajectory(pair_system):
     Given the derived lens track and the (unlensed) source track,
     When both are evaluated at epochs from 300 d before the event to 11 yr
       after it, with the observer's own Skowron deviations,
-    Then lens - source == theta_E * dtheta(t) of C9 (the light curve's
+    Then lens - source == theta_E * dtheta(t) of C3.2 (the light curve's
       trajectory at the observer) to 1e-6 mas, and at t_0 the separation is
       theta_E * u_0 -- the derivation is the trajectory, not an
       approximation to it.
@@ -238,12 +238,12 @@ def test_lensrel_is_the_pair_difference_minus_the_centroid_shift(
 
 def test_host_offset_is_C15_primary_about_the_center_of_mass():
     """
-    Given a companion at s (cos alpha, -sin alpha) from the primary on C9's
-      (tau_hat, beta_hat) axes (C15),
+    Given a companion at s (cos alpha, -sin alpha) from the primary on C3.2's
+      (tau_hat, beta_hat) axes (C4.4),
     When host_offset_from_com is evaluated,
     Then the primary sits at -q/(1+q) of that vector from the center of
       mass -- equivalently, at (-s q/(1+q), 0) in the lens-axis frame the
-      Op uses (C12), rotated back by alpha.
+      Op uses (C4.1), rotated back by alpha.
     """
     from exozippy.components.mulensing.physics import host_offset_from_com
 

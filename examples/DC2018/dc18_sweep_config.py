@@ -72,7 +72,7 @@ THE RULES, one line each:
                     |grey|), and a `mu` link plus the fixed Vega offset on the
                     others with 0.02*sqrt(2) on the difference (2026-09-24).
                     Was N(22.0, 0.02) in both bands -- AB centre, and no room
-                    for the C29 grey term.  See the comment at the zeropoint.
+                    for the C7.1 grey term.  See the comment at the zeropoint.
   source.t_0        the observing span of the light curves themselves.
   source.u_0        [-3, 3]: the source was magnified.  A soft barrier
                     rather than hard support, since fitu0te makes u_0
@@ -160,7 +160,7 @@ def ab_minus_vega(filter_name):
 #
 # WE ANCHOR THE COLOUR, NOT EITHER BAND.  Our model integrates a reddened
 # spectrum through the passband; the simulation reddened monochromatically
-# at each filter's effective wavelength (conventions.md C29, demonstrated to
+# at each filter's effective wavelength (conventions.md C7.1, demonstrated to
 # 0.1% on the band ratio and across 293 events).  For a filter as wide as
 # W149 those differ, so NO single av reproduces both simulated band
 # extinctions in our model -- on event 194 the anchors span av = 9.01
@@ -216,7 +216,7 @@ def clump_block():
 
 def clump_priors(a_w149, sig_w149, a_z087, sig_z087):
     """The params-file prior on the clump's colour excess E(Z087 - W149)
-    -- THE ANCHOR (conventions.md C29): the simulation reddened each band
+    -- THE ANCHOR (conventions.md C7.1): the simulation reddened each band
     monochromatically, our model integrates through the passband, so no A_V
     reproduces both band extinctions; the colour leaves a common-mode grey
     term (``c29_grey_budget``) instead of a colour residual.  The two quoted
@@ -236,7 +236,7 @@ def clump_priors(a_w149, sig_w149, a_z087, sig_z087):
 def c29_grey_budget(a_w149, a_z087):
     """The common-mode band-extinction offset our INTEGRATED model carries
     against the simulation's MONOCHROMATIC clump extinctions at the
-    colour-anchored extinction (conventions.md C29) -- the zeropoint's width
+    colour-anchored extinction (conventions.md C7.1) -- the zeropoint's width
     budget, NOT a prior on anything.  Through OUR OWN BC table at the clump
     cell (Teff 4800 K, logg 2.5, solar feh: across 36 cells the anchored
     extinction moves 0.10 rms, by Teff alone)."""
@@ -535,7 +535,7 @@ def build(event, outdir, draws, tune, cores, t_max):
         #       22.0 - (AB - Vega) per band (20.963 W149, 21.501 Z087).  The
         #       first sweep ran 22.0/22.0 and its sources looked 1.04 mag too
         #       faint in W149 and 0.54 mag too red.
-        #   (2) ONE grey term, WIDE.  The C29 convention residual is a
+        #   (2) ONE grey term, WIDE.  The C7.1 convention residual is a
         #       common-mode band-extinction offset (-0.07 mag on 008 to -0.58
         #       on 194; `av_grey`), and the zeropoint is where a grey term
         #       belongs -- but two independent wide priors would admit

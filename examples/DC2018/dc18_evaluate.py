@@ -90,10 +90,10 @@ REMEDY = {
 # information ratio; None for a derived quantity with no bounds of its own.
 # Log coordinates are compared in log space.
 # Compared in ABSOLUTE VALUE.  (u_0, alpha) -> -(u_0, alpha) is EXACT for a
-# static binary with no parallax (conventions.md C23, Skowron Eq. A12), so the
+# static binary with no parallax (conventions.md C4.6, Skowron Eq. A12), so the
 # mirror pair is ONE physical solution, not two modes, and nothing in these
 # data can say which branch the key's sign names.  The key's u_0 maps onto
-# ours by the identity, sign included (C22); folding is about the MIRROR, not
+# ours by the identity, sign included (C8.6); folding is about the MIRROR, not
 # about a convention.  dc18_common.compare_event scores each fit in its own
 # branch (mirror_branch_truth), which for u_0 is numerically this same
 # |u_0| comparison; the mode-aware evaluator did not fold at all until

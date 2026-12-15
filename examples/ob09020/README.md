@@ -49,7 +49,7 @@ measurements.
 
 * Skowron et al. 2011, ApJ 738, 87 (arXiv:1101.3312) -- the light-curve
   solution and the prediction.  Its Appendix A is also the convention
-  EXOZIPPy follows verbatim (`components/mulensing/conventions.md`, C17), so
+  EXOZIPPy follows verbatim (`components/mulensing/conventions.md`, C8.1), so
   its parameters transfer with no transformation.  **The arXiv v1 posting
   and the IOP version of record print different Table 1 values; this
   example references the IOP version** -- see "Which Table 1" below.
@@ -201,7 +201,7 @@ every orbit L1 belongs to.
 
 With the lens companion's `orbit: L` (a keplerian orbit), orbit `L` also drives
 the binary geometry: `s(t) = |delta(t)|` and `alpha(t) = phi_pi - PA(axis)`
-per epoch (conventions.md C24), in Einstein units `a/(D_L theta_E)`.  No
+per epoch (conventions.md C5.1), in Einstein units `a/(D_L theta_E)`.  No
 `i180` hand-holding remains: the sky rotation sense of the binary axis in
 the light curve measures `sign(cos i)`, and the axis orientation measures
 `bigomega` -- both sampled over their full ranges
@@ -250,7 +250,7 @@ one fitted with EXACTLY this model, so its printed values are the referee
 
 A factor 4.4 from the printed rates in the printed labeling, with the wrong
 rotation sense 19x worse -- the sign is decisive, and it agrees with
-`gamma_perp = -dalpha/dt` (Skowron A.4; C24) with no transformation.  Two
+`gamma_perp = -dalpha/dt` (Skowron A.4; C5.1) with no transformation.  Two
 traps this measurement stepped in so the next reader does not have to:
 
 * **Do not mix columns.**  The "full orbit (with priors)" column's
@@ -300,7 +300,7 @@ and are recorded there in full:
    EXOZIPPy's `omega_*`, the primary about the barycenter.)
 4. **`u_0` is seeded POSITIVE, as published.**  Table 1's own note reads
    "All parameters represent positive u_0 solutions ... which is slightly
-   preferred", and Appendix A is EXOZIPPy's convention verbatim (C17), so
+   preferred", and Appendix A is EXOZIPPy's convention verbatim (C8.1), so
    the printed `(u_0 = +0.0613, alpha = +189.08)` transfers with no
    transformation.  The mirror `(u_0, alpha, pi_E_N, gamma_perp) ->
    -(...)` (their Eq. 16) is a distinct, slightly disfavored solution once
@@ -316,7 +316,7 @@ and are recorded there in full:
    Yee branch (`i = 50.58 = 180 - 129.42`, `bigomega = 340.755`; the
    mapping table lives in the params file).  `ob09020.params.yaml` is the
    value of record for `bigomega` -- it is frame-converted against the
-   built model rather than read off Yee's table (C28), so quote it from
+   built model rather than read off Yee's table (C5.5), so quote it from
    there and not from here.  The retired `i180: true` hand-holding and the
    inert commented-out `bigomega` are exactly what review 8.6.8 5e said
    this mode would remove.

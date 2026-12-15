@@ -63,7 +63,7 @@ The three KMT-2019-BLG-1806 fixtures were re-recorded for review 2.9.11
 (the unread lens's barrier lifted).  Every other term is bit-identical.
 
 The ob140939 fixture was re-recorded for the proper-motion frame fix
-(mulensing/conventions.md C31, 2026-10-06): Yee+2015's bulge-relative
+(mulensing/conventions.md C8.7, 2026-10-06): Yee+2015's bulge-relative
 source pm prior moved from the absolute star.Source.pm_ra/pm_dec to the
 derived Sgr-A*-relative pm_ra_sgra/pm_dec_sgra, so the source's absolute
 pm start moved from (-5.31, -0.64) to (-8.43, -6.25) mas/yr.  Every move

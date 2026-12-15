@@ -36,9 +36,9 @@ patch_mulensmodel_method_order()
 
 def _companion_offset(s, alpha_rad):
     """Companion position relative to the primary in the trajectory frame,
-    ``s (cos alpha, -sin alpha)`` (C15).  A separation at or below zero --
+    ``s (cos alpha, -sin alpha)`` (C4.4).  A separation at or below zero --
     a linear orbit's s(t) carried through zero -- puts the companion ON the
-    primary, where the merge (``close_lens_groups``) takes it: the C24
+    primary, where the merge (``close_lens_groups``) takes it: the C5.1
     linear mode defines s(t) only as a separation, and reflecting it to the
     far side would be a convention no one has stated."""
     s = max(s, 0.0)
@@ -412,12 +412,12 @@ def _build_binary_model(
     Param vector: [t_0, u_0, t_E, pi_E_N, pi_E_E] + optional [rho] + [s, q, alpha_deg]
     + optional [ds_dt, dalpha_dt] (with ``orbital_motion=True``; MulensModel's
     LINEAR lens-motion branch, both rates per year and dalpha_dt in deg/yr,
-    anchored at the ``t_0_kep`` given here -- EXOZIPPy passes t0_par, C24/5d).
+    anchored at the ``t_0_kep`` given here -- EXOZIPPy passes t0_par, C5.1/5d).
     Extra trailing elements (u1) are ignored by the builder; LD is applied in perform().
 
     Only the LINEAR branch is ever requested: MulensModel's keplerian lens
     motion contradicts its own linear mode by a sign (conventions.md
-    section 6) and is not used as a reference for anything.
+    Disagreements section) and is not used as a reference for anything.
     """
     mm_params = _base_mm_params(p)
     idx = 5
@@ -605,7 +605,7 @@ class BinaryLensMagOp(_MagOpBase):
             if t_0_kep is None:
                 raise ValueError(
                     "BinaryLensMagOp(orbital_motion=True) needs t_0_kep "
-                    "(EXOZIPPy passes t0_par; C24/5d -- one anchor for the "
+                    "(EXOZIPPy passes t0_par; C5.1/5d -- one anchor for the "
                     "orbital and parallax terms)."
                 )
             # functools.partial of a module-level function stays picklable
@@ -667,7 +667,7 @@ class VBMDirectMagOp(Op):
     parameter safe to key on the band's declared law rather than on a config
     flag of its own.
 
-    ``astrometry=True`` (review 8.10.1 stage 2; conventions.md C30) adds two
+    ``astrometry=True`` (review 8.10.1 stage 2; conventions.md C6.2) adds two
     outputs: the astrometric centroid SHIFT of the images relative to the
     source, ``(dtau, dbeta)`` in Einstein radii on the TRAJECTORY frame's
     ``(tau_hat, beta_hat)`` axes -- the same pair ``MulensEvent.get_trajectory``
@@ -745,7 +745,7 @@ class VBMDirectMagOp(Op):
         self.bandpass = (
             bandpass  # None = no LD; str = u1 (then u2) at the param tail
         )
-        # Lens orbital motion (C24, review 8.6.8 5c): two extra dmatrix
+        # Lens orbital motion (C5.1, review 8.6.8 5c): two extra dmatrix
         # inputs carry the PER-EPOCH geometry of EVERY companion -- S [r_E]
         # and ALPHA [DEG], shape (n_companions, n_epochs), row j companion j
         # (review 8.6.33) -- built in the graph by
@@ -754,7 +754,7 @@ class VBMDirectMagOp(Op):
         # entries (the t0_par values), so the layout and _param_labels are
         # unchanged.
         self.orbital_motion = bool(orbital_motion)
-        # Source orbital motion -- xallarap (C25, review 8.6.9): two more
+        # Source orbital motion -- xallarap (C5.2, review 8.6.9): two more
         # dvector inputs carry the PER-EPOCH trajectory shift (dtau_t,
         # du_t) built by MulensEvent._source_offset_series, added to (tau, u)
         # after the parallax terms -- the source's own offset enters at
@@ -1050,7 +1050,7 @@ class VBMDirectMagOp(Op):
     def _magnify_moving(self, companions, m, x, y, rho):
         """N-lens magnification with PER-EPOCH geometry (review 8.6.33).
 
-        The lens layout of the static N-lens path (C15: companion j at
+        The lens layout of the static N-lens path (C4.4: companion j at
         s_j (cos alpha_j, -sin alpha_j) from the primary, shifted to the
         center of mass with the static mass fractions ``m``), rebuilt and
         handed to SetLensGeometry at every epoch, because any companion's
@@ -1143,7 +1143,7 @@ class VBMDirectMagOp(Op):
             A = (u2sq + 2.0) / np.sqrt(u2sq * (u2sq + 4.0))
             if not astro:
                 return A
-            # The centroid's distance from the lens, closed form (C30);
+            # The centroid's distance from the lens, closed form (C6.1);
             # projected radially below.
             c_rad = u * (u2sq + 3.0) / (u2sq + 2.0)
         else:
@@ -1540,7 +1540,7 @@ class VBMDirectMagOp(Op):
 
         if source_series is not None:
             # Xallarap: the source's own per-epoch trajectory shift, at
-            # exactly the slot the parallax terms occupy (C25).
+            # exactly the slot the parallax terms occupy (C5.2).
             tau = tau + np.asarray(source_series[0], dtype=float)
             u = u + np.asarray(source_series[1], dtype=float)
 

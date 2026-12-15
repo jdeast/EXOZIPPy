@@ -311,7 +311,7 @@ def _start_values(model, nodes):
 def _simulate(lens_offset, t, band):
     """The blended photocenter track (dE, dN) mas at ``t``, from the
     three stars' own five-parameter tracks, the background's linear track
-    (no parallax) and the C30 centroid shift of the source's images
+    (no parallax) and the C6.1 centroid shift of the source's images
     computed from the lens-source separation -- no model code but the
     ephemeris."""
     P_E, P_N = _pfac(t)

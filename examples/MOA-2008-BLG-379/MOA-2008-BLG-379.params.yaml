@@ -7,7 +7,7 @@
 #   seed 1: their (u_0 < 0, s < 1)  chi2 1291.94
 #   seed 2: their (u_0 > 0, s > 1)  chi2 1290.07
 #   seed 3: their (u_0 > 0, s < 1)  chi2 1292.24
-# The (u_0, alpha) mapping onto C15 is MEASURED, not assumed (README,
+# The (u_0, alpha) mapping onto C4.4 is MEASURED, not assumed (README,
 # "Conventions"): the trajectory origin is the lens center of mass, and
 # their (u_0, alpha) is our (-u_0, alpha).
 #

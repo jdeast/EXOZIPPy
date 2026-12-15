@@ -21,7 +21,7 @@ On top, the checks the package does not make:
 - t0 > 2.4e6 (a full BJD) and a 1S2L alpha in [0, 2 pi);
 - the alpha and t0 ROUND TRIP: each solution's radians, back to degrees,
   against the campaign's results.csv (degrees) for the same fit, with no
-  offset (an error beyond 10 degrees; 180 is the C21 trap);
+  offset (an error beyond 10 degrees; 180 is the C8.5 trap);
 - every notes_path exists, and the event directory is named by event_id.
 
 Messages are split into errors and warnings by the package's own wording

@@ -105,7 +105,7 @@ zeropoints are absorbed by `f_source`/`f_blend`.
 ## Conventions
 
 - `t_0`, `u_0`, `t_E` and `rho` are the standard MulensModel/Skowron
-  quantities, which are EXOZIPPy's verbatim (conventions.md C18). No alpha
+  quantities, which are EXOZIPPy's verbatim (conventions.md C8.2). No alpha
   or q to shift or invert -- this is a single lens.
 - `u_0`'s SIGN is not measurable from these data. With one lens and no
   parallax fit, the likelihood is exactly symmetric under `u_0 -> -u_0`,

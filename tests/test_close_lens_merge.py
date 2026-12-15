@@ -81,7 +81,7 @@ def _trajectory(times, u_0):
 
 def _merged_binary_reference(times, u_0, s_star):
     """The merged two-lens BinaryMag2 computed here from first principles:
-    positions and masses as the Op lays them out (C15, center of mass at
+    positions and masses as the Op lays them out (C4.4, center of mass at
     the origin), the stellar pair replaced by its summed mass at its center
     of mass, and the source rotated into VBM's binary frame."""
     m0 = 1.0 / (1.0 + _PLANET[1] + _STAR_Q)

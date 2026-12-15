@@ -80,7 +80,7 @@ ROWS = [
     # geometry".
     ("s or 1/s", "s_branch", "lens.Companion.s", True),
     ("q", "q", "lens.Companion.q", True),
-    # alpha in OUR convention (dc18_common.key_alpha_to_exozippy, C22),
+    # alpha in OUR convention (dc18_common.key_alpha_to_exozippy, C8.6),
     # scored in the mode's own u_0 branch: a mode in the key's no-parallax
     # mirror branch is compared against the mirror image and says so.
     # Not CORE (yet): on the short-period orbits the simulator's lens
@@ -577,7 +577,7 @@ def report(prefix, event, data_dir, tier="default", physical=True):
                     truth["u0_signed"], tv, None if u0c is None else u0c[1]
                 )
                 if mirrored:
-                    branch = " (u_0 mirror tie, C23)"
+                    branch = " (u_0 mirror tie, C4.6)"
                 if truth["period_yr"] < C.SHORT_PERIOD_YR:
                     branch += (
                         " (P %.2f yr: lens orbital motion)"
@@ -802,7 +802,7 @@ def plot_pit(path, rows, subset=None, subset_label=None, title=None):
 
 # Grey band-extinction residual per event, in magnitudes: what our INTEGRATED
 # band extinction still misses at the colour-anchored av, because the
-# simulation reddened monochromatically (conventions.md C29).  Computed in
+# simulation reddened monochromatically (conventions.md C7.1).  Computed in
 # dc18_sweep_config.c29_grey_budget; hardcoded here so scoring a trace
 # never needs the BC grid.
 C29_GREY = {
@@ -817,7 +817,7 @@ C29_GREY = {
 
 def print_convention_caveat(rows):
     """
-    Print the C29 systematic beside the recovery table.
+    Print the C7.1 systematic beside the recovery table.
 
     JDE 2026-09-17 asked for the disagreement to be listed "as a caveat
     alongside the discussion of how well we recover 'truth'".  It prints here
@@ -850,7 +850,7 @@ def print_convention_caveat(rows):
          the Source was never positioned and the galactic model anchors on
          it (PR #325).  Repinning the Source alone moved 194 from D_s 0.37x
          / R_s 0.50x to 0.95x / 0.85x (ab194/anchorfix vs ab194/zpvega).  The
-         C29 grey term is what remains, and it is now BUDGETED: one wide
+         C7.1 grey term is what remains, and it is now BUDGETED: one wide
          common-mode zeropoint per event (hypot(0.02, |grey|)) with the
          colour tied by a link, and listed here as the caveat it is.
     """

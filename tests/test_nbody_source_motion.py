@@ -1,5 +1,5 @@
 """Source orbital motion (xallarap) for EVERY source (review 8.6.9, the
-source twin of 8.6.33; conventions.md C25).
+source twin of 8.6.33; conventions.md C5.2).
 
 Until 2026-10 one event-level `mulensevent.source_orbit:` moved a single
 luminous source, and a multi-source event could not have source motion at

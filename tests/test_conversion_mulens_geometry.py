@@ -9,7 +9,7 @@ IAU constants) and one round trip through the code's own inverse to machine
 precision.
 
 The Earth-velocity projection (``MulensEvent._earth_vperp_en``) is the Gould
-(2004) helio -> geo conversion constant (mulensing/conventions.md C5): it
+(2004) helio -> geo conversion constant (mulensing/conventions.md C2.2): it
 turns AU/day into AU/yr, so ``pi_rel`` [mas] times it is mas/yr.  The sign
 of its USE is pinned by tests/test_mu_rel_geo.py and the velocity itself by
 tests/test_ephemeris_reception_instant.py; what is pinned here is the
@@ -197,7 +197,7 @@ def test_t_e_and_pi_e_round_trip_to_the_relative_proper_motion():
     Given theta_E, pi_rel and a relative proper motion (E, N) in mas/yr,
     When t_E (days) and pi_E (N, E) are computed,
     Then mu = theta_E / t_E * 365.25 d recovers |mu| (mas/day -> mas/yr),
-      pi_E's direction recovers mu's direction (C8: phi_pi = atan2(E, N)),
+      pi_E's direction recovers mu's direction (C3.1: phi_pi = atan2(E, N)),
       and |pi_E| = pi_rel / theta_E -- each to machine precision.
     """
     theta_e, pi_rel, mu_e, mu_n = 0.62, 0.21, -3.1, 4.4

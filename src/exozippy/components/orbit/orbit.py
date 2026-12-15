@@ -1970,12 +1970,12 @@ class Orbit(Component):
         # bigomega, like the microlensing trajectory angle alpha) and allow
         # the full inclination range when an astrometry component is active.
         # A lens block driving its geometry from an orbit (orbital_motion:
-        # keplerian, conventions.md C24) measures BOTH the same way: the
+        # keplerian, conventions.md C5.1) measures BOTH the same way: the
         # sky rotation sense of the binary axis is sign(cos i) once the
         # node is fixed, and the axis's position angle is the node -- it is
         # the ONLY effect here that measures them for a lens binary
         # (review 8.6.8 5e).
-        # A xallarap orbit (a source entry's `orbit:`, C25) is
+        # A xallarap orbit (a source entry's `orbit:`, C5.2) is
         # astrometry-like too: the source's sky track enters the
         # trajectory, so bigomega is measurable -- but unlike the
         # lens-geometry case it stays node-DEGENERATE (the track, like all
@@ -2197,7 +2197,7 @@ class Orbit(Component):
         reflex is the primary's scaled by a mass ratio no Taylor orbit has),
         RVs or absolute astrometry of a uniform_rotation orbit (a relative
         frame with no line of sight), and a lens on a Cartesian type (the
-        backends take polar first derivatives, C24).  A Taylor orbit from
+        backends take polar first derivatives, C5.1).  A Taylor orbit from
         which NO consumer reads a coefficient raises too ("nothing
         observable"): its coefficients would be free dimensions no
         likelihood term constrains -- a constant_velocity orbit read only by
@@ -2244,7 +2244,7 @@ class Orbit(Component):
                     f"[{self.prefix}.{name(o)}] a lens companion moves on "
                     f"this type: {self.types[o]} orbit.  A lens reads "
                     f"type: uniform_rotation (constant ds_dt, dalpha_dt "
-                    f"about t0_par, conventions.md C24), constant_velocity "
+                    f"about t0_par, conventions.md C5.1), constant_velocity "
                     f"(the straight line those rates start at t0_par) or "
                     f"keplerian; the backends take no relative "
                     f"acceleration."
@@ -2256,7 +2256,7 @@ class Orbit(Component):
                 raise NotImplementedError(
                     f"[{self.prefix}.{name(o)}] a source's orbit is "
                     f"a type: {self.types[o]} orbit; Taylor xallarap is "
-                    f"deliberately not supported (conventions.md C25, "
+                    f"deliberately not supported (conventions.md C5.2, "
                     f"review 8.6.9) -- a linear source drift is absorbed by "
                     f"t_E/t_0/u_0/alpha.  Use a keplerian source orbit."
                 )
@@ -2474,7 +2474,7 @@ class Orbit(Component):
         ``epoch`` is the SHARED state's reference: the instant the
         acceleration (and jerk) are quoted at.  A lens-read orbit is anchored
         at the event's t0_par -- the epoch the parallax and the lens rates
-        already share (C24) -- so an `epoch:` there must be t0_par or
+        already share (C5.1) -- so an `epoch:` there must be t0_par or
         absent.  Otherwise `epoch:` if given; else, for an orbit absolute
         astrometry reads, the astrometric reference epoch of ra/dec/pm
         (JDE 2026-11-03), so position, proper motion and the Taylor terms
@@ -2513,7 +2513,7 @@ class Orbit(Component):
                     raise ValueError(
                         f"[{self.prefix}.{self.names[o]}] epoch: {user} "
                         f"differs from the event's t0_par {t0_par}.  A lens "
-                        f"orbit's rates are anchored at t0_par (C24); set "
+                        f"orbit's rates are anchored at t0_par (C5.1); set "
                         f"t0_par on the mulensevent block instead, or drop "
                         f"'epoch:'."
                     )
@@ -2773,7 +2773,7 @@ class Orbit(Component):
 
         uniform_rotation: the relative separation of a lens pair in the
         lens's own trajectory frame and Einstein radii, in the axis and sign
-        convention the lens geometry places a companion with (C15: +x along
+        convention the lens geometry places a companion with (C4.4: +x along
         tau_hat, +y along beta_hat): ``X, Y = s(t) (cos alpha(t),
         -sin alpha(t))`` with ``s(t) = s0 + ds_dt dt`` and
         ``alpha(t) = alpha0 + dalpha_dt dt`` about t0_par (dt in Julian
@@ -2816,7 +2816,7 @@ class Orbit(Component):
             alpha = alpha0 + dal * dt_y
             cos_a, sin_a = pt.cos(alpha), pt.sin(alpha)
             zero = pt.zeros_like(dt_d)
-            # C15: the companion sits at s (cos alpha, -sin alpha).
+            # C4.4: the companion sits at s (cos alpha, -sin alpha).
             X = s * cos_a
             Y = -s * sin_a
             VX = ds * cos_a - s * dal * sin_a
@@ -2888,7 +2888,7 @@ class Orbit(Component):
             ds = self.ds_dt.value[o]
             dal = self.dalpha_dt.value[o]
             cos_a, sin_a = pt.cos(alpha0), pt.sin(alpha0)
-            # uniform_rotation's position and velocity AT t0_par (C15:
+            # uniform_rotation's position and velocity AT t0_par (C4.4:
             # s (cos alpha, -sin alpha)), held constant.
             VX = ds * cos_a - s0 * dal * sin_a
             VY = -(ds * sin_a + s0 * dal * cos_a)
@@ -3039,7 +3039,7 @@ class Orbit(Component):
 
     def _lens_keplerian_orbits(self, system):
         """Keplerian orbits a lens companion's geometry is DERIVED from
-        (C24's keplerian mode)."""
+        (C5.1's keplerian mode)."""
         return {
             o
             for o in self._lens_companion_orbits(system)
@@ -3047,7 +3047,7 @@ class Orbit(Component):
         }
 
     def _lens_taylor_orbits(self, system):
-        """Taylor orbits a lens companion's motion is read from (C24's
+        """Taylor orbits a lens companion's motion is read from (C5.1's
         uniform_rotation mode)."""
         return {
             o
@@ -3057,7 +3057,7 @@ class Orbit(Component):
 
     def _lens_xallarap_orbits(self, system):
         """Orbits the event's SOURCES move on (each source entry's
-        ``orbit:``, C25)."""
+        ``orbit:``, C5.2)."""
         return self._lens_orbit_refs(
             system,
             "mulensevent",
@@ -3109,7 +3109,7 @@ class Orbit(Component):
                 radial.update(o for o, _ in self.star_membership(s_idx))
         # An orbit driving a lens's keplerian geometry is NOT node
         # degenerate: the sky rotation sense of the binary axis in the
-        # magnification is exactly what the reflection flips (C24; Skowron
+        # magnification is exactly what the reflection flips (C5.1; Skowron
         # Section 5.2's gamma_perp -> -gamma_perp is Omega -> -Omega,
         # i -> 180 - i), so the light curve identifies the node even with
         # no radial data.

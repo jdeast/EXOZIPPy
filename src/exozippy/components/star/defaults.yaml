@@ -352,7 +352,7 @@ star:
       from_mulens_murel:
         func_name: "calc_pm_from_murel"
         deps: [ "star.pm_dec[murel_source_map]", "mulensevent.mu_dec_rel[murel_traj_map]" ]
-  # Proper motion RELATIVE TO SGR A* (mulensing/conventions.md C31): the
+  # Proper motion RELATIVE TO SGR A* (mulensing/conventions.md C8.7): the
   # absolute pm_ra/pm_dec minus Sgr A*'s (Reid & Brunthaler 2020) resolved
   # on the local axes at this star's ra/dec.  Derived and reported; put a
   # mu/sigma HERE for a pm quoted relative to the bulge/red clump/field

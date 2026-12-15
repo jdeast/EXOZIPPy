@@ -12,7 +12,7 @@ Nothing in this fit reads a zero point, because there is no SED and therefore no
 
 ## The source proper motion is in the bulge frame
 
-Yee et al.'s source proper motion (their Eq. 8) is OGLE relative astrometry, measured against the field's bulge stars, so the prior sits on `star.Source.pm_ra_sgra`/`pm_dec_sgra`. Conventions rule C31 and "Details behind the parameter files" below give the evidence, and the absolute Gaia DR3 alternative.
+Yee et al.'s source proper motion (their Eq. 8) is OGLE relative astrometry, measured against the field's bulge stars, so the prior sits on `star.Source.pm_ra_sgra`/`pm_dec_sgra`. Conventions rule C8.7 and "Details behind the parameter files" below give the evidence, and the absolute Gaia DR3 alternative.
 
 ## Two analyses: Yee et al.'s inputs, and today's
 
@@ -42,11 +42,11 @@ ecliptic-degenerate modes by only ~1 nat. The value is OGLE RELATIVE
 astrometry -- the source's motion relative to the mean of the field
 (bulge) stars; "hel" in their notation means not-geocentric, not absolute
 -- so it goes on the Sgr-A*-relative `pm_*_sgra` parameters, never on the
-absolute (ICRS) `star.Source.pm_ra`/`pm_dec` (conventions.md C31). Their
+absolute (ICRS) `star.Source.pm_ra`/`pm_dec` (conventions.md C8.7). Their
 own Eq. 9 reproduces their 53.9 deg only for a bulge-relative `mu_S`.
 Absolute, it is `(pm_ra, pm_dec) ~ (-8.43, -6.25)`. The width is their
 0.45, deliberately: this example reproduces Yee et al. as a validation and
-does not add the ~0.7 mas/yr zero-point term C31 recommends in quadrature
+does not add the ~0.7 mas/yr zero-point term C8.7 recommends in quadrature
 (field mean vs Sgr A*, measured 0.7 here); a science fit that trusts the
 frame no more than it should would use ~0.83.
 

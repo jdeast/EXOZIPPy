@@ -156,7 +156,7 @@ class Event:
         row = event_info_row(self.data_dir, self.event)
         self.ra, self.dec = float(row[2]), float(row[3])
         # The challenge's clump extinctions, as a prior on the red clump's
-        # colour excess (dc18_sweep_config.clump_priors), and the C29 grey
+        # colour excess (dc18_sweep_config.clump_priors), and the C7.1 grey
         # budget for the zeropoint width.
         clump = (
             float(row[AV_COLS[0]]),

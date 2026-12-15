@@ -50,7 +50,7 @@ star.Source.dec:
     sigma: 0
 
 # Source proper motion (Yee+2015 Eq. 8): OGLE RELATIVE astrometry, i.e.
-# bulge-frame, so it belongs on pm_*_sgra (conventions.md C31; README).
+# bulge-frame, so it belongs on pm_*_sgra (conventions.md C8.7; README).
 star.Source.pm_ra_sgra:
     mu: -5.31
     sigma: 0.45

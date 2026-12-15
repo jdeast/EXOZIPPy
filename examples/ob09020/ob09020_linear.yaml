@@ -12,7 +12,7 @@ logger_level: INFO
 #   Skowron et al. 2011, ApJ 738, 87  (arXiv:1101.3312) -- the light-curve
 #     solution and the prediction.  Its Appendix A is ALSO the convention
 #     EXOZIPPy follows verbatim (see components/mulensing/conventions.md,
-#     C17), so its parameters transfer with no transformation at all.
+#     C8.1), so its parameters transfer with no transformation at all.
 #
 # THE LINEAR ORBITAL-MOTION VARIANT.  ob09020.yaml fits the SAME event on a
 # keplerian orbit, where the RV-constrained orbit drives s(t)/alpha(t) with
@@ -24,7 +24,7 @@ logger_level: INFO
 #     alpha(t) = alpha_0 - gamma_perp (t - t0_par)
 #
 # carried by the linear orbit's two free parameters, orbit.L.ds_dt and
-# orbit.L.dalpha_dt (conventions.md C24), anchored at t0_par.  Nothing else
+# orbit.L.dalpha_dt (conventions.md C5.1), anchored at t0_par.  Nothing else
 # in the project exercises that path, which is why this exists.
 #
 # THE RVs ARE DROPPED DELIBERATELY.  The linear orbit's rates are
@@ -54,7 +54,7 @@ lens:
   - body: star.L1
     # THE POINT OF THIS EXAMPLE (review 8.6.8 5a/5b): the RV-constrained
     # orbit L drives s(t)/alpha(t) with NO new free parameters --
-    # conventions.md C24's keplerian mode.  The light curve then measures
+    # conventions.md C5.1's keplerian mode.  The light curve then measures
     # bigomega and sign(cos i), which the RVs cannot (see the orbit block).
     # Orbital motion is the COMPANION's geometry, so its keys live on the
     # companion's entry, never the primary's.
@@ -62,7 +62,7 @@ lens:
     # LINEAR orbital motion: the companion moves on orbit L, whose
     # `type: uniform_rotation` makes the sky-projected motion a first-order expansion
     # about t0_par (orbit.L.ds_dt, orbit.L.dalpha_dt) with no Kepler solve.
-    # conventions.md C24.
+    # conventions.md C5.1.
     orbit: "L"
 
 # The lens binary's orbit, as a Taylor orbit: no period, eccentricity or
