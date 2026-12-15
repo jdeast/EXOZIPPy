@@ -91,20 +91,33 @@ def test_the_max_arg_cap_is_finite_in_float64_and_not_in_float32():
 # ----------------------------------------------------------------------
 
 
-def test_pytensor_still_autocasts_a_bare_python_float():
+def test_pytensor_autocasts_a_bare_python_float_only_before_3_4():
     """
     Given a bare Python float and its np.float64 twin,
     When each is turned into a tensor,
-    Then only the np.float64 one is float64.
+    Then the np.float64 one is always float64, and the bare one is float32
+      on pytensor < 3.4 and float64 from 3.4.0 on.
 
-    This pins the TRAP itself.  If pytensor ever stops autocasting, the
-    explicit dtypes below become redundant rather than wrong -- but this test
-    going red is the signal to check them, and it is cheaper than
-    rediscovering the behavior a fourth time.
+    This pins the TRAP itself, keyed on the version that removed it.
+    pytensor 3.4.0 stopped autocasting bare floats to float32 (found by the
+    nightly unlocked-deps job), so on 3.4+ the explicit dtypes below are
+    redundant rather than wrong.  They stay while the lockfile or any
+    supported install can still resolve a pytensor < 3.4.  If the
+    behavior changes again on either side of the boundary, this goes red,
+    and that is the signal to re-check them -- cheaper than rediscovering
+    the behavior a fourth time.
     """
-    assert pt.as_tensor_variable(5778.0).dtype == "float32"
+    import pytensor
+    from packaging.version import Version
+
+    bare = (
+        "float64"
+        if Version(pytensor.__version__).release >= (3, 4)
+        else "float32"
+    )
+    assert pt.as_tensor_variable(5778.0).dtype == bare
     assert pt.as_tensor_variable(np.float64(5778.0)).dtype == "float64"
-    assert pt.constant(0.0).dtype == "float32"
+    assert pt.constant(0.0).dtype == bare
     assert pt.constant(0.0, dtype="float64").dtype == "float64"
 
 

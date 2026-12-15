@@ -4009,11 +4009,16 @@ class Parameter:
         nonzero ``raw_initval``, and ``System.recenter_whitening_anchor``
         hands it to ``Model.set_initval`` instead.
 
-        THE PHYSICAL START DOES NOT MOVE, exactly: the new anchor is the old
-        ``lq`` AT the start, so the value ``raw = 0`` decodes to is the value
-        the displaced coordinate decoded to.  That is what makes a
-        re-centered build's start logp bit-identical to the same physical
-        start in the old coordinates.
+        THE PHYSICAL START DOES NOT MOVE: the new anchor is the old ``lq`` AT
+        the start, so the value ``raw = 0`` decodes to is the value the
+        displaced coordinate decoded to, up to the rounding of one
+        multiply-add.  ``lq_start`` below is computed in numpy with two
+        roundings, while the compiled graph may contract ``anchor +
+        scale*raw`` into a fused multiply-add with one, depending on the C
+        compiler and the code around it (pytensor 3.4's float64 clip bounds
+        were enough to switch it on), so a re-centered build's start can
+        differ from the same physical start in the old coordinates by an
+        ulp or so -- never by a physical amount.
 
         Returns the list of element indices whose anchor moved (empty when
         nothing was displaced, which is every unpolished run).

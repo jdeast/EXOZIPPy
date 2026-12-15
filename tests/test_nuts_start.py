@@ -602,19 +602,28 @@ def test_the_dispatch_passes_no_start_of_its_own(nuts_dispatch):
     assert "random_seed" in kwargs
 
 
-def test_recentering_leaves_every_physical_value_bit_identical(nuts_dispatch):
+def test_recentering_leaves_every_physical_value_to_rounding(nuts_dispatch):
     """
     Given a real System whose anchor was re-centered on a polished start,
     When every free RV and Deterministic is compared before and after,
-    Then every PHYSICAL value is bit-identical; only the raw coordinates
-      move, and they move to 0.
+    Then every PHYSICAL value agrees to rtol 1e-12; only the raw
+      coordinates move, and they move to 0.
 
     This is the claim that makes the re-centering a change of COORDINATES.
     The new anchor is the old `lq` AT the start, so the value `raw = 0`
-    decodes to is the value the displaced coordinate decoded to -- to the
-    last bit, not to a tolerance.  If a physical value moves, the polished
-    start has been silently relocated, which is the one thing this mechanism
-    promises not to do.
+    decodes to is the value the displaced coordinate decoded to -- up to the
+    rounding of ONE multiply-add, not to a physical tolerance.  The fold
+    computes `anchor + scale*raw` in numpy (two roundings); the compiled
+    graph may contract the same expression into a fused multiply-add (one
+    rounding), and whether the C compiler does depends on the surrounding
+    code: on pytensor 3.3.8 it did not here and the values were
+    bit-identical, on 3.4.x (whose clip bounds became float64 when bare-float
+    autocasting went away) it does, and logP moved by 1 ulp -- which
+    period = 10**logP amplifies to 16 ulp (2e-15 relative), so the bound is
+    relative, not a ulp count.  rtol 1e-12 cannot hide a relocation: a moved
+    start moves by the polish offset, O(1) relative.  If a physical value moves, the polished start has been
+    silently relocated, which is the one thing this mechanism promises not
+    to do.
     """
     before = nuts_dispatch["phys_before"]
     after = nuts_dispatch["phys_after"]
@@ -624,9 +633,11 @@ def test_recentering_leaves_every_physical_value_bit_identical(nuts_dispatch):
     assert physical, "no physical (non-raw) node to compare"
 
     for key in physical:
-        np.testing.assert_array_equal(
+        np.testing.assert_allclose(
             np.asarray(after[key], dtype=float),
             np.asarray(before[key], dtype=float),
+            rtol=1e-12,
+            atol=0.0,
             err_msg=(
                 f"'{key}' moved across the re-centering, so the polished "
                 f"physical start was relocated rather than re-expressed"
