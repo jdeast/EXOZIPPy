@@ -12,12 +12,15 @@ from exozippy.components.relations import (
 
 from ..star.physics import calc_absmag
 
-# A_Ks / A_V of the SHIPPED extinction law (models/extinction_law.ascii,
-# ext(2.159 um) / ext(0.55 um) = 26.462 / 212.097) -- the same law the BC
+# A_Ks / A_V of the tables' extinction law at 2.159 micron
+# (components/sed/extinction.py, a_lambda_over_av_table: CCM89 + O'Donnell
+# with a near-IR power law, R_V = 3.1, alpha = 1.85) -- the same law the BC
 # generator (models/NextGen/bolometric_correction.py) bakes into the SED's
-# bolometric-correction grids, so dereddening with this
-# ratio removes exactly the extinction a synthetic Ks contains.
-KS_AV_RATIO = 0.12476
+# bolometric-correction grids, so dereddening with this ratio removes the
+# extinction a synthetic Ks contains.  A literal, not a call, so this module
+# does not import the SED package; tests/test_mann.py pins it to the law.
+# (0.12476 until 2026-12, from the older models/extinction_law.ascii.)
+KS_AV_RATIO = 0.09513
 from . import physics
 
 # The bandpass the Mann relations are calibrated on.  EXOFASTv2 hardcodes

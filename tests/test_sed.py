@@ -30,6 +30,7 @@ from exozippy.components.sed.bc_grid import (
     slice_bc,
     write_bc_table,
 )
+from exozippy.components.sed.extinction import TABLE_LAW
 from exozippy.physics_registry import PHYSICS_REGISTRY
 
 # ---------------------------------------------------------------------------
@@ -204,12 +205,12 @@ def test_build_bc_grid_raises_when_facilities_are_on_different_grids(tmp_path):
     write_bc_table(
         _tiny_bc_table(["Fa_X"]),
         bc_dir / "Fa.bc.parquet",
-        {"Fa_X": {"svo_id": "Fa/Fa.X"}},
+        {"Fa_X": {"svo_id": "Fa/Fa.X", "extinction": TABLE_LAW}},
     )
     write_bc_table(
         _tiny_bc_table(["Fb_Y"], teffs=(5000.0, 7000.0)),
         bc_dir / "Fb.bc.parquet",
-        {"Fb_Y": {"svo_id": "Fb/Fb.Y"}},
+        {"Fb_Y": {"svo_id": "Fb/Fb.Y", "extinction": TABLE_LAW}},
     )
 
     # ACT & ASSERT
@@ -232,7 +233,7 @@ def test_build_bc_grid_places_values_on_the_right_nodes(tmp_path):
     write_bc_table(
         df,
         tmp_path / "Toy" / "BCs" / "Fa.bc.parquet",
-        {"Fa_X": {"svo_id": "Fa/Fa.X"}},
+        {"Fa_X": {"svo_id": "Fa/Fa.X", "extinction": TABLE_LAW}},
     )
 
     # ACT

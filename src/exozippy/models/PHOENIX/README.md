@@ -71,8 +71,9 @@ stream also writes PHOENIX BC tables, so `model: PHOENIX` with
 
 For a node and a filter set (one facility's filters), with the profiles
 `S_w(lambda)` already weighted per SVO `DetectorType` (energy or photon
-counter, as for the BCs) and `tau(lambda; A_V)` from
-`models/extinction_law.ascii` at R_V = 3.1:
+counter, as for the BCs) and `tau(lambda; A_V)` from the BC tables' law
+(`components/sed/extinction.py`, `TABLE_LAW`; R_V = 3.1, alpha = 1.85,
+recorded per column as filter_meta `extinction`):
 
     I_band(mu; A_V) = int I(lambda, mu) exp(-tau) S_w dlambda,
 
@@ -187,7 +188,7 @@ version: at (4000, 0.5) V -0.894 / -0.990 / -1.290 and J 1.601 / 1.606 /
 1.315 for MIST / PHOENIX / NextGen.
 
 The tables are published as Zenodo record `phoenix_bc_tables`
-(`utilities/zenodo_assets.py`, PENDING until it exists) and fetched per
+(`utilities/zenodo_assets.py`) and fetched per
 facility on first use by `bc_tables.py`; `exozippy-fetch-phoenix-bc-tables`
 pre-fetches them. `PHOENIX.magsys.csv` is written by the same run and
 depends only on the filter profiles, so it is tracked and identical, row

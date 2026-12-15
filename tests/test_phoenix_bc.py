@@ -27,6 +27,7 @@ from exozippy.components.sed.bc_grid import (
     DEFAULT_MODEL_ROOT,
     write_bc_table,
 )
+from exozippy.components.sed.extinction import TABLE_LAW
 from exozippy.components.sed.magsys import read_magsys_table
 from exozippy.models.PHOENIX import bc_tables, specint
 from exozippy.models.PHOENIX import generate_PHOENIX_LD_Tables as gen
@@ -225,17 +226,22 @@ def test_the_magsys_record_is_nextgens_minus_the_uncovered_filters():
 
 
 # --------------------------------------------------------------------------
-# 2. The Zenodo record: pending now, a normal record once pinned
+# 2. The Zenodo record: published, on demand, owned by bc_tables
 # --------------------------------------------------------------------------
 
 
-def test_the_record_is_pending_and_nothing_prefetches_it():
-    assert bc_tables.RECORD_NAME in zenodo_assets.PENDING
-    assert bc_tables.RECORD_NAME not in zenodo_assets.RECORDS
+def test_the_record_is_published_on_demand_and_owned():
+    assert bc_tables.RECORD_NAME in zenodo_assets.RECORDS
+    assert bc_tables.RECORD_NAME not in zenodo_assets.PENDING
     assert bc_tables.RECORD_NAME in zenodo_assets.ON_DEMAND
-    assert bc_tables.RECORD_NAME not in zenodo_assets.OWNERS
-    with pytest.raises(zenodo_assets.RecordPendingError, match="not pub"):
-        zenodo_assets.record(bc_tables.RECORD_NAME)
+    assert (
+        zenodo_assets.OWNERS[bc_tables.RECORD_NAME]
+        == "exozippy.models.PHOENIX.bc_tables"
+    )
+    assert all(
+        n.endswith(".bc.parquet") or n == "MANIFEST.txt"
+        for n in zenodo_assets.record(bc_tables.RECORD_NAME).files
+    )
 
 
 def test_no_record_is_both_pending_and_published():
@@ -244,7 +250,36 @@ def test_no_record_is_both_pending_and_published():
     assert not set(zenodo_assets.PENDING) & set(zenodo_assets.RECORDS)
 
 
-def test_reading_the_default_roots_phoenix_tables_while_pending_raises():
+@pytest.fixture
+def pending_record(monkeypatch):
+    """The registry as it was before the record was published: the name
+    PENDING, absent from RECORDS (the state any future record starts in)."""
+    monkeypatch.setattr(
+        zenodo_assets,
+        "RECORDS",
+        MappingProxyType(
+            {
+                k: v
+                for k, v in zenodo_assets.RECORDS.items()
+                if k != bc_tables.RECORD_NAME
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        zenodo_assets,
+        "PENDING",
+        MappingProxyType({bc_tables.RECORD_NAME: "the PHOENIX BC tables"}),
+    )
+
+
+def test_a_pending_record_raises_record_pending(pending_record):
+    with pytest.raises(zenodo_assets.RecordPendingError, match="not pub"):
+        zenodo_assets.record(bc_tables.RECORD_NAME)
+
+
+def test_reading_the_default_roots_phoenix_tables_while_pending_raises(
+    pending_record,
+):
     """
     Given the record is pending,
     When a reader asks for a PHOENIX table under the DEFAULT root,
@@ -397,6 +432,7 @@ def _phoenix_tree(root):
             "svo_id": record.loc[col, "svo_id"],
             "zeropoint_Fl_Vega": float(record.loc[col, "zeropoint_Fl_Vega"]),
             "flux_weighting": record.loc[col, "flux_weighting"],
+            "extinction": TABLE_LAW,
         }
         for col in _COEF
     }
@@ -503,7 +539,9 @@ def test_an_unpublished_model_under_the_default_root_raises(tmp_path):
         _sed(tmp_path, [_row("Generic/Bessell.V", 10.0)], model="Kurucz")
 
 
-def test_phoenix_under_the_default_root_says_it_is_not_published(tmp_path):
+def test_phoenix_under_the_default_root_says_it_is_not_published(
+    tmp_path, pending_record
+):
     """
     Given `model: PHOENIX`, no model_root:, and the record still pending,
     When the SED is constructed,

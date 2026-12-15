@@ -23,6 +23,7 @@ import pytensor.tensor as pt
 import pytest
 
 from exozippy.components.sed import extinction
+from exozippy.components.sed.extinction import TABLE_NIR_ALPHA, TABLE_RV
 from exozippy.components.sed.sed import fit_rv_dust_from_config
 from exozippy.components.sed.spectral_bc import SpectralBC
 from exozippy.models.NextGen import runtime_spectra as rs
@@ -133,17 +134,19 @@ def test_bin_integrals_conserve_flux_exactly():
 # ------------------------------------------------------- the BC itself
 
 
-def test_the_shipped_law_reproduces_bolometric_correction_at_a_node():
+def test_the_spectral_mode_at_the_tables_law_reproduces_the_tables():
     """
-    Given a grid node's spectrum and the tables' own extinction law,
+    Given a grid node's spectrum and the fitted-R_V law at the tables'
+      (R_V, alpha) = (3.1, 1.85) -- its start values,
     When SpectralBC computes its BCs from the R = 3000 bins,
     Then they equal BolometricCorrection's from the R = 20000 spectrum (the
-      generator of the shipped tables) to well under 1 mmag, A_V 0-20.
+      generator of the shipped tables) to well under 1 mmag, A_V 0-20: one
+      law, so the two modes differ only in how the spectrum is sampled.
     """
-    s = SpectralBC(_bb_grid(), FILTERS, law="shipped")
+    s = SpectralBC(_bb_grid(), FILTERS)
     for t in (2600.0, 10000.0):
         for av in (0.0, 8.0, 20.0):
-            got = s.bc_np(t, 4.5, 0.0, av)
+            got = s.bc_np(t, 4.5, 0.0, av, rv=TABLE_RV, alpha=TABLE_NIR_ALPHA)
             ref = BolometricCorrection(
                 FILTERS,
                 {"teff": t, "logg": 4.5, "feh": 0.0, "av": av},

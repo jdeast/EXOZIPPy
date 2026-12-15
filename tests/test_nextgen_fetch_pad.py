@@ -102,6 +102,7 @@ def _synthetic_table(
                 "generator": gen.GENERATOR,
                 "spectra": gen.SPECTRA_TAG,
                 "normalization": gen.NORMALIZATION,
+                "extinction": gen.EXTINCTION,
             }
             for c in cols
         },

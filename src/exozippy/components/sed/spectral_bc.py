@@ -13,7 +13,7 @@ integrates every band, at every evaluation:
                 blueward of 0.909 micron and a lambda**-alpha near-IR power
                 law redward, at each bin center (sed/extinction.py,
                 ccm89_nir_basis; alpha is the sight line's sed.nir_alpha)
-    flux_f      sum_b F_b exp(-A_b / 1.086) Sint_fb, with Sint_fb the
+    flux_f      sum_b F_b exp(-A_b / MAG_PER_TAU) Sint_fb, with Sint_fb the
                 integral over bin b of the filter's weighted profile
     log10 F_bol trilinear in (teff, logg, feh) on the same nodes: each
                 node's OWN bolometric flux, read from the published
@@ -31,15 +31,12 @@ it is interpolated exactly as the band fluxes are, in one evaluation.
 
 -- the same formula, filter profiles, DetectorType weighting and Vega
 zeropoints as the shipped tables (models/NextGen/bolometric_correction.py,
-whose ``_filter_set_data`` this reads), so the two paths differ only in
-how the spectrum is sampled and reddened.  Against the R = 20000 band
-integrals the R = 3000 sampling is within 0.43 mmag for all 93 shipped
-filters at A_V 0-20.
-
-``law="shipped"`` reddens with the tables' own law instead (no R_V, no
-alpha): that is the validation mode, in which this reproduces the tables at
-their grid nodes.  No config key reaches it; the SED always uses
-``"ccm89_nir"``.
+whose ``_filter_set_data`` this reads), AND the same law: the tables are
+this family at R_V = 3.1, alpha = 1.85 (sed/extinction.py, TABLE_LAW), so
+at those values the two paths differ only in how the spectrum is sampled
+(the tables apply the law per R = 20000 wavelength, this at each R = 3000
+bin center).  Against the R = 20000 band integrals the R = 3000 sampling
+is within 0.43 mmag for all 93 shipped filters at A_V 0-20.
 """
 
 from __future__ import annotations
@@ -57,9 +54,9 @@ from exozippy.models.NextGen.bolometric_correction import (
 from exozippy.models.NextGen.runtime_spectra import bin_integrals
 
 from .bc_grid import RegularGridInterpolator
-from .extinction import a_lambda_over_av, ccm89_nir_basis
+from .extinction import MAG_PER_TAU, ccm89_nir_basis
 
-LAWS = ("ccm89_nir", "shipped")
+LAWS = ("ccm89_nir",)
 LN10 = float(np.log(10.0))
 # 2.5 log10 of the BC's constant factor L0 / (4 pi (10 pc)^2), with F_bol
 # in erg/s/cm^2 (1e-3 W/m^2), so
@@ -80,7 +77,7 @@ class SpectralBC:
     filters : sequence of str
         Filter names in any convention the alias table knows; the output
         columns are in this order.
-    law : {"ccm89_nir", "shipped"}
+    law : {"ccm89_nir"}
     weighting : str
         Band-average weighting, as for the tables ("detector").
     """
@@ -106,12 +103,7 @@ class SpectralBC:
         self.M = np.ascontiguousarray(sint[:, used])  # (n_filter, n_used)
         centre_um = np.sqrt(grid.edges[used] * grid.edges[used + 1]) * 1e-4
         self.centre_um = centre_um
-        if law == "ccm89_nir":
-            self.ext_a, self.ext_b, self.ext_L = ccm89_nir_basis(centre_um)
-        else:
-            self.ext_a = np.asarray(a_lambda_over_av(centre_um), float)
-            self.ext_b = np.zeros_like(self.ext_a)
-            self.ext_L = np.zeros_like(self.ext_a)
+        self.ext_a, self.ext_b, self.ext_L = ccm89_nir_basis(centre_um)
         self.axes = [grid.axes["teff"], grid.axes["logg"], grid.axes["feh"]]
         # (n_teff, n_logg, n_feh, n_used + 1): only the bins the filters
         # touch, and log10 F_bol as the LAST column, so one trilinear
@@ -138,31 +130,29 @@ class SpectralBC:
 
     def bc_node(self, teff, logg, feh, av, rv, alpha=None):
         """(n_star, n_filter) BCs; teff..rv (n_star,) tensors, ``alpha`` the
-        sight line's near-IR exponent, a SCALAR (one law per sight line).
-        ``rv`` and ``alpha`` are ignored under ``law="shipped"``."""
+        sight line's near-IR exponent, a SCALAR (one law per sight line)."""
         if self._interp is None:
             self._interp = RegularGridInterpolator(
                 self.axes,
                 pytensor.shared(self.logflux, name="sed_runtime_logflux"),
             )
         lg = self._interp.evaluate(pt.stack([teff, logg, feh], axis=-1))
-        k = pt.as_tensor_variable(self.ext_a)[None, :]
-        if self.law == "ccm89_nir":
-            if alpha is None:
-                raise ValueError("law='ccm89_nir' needs alpha.")
-            alpha = pt.as_tensor_variable(alpha)
-            if alpha.ndim != 0:
-                raise ValueError(
-                    f"SpectralBC.bc_node: alpha must be a scalar (one law "
-                    f"per sight line), got ndim {alpha.ndim}."
-                )
-            # (a + b / R_V) exp(alpha L): L = 0 blueward of the join, so
-            # one smooth product, no branch (extinction.py).
-            k = (
-                k + pt.as_tensor_variable(self.ext_b)[None, :] / rv[:, None]
-            ) * pt.exp(alpha * pt.as_tensor_variable(self.ext_L))[None, :]
+        if alpha is None:
+            raise ValueError("SpectralBC.bc_node needs alpha.")
+        alpha = pt.as_tensor_variable(alpha)
+        if alpha.ndim != 0:
+            raise ValueError(
+                f"SpectralBC.bc_node: alpha must be a scalar (one law "
+                f"per sight line), got ndim {alpha.ndim}."
+            )
+        # (a + b / R_V) exp(alpha L): L = 0 blueward of the join, so one
+        # smooth product, no branch (extinction.py).
+        k = (
+            pt.as_tensor_variable(self.ext_a)[None, :]
+            + pt.as_tensor_variable(self.ext_b)[None, :] / rv[:, None]
+        ) * pt.exp(alpha * pt.as_tensor_variable(self.ext_L))[None, :]
         log_fbol = lg[:, -1]
-        flux_bins = pt.exp(LN10 * lg[:, :-1] - av[:, None] * k / 1.086)
+        flux_bins = pt.exp(LN10 * lg[:, :-1] - av[:, None] * k / MAG_PER_TAU)
         flux = pt.dot(flux_bins, pt.as_tensor_variable(self.M.T))
         return (
             BC_CONST
@@ -185,12 +175,10 @@ class SpectralBC:
         if clip:
             x = [float(np.clip(v, a[0], a[-1])) for v, a in zip(x, self.axes)]
         lg = np.asarray(self._np_interp([x])[0], float)
-        k = self.ext_a
-        if self.law == "ccm89_nir":
-            if rv is None or alpha is None:
-                raise ValueError("law='ccm89_nir' needs rv and alpha.")
-            k = (k + self.ext_b / float(rv)) * np.exp(
-                float(alpha) * self.ext_L
-            )
-        flux = self.M @ np.exp(LN10 * lg[:-1] - float(av) * k / 1.086)
+        if rv is None or alpha is None:
+            raise ValueError("SpectralBC.bc_np needs rv and alpha.")
+        k = (self.ext_a + self.ext_b / float(rv)) * np.exp(
+            float(alpha) * self.ext_L
+        )
+        flux = self.M @ np.exp(LN10 * lg[:-1] - float(av) * k / MAG_PER_TAU)
         return BC_CONST + 2.5 * np.log10(flux / self.zero_flux) - 2.5 * lg[-1]

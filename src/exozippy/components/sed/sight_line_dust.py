@@ -921,7 +921,7 @@ class SightLineDust:
                 r"The dust in front of a sampled boundary (3--6~kpc) has its "
                 r"own $R_V$, with the diffuse-ISM prior of "
                 r"\citet{Schlafly:2016} mapped into the extinction law used "
-                r"here ($2.84 \pm 0.18$); because the law is linear in "
+                r"here ($2.87 \pm 0.19$); because the law is linear in "
                 r"$1/R_V$, each object sees the $A_V$-weighted mean of "
                 r"$1/R_V$ in front of it.  Both layers share the sight "
                 r"line's near-infrared slope.  This makes the law consistent "

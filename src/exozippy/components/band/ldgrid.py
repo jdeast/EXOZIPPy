@@ -39,6 +39,7 @@ from exozippy.components.sed.bc_grid import (
     complete_axes,
     facility_from_svo_name,
     read_bc_table,
+    require_table_law,
     resolve_filter_name,
 )
 from exozippy.models.PHOENIX.generate_PHOENIX_LD_Tables import (
@@ -193,6 +194,9 @@ def load_ld_table(
     svo, _mist, fac = _resolve(filter_label)[0]
     path = ld_table_path(_root(model_root), law, fac)
     cols = [coefficient_column(mist, law, c) for c in COEFFICIENTS[law]]
+    # The Av axis must be on the BC tables' law (sed.md, "Same filters,
+    # weighting and extinction law as the bolometric corrections").
+    require_table_law(path, cols)
     df = read_bc_table(path)
     box = complete_axes(df, cols)
     axes = {

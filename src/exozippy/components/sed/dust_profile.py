@@ -83,14 +83,15 @@ ANCHOR_ITERATIONS = 3
 BOUNDARY_RANGE_PC = (3000.0, 6000.0)
 
 #: The near (disk) dust's R_V prior in OUR band-integrated law (CCM89 +
-#: O'Donnell, near-IR power law at sed.nir_alpha's prior center 1.85):
+#: O'Donnell, near-IR power law at sed.nir_alpha's prior center 1.85, G21
+#: mid-IR shape past 2.2 micron, which W2 falls in):
 #: Schlafly et al. (2016)'s diffuse-ISM R'(V) = 3.32 +/- 0.18 (their eq. 8
 #: proxy, calibrated on Fitzpatrick 1999) mapped through the proxy computed
 #: on their reference giant (4500 K, logg 2.5, [Fe/H] 0) at A_V = 2 with
-#: our spectral path: R_V = 2.84 +/- 0.18 (sed.md; 2.88 +/- 0.19 under
-#: CCM's own alpha 1.61, before review 8.9.2).
-NEAR_RV_MU = 2.84
-NEAR_RV_SIGMA = 0.18
+#: our spectral path: R_V = 2.87 +/- 0.19 (sed.md; 2.84 +/- 0.18 with the
+#: power law extended through W2, 2.88 +/- 0.19 under CCM's own alpha 1.61).
+NEAR_RV_MU = 2.87
+NEAR_RV_SIGMA = 0.19
 
 
 def default_bins(n_groups):

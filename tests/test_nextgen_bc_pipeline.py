@@ -123,7 +123,7 @@ def test_extinction_slope_uses_the_law_in_microns(solar_blackbody):
     """
     Given a solar blackbody through 2MASS Ks,
     When BCs are computed at Av = 0 and Av = 1,
-    Then BC drops by A_Ks/Av ~ 0.125 (ext(2.16 um)/ext(0.55 um)) -- the
+    Then BC drops by A_Ks/Av ~ 0.095 (the tables' law at 2.16 um) -- the
     notebook's Angstrom lookup extrapolated the law off its end and gave
     a slope several times too large.
     """
@@ -138,15 +138,7 @@ def test_extinction_slope_uses_the_law_in_microns(solar_blackbody):
     slope = bc.BC_by_av[1, 0] - bc.BC_by_av[0, 0]
 
     # ASSERT
-    assert -0.14 < slope < -0.11
-
-
-# Magnitudes per unit optical depth, 2.5 / ln(10) = 1.0857362...: A_lam =
-# MAG_PER_TAU * tau_lam exactly. The generator divides by the rounded 1.086
-# instead, so its tau is A / 1.086 and every A it applies is short by
-# 1 - MAG_PER_TAU / 1.086 = 2.43e-4 relative. See the xfail test below.
-_MAG_PER_TAU = 2.5 / np.log(10.0)
-_GENERATOR_TAU_DIVISOR = 1.086
+    assert -0.11 < slope < -0.08
 
 
 def _independent_band_mean(filter_id, teff, av, power):
@@ -154,24 +146,24 @@ def _independent_band_mean(filter_id, teff, av, power):
     The band-averaged F_lambda of a Teff blackbody behind Av magnitudes of
     extinction, written from scratch for the exact checks below:
 
-        <F> = int(F_lam 10^(-0.4 Av k(lam)/k(V)) S lam^power dlam)
+        <F> = int(F_lam 10^(-0.4 Av k(lam)) S lam^power dlam)
               / int(S lam^power dlam)
 
     F_lam is the Planck surface flux evaluated analytically on the filter
-    profile's own grid, k is ``models/extinction_law.ascii`` read with
-    np.loadtxt and interpolated linearly in MICRONS, k(V) at 0.55 um,
-    power = 0 is energy weighting and 1 photon weighting. Nothing from
-    bolometric_correction.py is used, only the SVO filter profile.
+    profile's own grid, k = A_lam/A_V is the tables' law
+    (sed/extinction.py, a_lambda_over_av_table; the law's own values are
+    tested in tests/test_one_extinction_law.py) evaluated in MICRONS,
+    the magnitude law is the exact 10^(-0.4 A), and power = 0 is energy
+    weighting and 1 photon weighting. Nothing from bolometric_correction.py
+    is used, only the SVO filter profile.
     """
-    from exozippy.components.sed.bc_grid import DEFAULT_MODEL_ROOT
+    from exozippy.components.sed.extinction import a_lambda_over_av_table
     from exozippy.filters.filter import Filter
 
     wave, profile = Filter(filter_id).ProcessedFilterCurve
-    law = np.loadtxt(DEFAULT_MODEL_ROOT / "extinction_law.ascii")
-    k = np.interp(wave * 1e-4, law[:, 0], law[:, 1])
-    k_v = np.interp(0.55, law[:, 0], law[:, 1])
+    k = a_lambda_over_av_table(wave * 1e-4)
     weight = profile * wave**power
-    flux = _blackbody_flambda(wave, teff) * 10.0 ** (-0.4 * av * k / k_v)
+    flux = _blackbody_flambda(wave, teff) * 10.0 ** (-0.4 * av * k)
     return np.trapezoid(flux * weight, wave) / np.trapezoid(weight, wave)
 
 
@@ -191,7 +183,7 @@ _EXTINCTION_CASES = [
 
 
 @pytest.mark.parametrize("filter_id, weighting", _EXTINCTION_CASES)
-def test_band_extinction_matches_an_independent_integral_up_to_the_rounded_1086(
+def test_band_extinction_matches_the_exact_magnitude_law(
     solar_blackbody, filter_id, weighting
 ):
     """
@@ -199,52 +191,11 @@ def test_band_extinction_matches_an_independent_integral_up_to_the_rounded_1086(
     WISE W3 (energy counter),
     When BolometricCorrection computes BC at Av = 0, 1 and 6,
     Then BC(0) - BC(Av) equals an independent Planck x profile x weight x
-    10^(-0.4 Av k/k_V) integral to 1e-12 mag -- once Av is scaled by
-    2.5/ln(10)/1.086, the one known departure (the rounded optical-depth
-    divisor; see the strict xfail below). This is the exact form of the
-    margin test above: microns vs Angstrom, the wrong k_V, the wrong
-    weighting power or the wrong law file all miss by >> 1e-12. When the
-    1.086 is fixed, drop the Av scaling here.
-    """
-    # ARRANGE
-    av = np.array([0.0, 1.0, 6.0])
-    star = {"teff": 5800.0, "logg": 4.5, "feh": 0.0, "av": av}
-    power = {"energy": 0, "photon": 1}[weighting]
-    av_applied = av * _MAG_PER_TAU / _GENERATOR_TAU_DIVISOR
-
-    # ACT
-    bc = BolometricCorrection([filter_id], star, spectrum=solar_blackbody)
-    code = bc.BC_by_av[0, 0] - bc.BC_by_av[:, 0]
-    ref = np.array(
-        [
-            _independent_extinction(filter_id, 5800.0, a, power)
-            for a in av_applied
-        ]
-    )
-
-    # ASSERT
-    assert bc.filter_weightings == [weighting]
-    np.testing.assert_allclose(code, ref, rtol=0, atol=1e-12)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BC generator rounds 2.5/ln(10) to 1.086 in tau = A k/k_V / 1.086 "
-        "(bolometric_correction.py): every applied extinction "
-        "is short by 2.43e-4 relative -- measured A_Ks(Av=1) 3.1e-5 mag, "
-        "A_J(Av=6) 4.4e-4 mag, A_W3(Av=6) 6.5e-5 mag below the exact law."
-    ),
-)
-@pytest.mark.parametrize("filter_id, weighting", _EXTINCTION_CASES)
-def test_band_extinction_matches_the_exact_magnitude_law(
-    solar_blackbody, filter_id, weighting
-):
-    """
-    Given a solar blackbody through 2MASS Ks / J and WISE W3,
-    When BolometricCorrection computes BC at Av = 0, 1 and 6,
-    Then BC(0) - BC(Av) equals the independent integral with the exact
-    magnitude law 10^(-0.4 A) (A = 2.5 log10(e) tau) to 1e-12 mag.
+    10^(-0.4 Av k) integral to 1e-12 mag. This is the exact form of the
+    margin test above: microns vs Angstrom, the wrong law, the wrong
+    weighting power or a rounded 2.5/ln(10) (the 1.086 the generator used
+    until 2026-12 put every A short by 2.4e-4 relative, 4.4e-4 mag in J at
+    Av = 6) all miss by >> 1e-12.
     """
     # ARRANGE
     av = np.array([0.0, 1.0, 6.0])
@@ -259,6 +210,7 @@ def test_band_extinction_matches_the_exact_magnitude_law(
     )
 
     # ASSERT
+    assert bc.filter_weightings == [weighting]
     np.testing.assert_allclose(code, ref, rtol=0, atol=1e-12)
 
 

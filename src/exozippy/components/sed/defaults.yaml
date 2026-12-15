@@ -117,16 +117,17 @@ sed:
   # front of dust_boundary.  Prior: the diffuse ISM, Schlafly et al.
   # (2016)'s R'(V) = 3.32 +/- 0.18 (their eq. 8 proxy, calibrated on
   # Fitzpatrick 1999), mapped into THIS band-integrated law (CCM89 +
-  # O'Donnell with the near-IR power law at nir_alpha's prior center 1.85)
-  # through the same proxy computed on their reference giant (4500 K, logg
-  # 2.5, [Fe/H] 0) at A_V = 2: R_V = 2.84 +/- 0.18 (sed.md).  The far dust's
+  # O'Donnell with the near-IR power law at nir_alpha's prior center 1.85
+  # and the G21 mid-IR shape past 2.2 micron) through the same proxy
+  # computed on their reference giant (4500 K, logg 2.5, [Fe/H] 0) at
+  # A_V = 2: R_V = 2.87 +/- 0.19 (sed.md).  The far dust's
   # R_V is sed.rv_dust; both layers share sed.nir_alpha.
   rv_dust_near:
-    mu: 2.84
-    sigma: 0.18
+    mu: 2.87
+    sigma: 0.19
     lower: 1.5
     upper: 6.0
-    initval: 2.84
+    initval: 2.87
     init_scale: 0.05
     unit: ""
     internal_unit: ""

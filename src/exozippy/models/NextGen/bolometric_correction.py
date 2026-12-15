@@ -27,8 +27,13 @@ the change is one additive constant per (teff, logg, feh) node,
 2.5 log10(sigma Teff^4 / F_bol), the same for every filter and A_V; the
 per-node values are ``BCs/NextGen.fbol.parquet`` (``generate_NextGen_BC_
 Tables.write_fbol_table``).
-Extinction: tau(lam) = ext(lam)/ext(0.55 um) * Av / 1.086, with ext from
-models/extinction_law.ascii (R_V = 3.1).
+Extinction: tau(lam) = Av * (A_lam/A_V) / MAG_PER_TAU, with A_lam/A_V the
+tables' law (components/sed/extinction.py, ``TABLE_LAW``: CCM89 +
+O'Donnell 94 and a near-IR power law, R_V = 3.1, alpha = 1.85 -- the law
+the fitted-R_V mode starts on) and MAG_PER_TAU = 2.5 / ln 10 exactly.
+Until 2026-12 it was models/extinction_law.ascii divided by a rounded
+1.086; ``EXTINCTION`` is recorded per column, so no column of that law is
+reused.
 
 Two changes from the notebook DO change BC values; both were measured
 against the tables that shipped before this pipeline:
@@ -81,12 +86,16 @@ import numpy as np
 import pandas as pd
 from astropy import constants as const
 from astropy import units as u
-from scipy import interpolate
 
 from exozippy.components.sed.bc_grid import (
     DEFAULT_MODEL_ROOT,
     _load_alias_table,
     resolve_filter_name,
+)
+from exozippy.components.sed.extinction import (
+    MAG_PER_TAU,
+    TABLE_LAW,
+    a_lambda_over_av_table,
 )
 from exozippy.filters.filter import Filter
 from exozippy.models.NextGen.nextgen_spectra import (
@@ -96,8 +105,6 @@ from exozippy.models.NextGen.nextgen_spectra import (
 )
 
 L0 = 3.0128e28  # Watts
-
-V_BAND_MICRON = 0.55
 
 # The AB system's reference spectrum: a constant F_nu of 3631 Jy (Oke &
 # Gunn 1983), in erg/s/cm^2/Hz, and c in Angstrom/s to put it in F_lambda
@@ -121,6 +128,13 @@ NORMALIZATION = (
     "F(lam_max) lam_max/3"
 )
 
+# The extinction law a BC column's A_V axis is computed with, recorded per
+# column (filter_meta "extinction") and checked before a column is reused
+# (generate_NextGen_BC_Tables._reusable), exactly as NORMALIZATION is: a
+# column reddened with models/extinction_law.ascii (every column before
+# 2026-12) is never taken as current.
+EXTINCTION = TABLE_LAW
+
 # erg/s/cm^2 -> W/m^2
 _CGS_TO_SI_FLUX = 1.0e-3
 
@@ -140,17 +154,6 @@ def bolometric_flux(wavelength, flux) -> np.ndarray:
     w = np.asarray(wavelength, dtype=float)
     f = np.asarray(flux, dtype=float)
     return trapezoid(w, f) + f[..., -1] * w[-1] / 3.0
-
-
-def _read_extinction_law() -> pd.DataFrame:
-    # read in extinction values
-    return pd.read_csv(
-        DEFAULT_MODEL_ROOT / "extinction_law.ascii",
-        names=["wavelength", "extinction"],
-        delimiter=" ",
-        index_col=False,
-        skipinitialspace=True,
-    )
 
 
 FLUX_WEIGHTINGS = ("detector", "photon", "energy")
@@ -275,16 +278,8 @@ def _filter_set_data(filters: tuple[str, ...], weighting: str) -> dict:
         / filter_zero_flux
     )
 
-    # interpolate extinction function onto same wavelength scale, but in microns
-    extinction_df = _read_extinction_law()
-    extinction_func = interpolate.interp1d(
-        extinction_df["wavelength"],
-        extinction_df["extinction"],
-        fill_value="extrapolate",
-    )
-    V_band_extinction = extinction_func(V_BAND_MICRON)
-    # the extinction law is tabulated in microns; the filter grid is Angstrom
-    extinction_modeled = extinction_func(
+    # A_lam / A_V of the tables' law on the filter grid (Angstrom -> micron)
+    a_lambda_over_av = a_lambda_over_av_table(
         filter_wavelengths[0] * u.Angstrom.to(u.micron)
     )
 
@@ -299,8 +294,7 @@ def _filter_set_data(filters: tuple[str, ...], weighting: str) -> dict:
         "filter_zero_flux": filter_zero_flux,
         "filter_ab_minus_vega": filter_ab_minus_vega,
         "wave_mask": wave_mask,
-        "V_band_extinction": V_band_extinction,
-        "extinction_modeled": extinction_modeled,
+        "a_lambda_over_av": a_lambda_over_av,
     }
 
 
@@ -406,10 +400,7 @@ class BolometricCorrection:
         # av gets two trailing axes so an (n_av,) array broadcasts to
         # (n_av, 1, n_wave), i.e. against the (n_filters, n_wave) profiles
         av = np.reshape(self.av, self.av.shape + (1, 1))
-        optical_depth = (
-            (self.extinction_modeled / self.V_band_extinction) * av / 1.086
-        )
-        self.optical_depth = optical_depth
+        self.optical_depth = self.a_lambda_over_av * av / MAG_PER_TAU
 
     def _flux_within_filter(self):
         x = self.filter_wavelengths
