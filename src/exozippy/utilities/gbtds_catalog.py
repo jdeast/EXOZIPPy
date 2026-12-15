@@ -1,5 +1,7 @@
 """The Roman GBTDS Commissioning Catalog (Terry et al. 2026), read remotely.
 
+Terry et al. 2026, arXiv:2612.19240; data doi:10.5281/zenodo.24993197.
+
 The RGES Project Infrastructure Team's catalog of the Galactic Bulge Time
 Domain Survey commissioning fields: PSF photometry (Anderson's ``rst1pass``)
 of every Level-2 image, eight WFI filters, AB, one row per star, released on
@@ -21,14 +23,22 @@ range overlaps a window around a PREDICTED magnitude, reads only their
 ``ra``/``dec`` columns (~17 MB per group), and doubles the window until a
 star lies within the match radius.  The prediction comes from the caller --
 getroman uses the MAST catalog's PSF magnitude, which runs ~0.1-0.2 mag
-faint against this catalog -- so a good guess costs one or two row groups.
+faint against this catalog because the MAST PSF flux is the flux inside
+12 pixels, not the total (Terry et al. 2026, Section 4) -- so a good guess costs one or two row groups.
 
 Coverage is decided first, from the per-filter footprint files (~250 kB
 each): a position outside every footprint never touches the big file.
 
-The catalog has no per-star magnitude error.  Its per-star precision,
-measured against the MAST pipeline catalogs of the same field, is <~0.05 mag
-(the scatter between the two at 16.5-20.5 AB); that is the default error.
+The catalog has no per-star magnitude error.  The default, 0.05 mag, is
+the paper's floor on its absolute calibration, "no better than ~0.04 mag"
+and a lower limit for commissioning data (Terry et al. 2026, Section 4.1),
+added in quadrature to the ~0.03 mag visit-to-visit scatter of one star in
+the MAST catalogs.  We measured the scatter between this catalog and the MAST
+catalogs at 16.5-20.5 AB as <~0.05 mag per star, which agrees.  F146 is
+the least certain filter: it is measured with one PSF for all colors, and
+its scatter against the MAST catalogs is 0.044 mag, against 0.010-0.026 in
+the other seven (the paper's Table 4).  Saturated stars carry up to 50%
+larger errors; getroman writes them as NOT USED.
 """
 
 import io
