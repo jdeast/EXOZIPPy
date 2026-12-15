@@ -42,8 +42,8 @@ Safety rules, deliberate and not to be relaxed
   ``--publish`` exists, but refuses unless stdin is a TTY and the operator
   types the draft's exact title.
 * The token is read from a FILE (``--token-file``, else
-  ``$ZENODO_TOKEN_FILE``, else ``~/.config/zenodo/token``;
-  ``~/.config/zenodo/sandbox_token`` under ``--sandbox``). Never from the
+  ``$ZENODO_TOKEN_FILE``, else ``~/.credentials/zenodo.txt``;
+  ``~/.credentials/zenodo_sandbox.txt`` under ``--sandbox``). Never from the
   command line (visible in ``ps``), never from an env var VALUE. The file
   must not be group/world readable. The token travels only in an
   Authorization header that urllib does NOT forward across redirects, and
@@ -72,8 +72,8 @@ from pathlib import Path
 
 PRODUCTION = "https://zenodo.org"
 SANDBOX = "https://sandbox.zenodo.org"
-DEFAULT_TOKEN_FILE = "~/.config/zenodo/token"
-DEFAULT_SANDBOX_TOKEN_FILE = "~/.config/zenodo/sandbox_token"
+DEFAULT_TOKEN_FILE = "~/.credentials/zenodo.txt"
+DEFAULT_SANDBOX_TOKEN_FILE = "~/.credentials/zenodo_sandbox.txt"
 TOKEN_FILE_ENV = "ZENODO_TOKEN_FILE"
 # Test hook: point the client at a local fake Zenodo. Only loopback http and
 # https *.zenodo.org hosts are accepted (see _check_base_url), so a typo or a
@@ -1167,7 +1167,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--sandbox",
         action="store_true",
-        help="use sandbox.zenodo.org (token ~/.config/zenodo/sandbox_token)",
+        help="use sandbox.zenodo.org (token ~/.credentials/zenodo_sandbox.txt)",
     )
     common.add_argument(
         "--token-file",

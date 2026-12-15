@@ -40,7 +40,7 @@ then cheap, and the archive is not asked twice).
 
 The DR4 products name the DR4 source_id: --source-id, else the name's
 DR3 source_id mapped through gaiadr4.dr3_neighbourhood.  Archive requests
-log in with --gaia-credentials (default ~/.gaia_credentials when it exists;
+log in with --gaia-credentials (default ~/.credentials/gaia.txt when it exists;
 --no-gaia-login never does): the anonymous queue is shared by everyone and
 was full all of DR4 release day.  See exozippy.utilities.gaiaarchive.
 
@@ -322,7 +322,7 @@ def build_parser():
         default=None,
         dest="gaia_credentials",
         help="Gaia archive credentials file (user on line 1, password on "
-        "line 2); default ~/.gaia_credentials when it exists",
+        "line 2); default ~/.credentials/gaia.txt when it exists",
     )
     parser.add_argument(
         "--no-gaia-login",

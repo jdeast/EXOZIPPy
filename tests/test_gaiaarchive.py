@@ -154,9 +154,10 @@ def test_the_default_credentials_file_is_used_only_when_it_exists(
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert ga.GaiaArchive().credentials_file is False
-    (tmp_path / ".gaia_credentials").write_text("u\np\n")
+    (tmp_path / ".credentials").mkdir()
+    (tmp_path / ".credentials" / "gaia.txt").write_text("u\np\n")
     assert ga.GaiaArchive().credentials_file == str(
-        tmp_path / ".gaia_credentials"
+        tmp_path / ".credentials" / "gaia.txt"
     )
     assert ga.GaiaArchive(credentials_file=False).credentials_file is False
     with pytest.raises(FileNotFoundError, match="does not exist"):
@@ -190,7 +191,7 @@ def test_a_full_anonymous_queue_says_how_to_log_in(monkeypatch):
     a = ga.GaiaArchive(credentials_file=False, verbose=False)
     monkeypatch.setattr(a, "_connect", lambda login=True: None)
     a._gaia = _Gaia(BUSY)
-    with pytest.raises(ga.GaiaArchiveBusy, match="gaia_credentials"):
+    with pytest.raises(ga.GaiaArchiveBusy, match=r"\.credentials/gaia\.txt"):
         a.query("SELECT 1")
 
 
