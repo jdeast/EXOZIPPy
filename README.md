@@ -257,7 +257,8 @@ Where the star is in **The Roman GBTDS Commissioning Catalog** (Terry et al.
 Galactic Bulge Time Domain Survey commissioning fields, eight filters), the
 rows come from it; it is the catalog the community uses. The default error,
 0.05 mag (`--gbtds-err`), is the paper's 0.04 mag floor on the absolute
-calibration combined with a star's ~0.03 mag scatter from visit to visit. The 6 GB file is never downloaded: rows are
+calibration combined with a star's ~0.03 mag scatter from visit to visit;
+F146, measured with one PSF for all colors, gets 0.06. The 6 GB file is never downloaded: rows are
 sorted by magnitude, so getroman predicts the star's magnitude from the MAST
 catalogs (or `--mag-guess F146=17.7`) and reads only the parts of the file
 near it (~20-100 MB). Elsewhere, and with `--source mast`, the rows come from
