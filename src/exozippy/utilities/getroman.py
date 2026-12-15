@@ -912,16 +912,18 @@ def gbtds_block(
 
     lines = [
         f"{indent}# Roman WFI, The Roman GBTDS Commissioning Catalog (Terry et "
-        "al. 2026),",
+        "al. 2026, arXiv:2612.19240),",
         f"{indent}# doi:{release.doi} v{release.version}: rst1pass PSF "
         "photometry of the",
         f"{indent}# Level-2 images, AB, written by exozippy-getroman.  Star "
         f"{star.id},",
         f'{indent}# {_req_sep(star, requested):.3f}" from the requested '
         f"position (field {star.field}, WFI{star.det:02d}).",
-        f"{indent}# err = {err}: the catalog gives none; {err} is its measured "
-        "per-star scatter",
-        f"{indent}# against the MAST pipeline catalogs.  An unresolved "
+        f"{indent}# err = {err}: the catalog gives none.  The default, "
+        f"{gb.DEFAULT_ERR}, is its",
+        f"{indent}# ~0.04 mag calibration floor (Terry et al. Section 4.1) "
+        "with a star's",
+        f"{indent}# ~0.03 mag scatter between visits.  An unresolved "
         "neighbor inside the",
         f"{indent}# PSF is part of the star: check against high-resolution "
         "imaging.",

@@ -252,10 +252,12 @@ exozippy-getroman --ra 267.88258 --dec -29.56547 \
 ```
 
 Where the star is in **The Roman GBTDS Commissioning Catalog** (Terry et al.
-2026, [Zenodo 24993197](https://zenodo.org/records/24993197): PSF photometry
-of the Galactic Bulge Time Domain Survey commissioning fields, eight
-filters), the rows come from it, err 0.05 by default (`--gbtds-err`); it is
-the catalog the community uses. The 6 GB file is never downloaded: rows are
+2026, [arXiv:2612.19240](https://arxiv.org/abs/2612.19240), data
+[Zenodo 24993197](https://zenodo.org/records/24993197): PSF photometry of the
+Galactic Bulge Time Domain Survey commissioning fields, eight filters), the
+rows come from it; it is the catalog the community uses. The default error,
+0.05 mag (`--gbtds-err`), is the paper's 0.04 mag floor on the absolute
+calibration combined with a star's ~0.03 mag scatter from visit to visit. The 6 GB file is never downloaded: rows are
 sorted by magnitude, so getroman predicts the star's magnitude from the MAST
 catalogs (or `--mag-guess F146=17.7`) and reads only the parts of the file
 near it (~20-100 MB). Elsewhere, and with `--source mast`, the rows come from
