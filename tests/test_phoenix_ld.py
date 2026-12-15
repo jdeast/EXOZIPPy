@@ -21,6 +21,7 @@ from exozippy.components.band.physics import (
     calc_u2_from_kipping,
 )
 from exozippy.components.sed.bc_grid import write_bc_table
+from exozippy.components.sed.extinction import TABLE_LAW
 from exozippy.models.PHOENIX import generate_PHOENIX_LD_Tables as gen
 from exozippy.system import System
 
@@ -257,7 +258,12 @@ def write_synthetic_phoenix_tables(root, facility="TESS", mist="TESS"):
                         }
                     )
     df = pd.DataFrame(rows)
-    meta = {"svo_id": "TESS/TESS.Red", "intensities": "synthetic", "law": ""}
+    meta = {
+        "svo_id": "TESS/TESS.Red",
+        "intensities": "synthetic",
+        "law": "",
+        "extinction": TABLE_LAW,
+    }
     quad = df.drop(columns=[mist])
     write_bc_table(
         quad,
