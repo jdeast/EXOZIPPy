@@ -251,6 +251,16 @@ exozippy-getroman --ra 267.88258 --dec -29.56547 \
     --sed event.sed.yaml --phot-type Source,Lens
 ```
 
+Where the star is in **The Roman GBTDS Commissioning Catalog** (Terry et al.
+2026, [Zenodo 24993197](https://zenodo.org/records/24993197): PSF photometry
+of the Galactic Bulge Time Domain Survey commissioning fields, eight
+filters), the rows come from it, err 0.05 by default (`--gbtds-err`); it is
+the catalog the community uses. The 6 GB file is never downloaded: rows are
+sorted by magnitude, so getroman predicts the star's magnitude from the MAST
+catalogs (or `--mag-guess F146=17.7`) and reads only the parts of the file
+near it (~20-100 MB). Elsewhere, and with `--source mast`, the rows come from
+the MAST pipeline catalogs as follows.
+
 Searches the MAST Roman archive (public since the 2026-12-08 commissioning
 release), downloads the pipeline's Level-4 skycell catalogs that cover the
 position, and writes one AB row per WFI filter into its own block of the SED

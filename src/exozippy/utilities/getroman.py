@@ -56,6 +56,15 @@ the high-resolution (HST/Keck) identification before trusting a lens flux
 at the 0.1-mag level.  Our own PSF photometry on the Level-2 images is the
 step that removes this limit.
 
+**The GBTDS Commissioning Catalog comes first.**  Where the star is in The
+Roman GBTDS Commissioning Catalog (Terry et al. 2026; gbtds_catalog.py), its
+rows replace the MAST rows (``--source auto``, the default): it is the
+catalog the microlensing community will use, improve and understand, and its
+PSF photometry needs no aperture correction.  The MAST catalogs are still
+read first: the star they match gives the position (an alert coordinate a
+few tenths of an arcsec off is fine) and the magnitude the lookup searches
+near.  ``--source mast`` / ``--source gbtds`` use only one.
+
 Every network step degrades to "could not get X (why)" in the summary, as
 in exozippy-prepplanet, rather than raising.
 """
@@ -267,6 +276,11 @@ class Match:
     rejected: str = ""
     extended: bool = False
     apcor: float = math.nan  # mag added to the pipeline PSF flux (brighter)
+    # The matched catalog source's own position (deg), which the GBTDS
+    # lookup searches at: the requested position may be an alert coordinate
+    # a few tenths of an arcsec off.
+    star_ra: float = math.nan
+    star_dec: float = math.nan
 
     @property
     def matched(self):
@@ -419,6 +433,7 @@ def measure(
             f'ambiguous: {inside} sources within {match_radius}"'
         )
     m.sep = float(sep[i])
+    m.star_ra, m.star_dec = float(cols["ra"][i]), float(cols["dec"][i])
     m.flux = float(cols["psf_flux"][i])
     m.flux_err = float(cols["psf_flux_err"][i])
     m.psf_gof = float(cols["psf_gof"][i])
@@ -768,14 +783,18 @@ def _list_indent(text):
     return "  "
 
 
-def write_sed(path, rows, phot_type=None, floor=DEFAULT_FLOOR, note=None):
+def write_sed(
+    path, rows, phot_type=None, floor=DEFAULT_FLOOR, note=None, block_fn=None
+):
     """Replace (or append) the getroman block of the SED file ``path``.
 
     The block goes at the END of the file, so it extends the ``filters:``
     list only when that list is the file's last top-level key; the result
     is parsed and the call raises, leaving the file untouched, unless every
     live row landed in ``filters``.  A missing file is created with the
-    default model."""
+    default model.  ``block_fn(indent)``, when given, builds the block's
+    lines instead of sed_block (the GBTDS-catalog rows); ``rows`` is then
+    only checked for where its live rows landed."""
     import yaml
 
     path = Path(path)
@@ -784,7 +803,11 @@ def write_sed(path, rows, phot_type=None, floor=DEFAULT_FLOOR, note=None):
     before = yaml.safe_load(outside) or {}
     n_before = len(before.get("filters") or [])
     indent = _list_indent(outside)
-    block = sed_block(rows, phot_type, indent=indent, floor=floor, note=note)
+    block = (
+        block_fn(indent)
+        if block_fn is not None
+        else sed_block(rows, phot_type, indent=indent, floor=floor, note=note)
+    )
     new = outside + "\n".join([BLOCK_BEGIN] + block + [BLOCK_END]) + "\n"
     try:
         after = yaml.safe_load(new) or {}
@@ -806,6 +829,266 @@ def write_sed(path, rows, phot_type=None, floor=DEFAULT_FLOOR, note=None):
 
 
 # ----------------------------------------------------------------------
+# The GBTDS Commissioning Catalog (gbtds_catalog.py)
+# ----------------------------------------------------------------------
+# The MAST PSF magnitude runs ~0.1-0.2 mag FAINT against the GBTDS catalog
+# (its PSF flux deficit); the prediction subtracts the middle of that.
+GBTDS_PREDICT_OFFSET = 0.15
+# arcsec: the GBTDS star within this of the MAST-matched star's position is
+# the same star (skycell-coadd vs per-image astrometry, both Gaia-tied).
+GBTDS_ANCHOR_RADIUS = 0.1
+
+
+@dataclass
+class GbtdsRow:
+    """One SED row from the GBTDS catalog."""
+
+    filter: str
+    mag: float
+    err: float
+    q: float
+    live: bool
+    reasons: list
+
+    @property
+    def svo(self):
+        return f"Roman/WFI.{self.filter}"
+
+
+def gbtds_predictions(matches, mag_guess=None):
+    """{filter: predicted GBTDS AB mag} for the lookup.  The user's
+    ``mag_guess`` ({filter: mag}) wins; otherwise each filter's median
+    pipeline PSF magnitude over its matched catalogs -- the aperture
+    correction undone, rejected catalogs included (a prediction only needs
+    to be within a few tenths) -- brightened by GBTDS_PREDICT_OFFSET."""
+    if mag_guess:
+        return dict(mag_guess)
+    raw = {}
+    for m in matches:
+        if not m.matched or not (m.flux > 0):
+            continue
+        mag = flux_to_ab(m.flux)
+        if math.isfinite(m.apcor):
+            mag += m.apcor  # the correction made the flux brighter
+        raw.setdefault(m.filter, []).append(mag)
+    return {
+        f: float(np.median(v)) - GBTDS_PREDICT_OFFSET for f, v in raw.items()
+    }
+
+
+def gbtds_rows(star, err):
+    """{filter: GbtdsRow} for every filter the catalog measured the star in.
+    A saturated measurement is written commented out."""
+    from . import gbtds_catalog as gb
+
+    out = {}
+    for f in gb.FILTERS:
+        if f not in star.mag:
+            continue
+        reasons = ["saturated"] if star.sat[f] else []
+        out[f] = GbtdsRow(
+            filter=f,
+            mag=star.mag[f],
+            err=err,
+            q=star.q[f],
+            live=not reasons,
+            reasons=reasons,
+        )
+    return out
+
+
+def _req_sep(star, requested):
+    if requested is None:
+        return star.sep
+    return float(_sep_arcsec(requested[0], requested[1], star.ra, star.dec))
+
+
+def gbtds_block(
+    rows, star, release, phot_type=None, indent="  ", err=None, requested=None
+):
+    """The block's lines for GBTDS-catalog rows.  ``requested``: the
+    (ra, dec) the user gave, whose distance to the star is reported."""
+    from . import gbtds_catalog as gb
+
+    lines = [
+        f"{indent}# Roman WFI, The Roman GBTDS Commissioning Catalog (Terry et "
+        "al. 2026),",
+        f"{indent}# doi:{release.doi} v{release.version}: rst1pass PSF "
+        "photometry of the",
+        f"{indent}# Level-2 images, AB, written by exozippy-getroman.  Star "
+        f"{star.id},",
+        f'{indent}# {_req_sep(star, requested):.3f}" from the requested '
+        f"position (field {star.field}, WFI{star.det:02d}).",
+        f"{indent}# err = {err}: the catalog gives none; {err} is its measured "
+        "per-star scatter",
+        f"{indent}# against the MAST pipeline catalogs.  An unresolved "
+        "neighbor inside the",
+        f"{indent}# PSF is part of the star: check against high-resolution "
+        "imaging.",
+    ]
+    unseen = [
+        f for f in gb.FILTERS if f not in star.mag and star.cov.get(f, 0) > 0
+    ]
+    if unseen:
+        lines.append(
+            f"{indent}# Observed but not measured in: {', '.join(unseen)}."
+        )
+    for r in rows.values():
+        body = [
+            f'- name: "{r.svo}"',
+            f"  mag: {r.mag:.4f}",
+            f"  err: {r.err:.4f}",
+            "  magsys: AB",
+        ]
+        if phot_type:
+            body += ["  photType:", f"    pos: [{', '.join(phot_type)}]"]
+        desc = f"{r.filter}: fit quality q {r.q:.3f}"
+        if r.live:
+            lines.append(f"{indent}# {desc}")
+            lines += [f"{indent}{b}" for b in body]
+        else:
+            lines.append(
+                f"{indent}# NOT USED ({'; '.join(r.reasons)}): {desc}"
+            )
+            lines += [f"{indent}# {b}" for b in body]
+    return lines
+
+
+def _gbtds(ra, dec, predicted, cache_dir, err, match_radius, source, report):
+    """(star, release, rows) from the GBTDS catalog, or None when it does not
+    cover the position or has no star there.  Misses go to ``report``."""
+    from . import gbtds_catalog as gb
+
+    try:
+        release = gb.Release.latest()
+        cov = gb.coverage(ra, dec, release, cache_dir)
+    except Exception as e:
+        report.miss(f"the GBTDS commissioning catalog record ({_why(e)})")
+        return None
+    if not any(cov.values()):
+        report.ok(
+            "GBTDS commissioning catalog: the position is outside its "
+            "fields; using the MAST catalogs"
+        )
+        return None
+    if not predicted:
+        report.miss(
+            "GBTDS catalog lookup: no magnitude to search near (no MAST "
+            "detection); give --mag-guess"
+        )
+        return None
+    try:
+        star = gb.lookup(
+            ra,
+            dec,
+            predicted,
+            source or release.url(gb.MATCHED),
+            match_radius=match_radius,
+        )
+    except Exception as e:
+        report.miss(f"GBTDS catalog lookup ({_why(e)})")
+        return None
+    if star is None:
+        report.miss(
+            f'GBTDS catalog: no star within {match_radius}" at magnitudes '
+            f"near {', '.join(f'{f} {m:.2f}' for f, m in predicted.items())}"
+        )
+        return None
+    report.ok(
+        f"GBTDS catalog v{release.version}: star {star.id} "
+        f'({star.sep:.3f}" from the search position), '
+        f"{len(star.mag)} filter(s)"
+        + (f", read {star.nbytes / 1e6:.0f} MB" if star.nbytes else "")
+    )
+    return star, release, gbtds_rows(star, err)
+
+
+def gbtds_anchor(matches):
+    """(ra, dec) where the GBTDS lookup searches: the median position of
+    the star the MAST catalogs matched (catalogs that passed the
+    image-quality check only), or None when none did.  Both catalogs are
+    tied to Gaia on the same images, so the star is found within
+    GBTDS_ANCHOR_RADIUS of it even when the requested position is a few
+    tenths of an arcsec off."""
+    good = [m for m in matches if m.matched and not m.rejected and m.flux > 0]
+    if not good:
+        return None
+    return (
+        float(np.median([m.star_ra for m in good])),
+        float(np.median([m.star_dec for m in good])),
+    )
+
+
+def _write_gbtds(
+    out,
+    ra,
+    dec,
+    sed,
+    phot_type,
+    cache_dir,
+    mag_guess,
+    gbtds_err,
+    gbtds_match_radius,
+    gbtds_file,
+    report,
+    match_radius=DEFAULT_MATCH_RADIUS,
+):
+    """The GBTDS-catalog step of getroman: look the star up and (with
+    ``sed``) write its rows.  True when the catalog had the star."""
+    if cache_dir is None:
+        cache_dir = (Path(sed).parent if sed else Path(".")) / "roman"
+    at = gbtds_anchor(out["matches"])
+    if at is not None:
+        lra, ldec = at
+        radius = gbtds_match_radius
+    else:
+        lra, ldec = ra, dec
+        radius = match_radius
+    hit = _gbtds(
+        lra,
+        ldec,
+        gbtds_predictions(out["matches"], mag_guess),
+        cache_dir,
+        gbtds_err,
+        radius,
+        gbtds_file,
+        report,
+    )
+    if hit is None:
+        return False
+    star, release, grows = hit
+    out["gbtds"] = star
+    out["rows"] = grows
+    for r in grows.values():
+        msg = f"Roman {r.filter} (GBTDS) = {r.mag:.3f} +/- {r.err:.3f} AB"
+        (report.ok if r.live else report.miss)(
+            msg if r.live else f"{msg}, NOT USED: {'; '.join(r.reasons)}"
+        )
+    if sed is not None and grows:
+        try:
+            out["sed"] = write_sed(
+                sed,
+                grows,
+                block_fn=lambda indent: gbtds_block(
+                    grows,
+                    star,
+                    release,
+                    phot_type,
+                    indent,
+                    gbtds_err,
+                    requested=(ra, dec),
+                ),
+            )
+            report.ok(
+                f"{sum(r.live for r in grows.values())} live Roman row(s) "
+                f"(GBTDS catalog) in {Path(sed).name}"
+            )
+        except Exception as e:
+            report.miss(f"Roman rows in {sed} ({_why(e)})")
+    return True
+
+
+# ----------------------------------------------------------------------
 # Driver
 # ----------------------------------------------------------------------
 def getroman(
@@ -820,27 +1103,73 @@ def getroman(
     floor=DEFAULT_FLOOR,
     cache_dir=None,
     report=None,
+    source="auto",
+    mag_guess=None,
+    gbtds_err=None,
+    gbtds_match_radius=None,
+    gbtds_file=None,
 ):
     """Search, fetch, match, combine and (with ``sed``) write.  Returns
-    ``{"coverage", "rows", "matches", "sed"}``; ``report`` (an object with
-    ``ok(msg)`` / ``miss(msg)``, e.g. prepplanet's Report) collects what was
-    got and what was not."""
+    ``{"coverage", "rows", "mast_rows", "matches", "gbtds", "sed"}``;
+    ``report`` (an object with ``ok(msg)`` / ``miss(msg)``, e.g.
+    prepplanet's Report) collects what was got and what was not.
+
+    ``source``: "auto" (default) writes the GBTDS Commissioning Catalog's
+    rows where it has the star and the MAST rows elsewhere; "gbtds" writes
+    only the former, "mast" only the latter.  The MAST catalogs are always
+    read: they predict the magnitude the GBTDS lookup searches near
+    (``mag_guess``, {filter: AB mag}, overrides).  ``gbtds_file``: a local
+    copy of MATCHED_CAT.parquet to read instead of Zenodo."""
+    from . import gbtds_catalog as gb
+
+    if source not in ("auto", "gbtds", "mast"):
+        raise ValueError(
+            f"source must be 'auto', 'gbtds' or 'mast', not {source!r}"
+        )
+    gbtds_err = gb.DEFAULT_ERR if gbtds_err is None else gbtds_err
+    if gbtds_match_radius is None:
+        gbtds_match_radius = GBTDS_ANCHOR_RADIUS
     report = report or _PrintReport()
     out = {
         "coverage": {},
         "rows": {},
+        "mast_rows": {},
         "matches": [],
         "quality": {},
+        "gbtds": None,
         "sed": None,
     }
     try:
         found = search(ra, dec)
     except Exception as e:
         report.miss(f"the MAST Roman archive search ({_why(e)})")
-        return out
-    out["coverage"] = coverage(found)
+        found = None
+    if found is not None:
+        out["coverage"] = coverage(found)
+        if not found:
+            report.ok(
+                f"Roman footprint: ({ra:.5f}, {dec:.5f}) is not covered by "
+                "the MAST catalogs"
+            )
     if not found:
-        report.ok(f"Roman footprint: ({ra:.5f}, {dec:.5f}) is not covered")
+        # The GBTDS catalog is built from the same images, so a position
+        # MAST does not cover is not in it either; only a FAILED search
+        # (found is None) with the user's magnitude guess is worth a try.
+        if source != "mast" and found is None and mag_guess:
+            _write_gbtds(
+                out,
+                ra,
+                dec,
+                sed,
+                phot_type,
+                cache_dir,
+                mag_guess,
+                gbtds_err,
+                gbtds_match_radius,
+                gbtds_file,
+                report,
+                match_radius=match_radius,
+            )
         return out
     cats = skycell_catalogs(found)
     report.ok(
@@ -895,7 +1224,7 @@ def getroman(
             "image-quality check (see the matches' 'rejected')"
         )
     rows = combine(out["matches"], quality=quality, floor=floor)
-    out["rows"] = rows
+    out["mast_rows"] = rows
     for f in sorted({m.filter for m in out["matches"]} - set(rows)):
         ms = [m for m in out["matches"] if m.filter == f]
         why = (
@@ -904,15 +1233,33 @@ def getroman(
             else f'no usable PSF flux within {match_radius}" in any '
             "catalog that passed the image-quality check"
         )
-        report.miss(f"Roman {f}: {why}")
+        report.miss(f"Roman {f} (MAST): {why}")
     for r in rows.values():
         msg = (
-            f"Roman {r.filter} = {r.mag:.3f} +/- {r.err:.3f} AB "
+            f"Roman {r.filter} (MAST) = {r.mag:.3f} +/- {r.err:.3f} AB "
             f"({r.n_used}/{r.n_catalogs} catalogs)"
         )
         (report.ok if r.live else report.miss)(
             msg if r.live else f"{msg}, NOT USED: {'; '.join(r.reasons)}"
         )
+    if source != "mast" and _write_gbtds(
+        out,
+        ra,
+        dec,
+        sed,
+        phot_type,
+        cache_dir,
+        mag_guess,
+        gbtds_err,
+        gbtds_match_radius,
+        gbtds_file,
+        report,
+        match_radius=match_radius,
+    ):
+        return out
+    if source == "gbtds":
+        return out
+    out["rows"] = rows
     if sed is not None and rows:
         versions = sorted({info["romancal"] for _, _, info in loaded})
         try:
@@ -1007,7 +1354,55 @@ def build_parser():
         help="where the catalogs are kept (default: roman/ beside the SED "
         "file, else ./roman)",
     )
+    p.add_argument(
+        "--source",
+        choices=("auto", "gbtds", "mast"),
+        default="auto",
+        help="auto (default): the GBTDS Commissioning Catalog (Terry et al. "
+        "2026) where it has the star, else the MAST pipeline catalogs; "
+        "gbtds / mast: only that one",
+    )
+    p.add_argument(
+        "--mag-guess",
+        help="the star's expected AB magnitude(s) for the GBTDS lookup, "
+        "e.g. F146=17.7 or F146=17.7,F158=17.5 (default: from the MAST "
+        "catalogs)",
+    )
+    p.add_argument(
+        "--gbtds-err",
+        type=float,
+        default=None,
+        help="error of each GBTDS-catalog row, mag (default 0.05)",
+    )
+    p.add_argument(
+        "--gbtds-file",
+        help="a local copy of the GBTDS MATCHED_CAT.parquet, read instead "
+        "of Zenodo",
+    )
     return p
+
+
+def _parse_mag_guess(text):
+    """'F146=17.7,F158=17.5' -> {'F146': 17.7, 'F158': 17.5}.  Filter names
+    are case-sensitive (F146, not f146)."""
+    from . import gbtds_catalog as gb
+
+    out = {}
+    for item in (x.strip() for x in text.split(",")):
+        if not item:
+            continue
+        f, eq, m = item.partition("=")
+        f = f.strip()
+        if not eq or f not in gb.FILTERS:
+            raise SystemExit(
+                f"--mag-guess: {item!r} is not <filter>=<mag> with a filter "
+                f"in {', '.join(gb.FILTERS)}"
+            )
+        try:
+            out[f] = float(m)
+        except ValueError:
+            raise SystemExit(f"--mag-guess: {m!r} is not a magnitude")
+    return out
 
 
 def run(args):
@@ -1041,6 +1436,10 @@ def run(args):
         crowd_radius=args.crowd_radius,
         floor=args.floor,
         cache_dir=args.cache_dir,
+        source=args.source,
+        mag_guess=_parse_mag_guess(args.mag_guess) if args.mag_guess else None,
+        gbtds_err=args.gbtds_err,
+        gbtds_file=args.gbtds_file,
     )
 
 

@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 import pytest
 import yaml
 
+from exozippy.utilities import gbtds_catalog as gb
 from exozippy.utilities import getroman as gr
 
 RA, DEC = 267.88258, -29.56547
@@ -286,6 +287,20 @@ def test_a_sed_file_whose_filters_are_not_last_is_left_untouched(tmp_path):
 # ----------------------------------------------------------------------
 # Driver
 # ----------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def outside_the_gbtds_catalog(monkeypatch):
+    """Every test here is offline and about the MAST path: the GBTDS
+    catalog (test_gbtds_catalog.py) never covers the position."""
+    monkeypatch.setattr(
+        gb.Release,
+        "latest",
+        classmethod(lambda cls: gb.Release(1, "0.0", "10.0/x", {})),
+    )
+    monkeypatch.setattr(
+        gb, "coverage", lambda ra, dec, rel, cache: {f: 0 for f in gb.FILTERS}
+    )
+
+
 @pytest.fixture
 def archive(monkeypatch, tmp_path):
     files = {
@@ -333,6 +348,7 @@ def test_getroman_writes_live_rows_and_drops_the_bad_visit(archive, tmp_path):
     sed.write_text(SED)
     out = gr.getroman(RA, DEC, sed=sed, phot_type=["Source", "Lens"])
     assert out["coverage"] == {"F146": 4, "F213": 1}
+    assert out["gbtds"] is None and out["rows"] is out["mast_rows"]
     assert out["rows"]["F146"].n_used == 2
     assert out["rows"]["F146"].mag == pytest.approx(17.85, abs=0.005)
     assert [m.fileset for m in out["matches"] if m.rejected] == ["r_v01_f146"]
