@@ -252,6 +252,10 @@ still a dict (36 us to pickle, 21 us to unpickle per proposal, against 4.3 and
 changes the contract `polish`, `_make_starts`, `describe_proposal` and the
 tests all share, so it is its own PR.
 
+## Forked workers share the parent's heap: `fork_pool` freezes the gc across the fork
+
+Every worker pool -- PTDE's, the start evaluator, the wrap-up draw pool (`map_draws`), the whitening probe, the seed polish -- is forked by `_common.fork_pool`. The workers inherit the compiled logp, the model and the System copy-on-write. But CPython's cyclic collector, run in a worker, writes the gc header of every tracked object it inherited, and each page it writes is copied into that worker. So without care each worker gradually took a private copy of most of the parent's Python heap: 0.30 GB per worker against a 0.81 GB parent on `examples/kelt4`, and ~2.5 GB per worker on a 108-parameter, 36k-point transit fit, which capped that fit at 4 workers on a 30 GB machine. `fork_pool` calls `gc.freeze()` just before the fork, so no collection in a child scans those objects (kelt4: 0.01 GB private per worker), and `gc.unfreeze()` right after it in the parent, so the parent's own garbage is still collected; when the parent's collector does touch the old objects it takes ONE copy of its heap, not one per worker. A worker's own evaluation buffers are private either way, and `cores:` remains the lever for those. Fork a pool through `fork_pool`, never `mp.get_context("fork").Pool` directly. Tests: `tests/test_fork_pool_memory.py`.
+
 ## Sync and async share a lot -- and the parity rule for what they share
 
 `ptde.py` and `ptde_async.py` are two loops around one sampler, and the

@@ -406,12 +406,37 @@ def create_pool(cores, total_proposals, label, log):
             f"{label}: cores={cores} exceeds physical core count ({phys_cores}); "
             f"over-subscription will slow sampling via context switching."
         )
-    pool = (
-        mp.get_context("fork").Pool(actual_cores, initializer=_worker_init)
-        if actual_cores > 1
-        else None
-    )
+    pool = fork_pool(actual_cores) if actual_cores > 1 else None
     return pool, actual_cores
+
+
+def fork_pool(n_proc):
+    """Fork a worker pool whose workers SHARE the parent's heap.
+
+    Every worker pool in exozippy is forked, so the workers inherit the
+    compiled logp, the model and the System copy-on-write.  But CPython's
+    cyclic collector, running in a worker, writes the gc header of every
+    tracked object it inherited, and each page it writes is copied into that
+    worker.  So each worker gradually took a private copy of most of the
+    parent's Python heap: measured on examples/kelt4, 0.30 GB private per
+    worker against a 0.81 GB parent; on a 108-parameter, 36k-point transit
+    fit ~2.5 GB per worker, which is what forced it down to 4 workers on a
+    30 GB machine.
+
+    ``gc.freeze()`` just before the fork moves every tracked object into
+    the permanent generation, which no collection in the CHILD scans, so the
+    children leave those pages alone (kelt4: 0.01 GB private per worker).
+    The parent unfreezes right after the fork: its own objects become
+    collectable again, and when its collector does touch them the parent
+    takes ONE copy of its heap, not one per worker.  multiprocessing.Pool
+    forks all its workers in its constructor, so they are all covered.
+    """
+    gc.collect()
+    gc.freeze()
+    try:
+        return mp.get_context("fork").Pool(n_proc, initializer=_worker_init)
+    finally:
+        gc.unfreeze()
 
 
 def recycle_pool(pool, actual_cores):
@@ -424,7 +449,7 @@ def recycle_pool(pool, actual_cores):
     """
     _shutdown_pool(pool)
     gc.collect()
-    return mp.get_context("fork").Pool(actual_cores, initializer=_worker_init)
+    return fork_pool(actual_cores)
 
 
 def warn_serial_eval_timeout(eval_timeout, pool, actual_cores, label, log):
