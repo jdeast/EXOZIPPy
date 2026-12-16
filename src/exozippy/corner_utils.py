@@ -6,12 +6,13 @@ flattening posterior variables into a sample matrix and rendering it.
 """
 
 import logging
+import multiprocessing as mp
 
 import matplotlib.pyplot as plt
 import numpy as np
 
 from . import reporting
-from .constants import CORNER_THIN_SEED
+from .constants import CORNER_DPI, CORNER_MAX_PX, CORNER_THIN_SEED
 
 logger = logging.getLogger(__name__)
 
@@ -236,8 +237,6 @@ def save_corner_plot(samples, labels, filename, max_samples=1000):
     and keeps corner.corner()'s memory use bounded). No-op if there is
     nothing to plot.
     """
-    import corner
-
     if samples is None or samples.shape[0] == 0 or samples.shape[1] == 0:
         logger.warning(
             f"save_corner_plot: no samples to plot for {filename}; skipping"
@@ -258,29 +257,92 @@ def save_corner_plot(samples, labels, filename, max_samples=1000):
         )
         return
 
-    try:
-        fig = corner.corner(
-            samples,
-            labels=labels,
-            bins=CORNER_BINS,
-            # The reporting interval, from the ONE setting in reporting.py
-            # -- the same width the tables and the caption use, so a run at
-            # 95% cannot show 95% intervals in the table and 68% ones in the
-            # corner plot.  This used to recompute 0.5 -/+ erf(1/sqrt(2))/2
-            # inline (review 4.2.6), then read the SIGMA_1_* constants; the
-            # constants are still the DEFAULT, reporting.py just makes the
-            # width one question instead of a convention copied per site.
-            quantiles=_quantile_triple(),
-            show_titles=True,
-            title_kwargs={"fontsize": 12},
-        )
-        # PNG (Agg) rasterizes to a fixed pixel buffer bounded by DPI x size,
-        # unlike the PDF vector backend which holds every scatter marker path
-        # in memory during serialization.
-        fig.savefig(filename, dpi=150)
-        plt.close(fig)
-    except Exception as e:
+    err = _render_in_child(samples, labels, filename)
+    if err is not None:
         logger.warning(
             f"Corner plot failed (sample size {samples.shape[0]}, "
-            f"file {filename}): {e}"
+            f"file {filename}): {err}"
         )
+
+
+def corner_dpi(fig_inches, max_px=CORNER_MAX_PX, dpi=CORNER_DPI):
+    """The dpi for a corner figure of ``fig_inches`` (its larger side).
+
+    corner sizes its figure in proportion to the number of columns (~2.1
+    inches each), so at a fixed dpi the Agg pixel buffer grows as the
+    SQUARE of the column count: ~28,500 px a side and several GB of RGBA
+    for 90 columns, on top of the axes themselves.  Capping the larger side
+    at ``max_px`` leaves every corner of up to ~50 columns exactly as it was
+    and bounds the buffer of a wider one.
+    """
+    return min(float(dpi), float(max_px) / float(fig_inches))
+
+
+def _render(samples, labels, filename):
+    import corner
+
+    fig = corner.corner(
+        samples,
+        labels=labels,
+        bins=CORNER_BINS,
+        # The reporting interval, from the ONE setting in reporting.py
+        # -- the same width the tables and the caption use, so a run at
+        # 95% cannot show 95% intervals in the table and 68% ones in the
+        # corner plot.  This used to recompute 0.5 -/+ erf(1/sqrt(2))/2
+        # inline (review 4.2.6), then read the SIGMA_1_* constants; the
+        # constants are still the DEFAULT, reporting.py just makes the
+        # width one question instead of a convention copied per site.
+        quantiles=_quantile_triple(),
+        show_titles=True,
+        title_kwargs={"fontsize": 12},
+    )
+    # PNG (Agg) rasterizes to a fixed pixel buffer bounded by DPI x size,
+    # unlike the PDF vector backend which holds every scatter marker path
+    # in memory during serialization.
+    fig.savefig(filename, dpi=corner_dpi(max(fig.get_size_inches())))
+    plt.close(fig)
+
+
+def _render_in_child(samples, labels, filename):
+    """Draw the corner in a forked child; return None or the error text.
+
+    A corner's memory grows as the square of its column count (~4 GB of
+    axes for 90 columns before the pixel buffer), and the parent does not
+    get it back: the figure is cyclic garbage that outlives plt.close until
+    a gc pass, and even then the allocator keeps about half.  A wrap-up
+    draws the global corner and then one per mode, so in-process each one
+    stacked on the last: 3.4 -> 12.9 GB at the global corner of a ~90-column
+    two-star fit, then +1.5 GB/min through the per-mode corners until the
+    box ran out.  A child returns all of it to the OS when it exits.  The
+    caller already dropped the undrawable columns, so the warnings about
+    those stay in the parent's log.
+    """
+    ctx = mp.get_context("fork")
+    recv, send = ctx.Pipe(duplex=False)
+
+    def child():
+        try:
+            _render(samples, labels, filename)
+            send.send(None)
+        except Exception as e:  # reported by the parent, as it always was
+            send.send(f"{type(e).__name__}: {e}")
+        finally:
+            send.close()
+
+    proc = ctx.Process(target=child, name="corner-plot")
+    proc.start()
+    send.close()
+    try:
+        msg = recv.recv()
+    except EOFError:
+        msg = None
+        died = True
+    else:
+        died = False
+    proc.join()
+    if died or proc.exitcode != 0:
+        return (
+            f"the plotting process died (exit code {proc.exitcode}); "
+            "a corner this wide may have run out of memory"
+        )
+    return msg
