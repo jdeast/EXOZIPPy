@@ -1011,12 +1011,13 @@ def polish_seed_starts(
 # ---------------------------------------------------------------------------
 
 
-def _active_rungs(step, n_temps, thin_start, thin_factor):
+def _active_rungs(step, n_temps, thin_start, thin_factor, thin_after=0):
     """Rung indices that propose a DE move at this step.
 
     Rungs below thin_start always propose; rungs at or above it only
     propose every thin_factor-th step (thin_factor<=1 -> always, i.e. no
-    thinning). Swaps are unaffected by thinning -- they only exchange
+    thinning).  Before step thin_after every rung proposes every step: the
+    warm-up described under rung_thin_after in ptde_sample. Swaps are unaffected by thinning -- they only exchange
     already-cached (population, logp) pairs between adjacent rungs, so a
     rung that skipped its own DE move this step can still participate in
     a swap using its last-computed logp.
@@ -1030,7 +1031,7 @@ def _active_rungs(step, n_temps, thin_start, thin_factor):
     them directly cuts the number of chances per step to draw from that
     expensive tail, at the cost of slower mixing for swap partners.
     """
-    if thin_factor <= 1:
+    if thin_factor <= 1 or step < thin_after:
         return list(range(n_temps))
     return [
         k for k in range(n_temps) if k < thin_start or step % thin_factor == 0
@@ -1095,6 +1096,7 @@ def ptde_sample(
     de_mode_hop=0.0,
     rung_thin_factor=1,
     rung_thin_start=None,
+    rung_thin_after=0,
     collect_rung_timing=False,
     seed=None,
     log_interval=None,
@@ -1181,6 +1183,18 @@ def ptde_sample(
     rung_thin_start : int | None  -- first rung index subject to thinning;
                None -> n_temps // 2. Clamped to >= 1: the T=1 rung (index 0,
                the only one whose draws are kept) is never thinned.
+    rung_thin_after : int  -- thin only from this step on (default 0: from
+               the start).  A thinned rung makes 1/rung_thin_factor of the
+               moves, so during burn-in it lags the unthinned rung below it,
+               and the swap between them collapses: TOI-1302 (39 rungs,
+               factor 4 from rung 8) settled its unthinned pairs at
+               0.35-0.39 by step 1500 while the boundary pair sat at 0.00,
+               its hot side ~100+ lp behind.  The thinned rungs lag
+               TOGETHER, so the pairs above the boundary look healthy and
+               only the boundary shows it.  A warm-up of about the steps
+               the cold rungs need to settle lets every rung burn in at
+               full rate; thinning is a cost choice, not a correctness one,
+               so switching it on mid-tune changes nothing else.
     collect_rung_timing : bool  -- diagnostic: record per-call wall time and
                attribute it to a rung, logging a summary (count, median,
                mean, p90, p99, max, counts over 0.1 s and 1 s per rung,
@@ -1317,10 +1331,20 @@ def ptde_sample(
         n_temps // 2 if rung_thin_start is None else int(rung_thin_start)
     )
     _rung_thin_start = max(1, min(_rung_thin_start, n_temps))  # never thin T=1
+    _rung_thin_after = int(rung_thin_after)
+    if _rung_thin_after < 0:
+        raise ValueError(
+            f"PTDE: rung_thin_after must be >= 0, got {rung_thin_after}"
+        )
     if _rung_thin_factor > 1 and _rung_thin_start < n_temps:
         logger.debug(
             f"PTDE: rung thinning enabled -- rungs >= {_rung_thin_start} "
             f"(of {n_temps}) propose every {_rung_thin_factor} steps"
+            + (
+                f", from step {_rung_thin_after}"
+                if _rung_thin_after > 0
+                else ""
+            )
         )
 
     populations = [
@@ -1578,7 +1602,11 @@ def ptde_sample(
             props_hop = []  # was this proposal a gamma=1 mode hop?
             prop_map = []
             for k in _active_rungs(
-                step, n_temps, _rung_thin_start, _rung_thin_factor
+                step,
+                n_temps,
+                _rung_thin_start,
+                _rung_thin_factor,
+                _rung_thin_after,
             ):
                 pop_k = populations[k]
                 for i in range(n_chains):
@@ -1849,7 +1877,12 @@ def ptde_sample(
                     + (
                         f"swap=[{', '.join(f'{r:.2f}' for r in sr)}]  "
                         f"round_trips={round_trips[0]} "
-                        f"(rate={rt_rate:.3f}/round)"
+                        f"(rate={rt_rate:.3f}/round)  "
+                        # Per-rung median lp: a rung that lags its
+                        # neighbors (burn-in, or thinning's slower moves)
+                        # shows as a step here, which the swap rates
+                        # alone only imply.
+                        f"lp=[{', '.join(f'{np.median(lp_k):.0f}' for lp_k in logps)}]"
                         if n_temps > 1
                         else ""
                     ),

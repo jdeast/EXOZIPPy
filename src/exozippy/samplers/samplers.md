@@ -252,6 +252,30 @@ still a dict (36 us to pickle, 21 us to unpickle per proposal, against 4.3 and
 changes the contract `polish`, `_make_starts`, `describe_proposal` and the
 tests all share, so it is its own PR.
 
+## Rung thinning waits for burn-in (`rung_thin_after`)
+
+`rung_thin_factor` makes the rungs from `rung_thin_start` up move only every
+factor-th step, to cut how often a hot rung draws an expensive, irrelevant
+point (`_active_rungs`). Swaps are never thinned. During burn-in the thinned
+rungs make 1/factor of the moves and lag the unthinned rung just below
+them, and the swap across that boundary collapses: the acceptance is
+exp(-(lp_k - lp_k+1)(1/T_k - 1/T_k+1)), and a hot side 100+ lp behind
+drives it to zero. The thinned rungs lag TOGETHER, so the pairs above the
+boundary still swap well and only the boundary pair shows it. Measured on a
+39-rung fit (factor 4 from rung 8, ~100 free parameters): by step 1500 the
+unthinned pairs swapped at 0.35-0.39, the pairs above the boundary at
+0.12-0.25, and the boundary pair at 0.00. Rung 8 had made ~375 moves, while
+the cold rungs needed ~1000-1500 to settle. Nothing hotter than the boundary
+reached T=1.
+
+`rung_thin_after: N` turns thinning on only at step N, so every rung burns
+in at full rate. Set it to about the number of steps the cold rungs need to
+settle. Thinning changes only the cost and which moves are made, not the
+target, so switching it on mid-tune is valid. The default 0 thins from the
+start, as before, and is bit-identical. Every progress line also prints the
+per-rung median lp (`lp=[...]`), so a lagging rung shows as a step in that
+list rather than only through a swap rate.
+
 ## Forked workers share the parent's heap: `fork_pool` freezes the gc across the fork
 
 Every worker pool -- PTDE's, the start evaluator, the wrap-up draw pool (`map_draws`), the whitening probe, the seed polish -- is forked by `_common.fork_pool`. The workers inherit the compiled logp, the model and the System copy-on-write. But CPython's cyclic collector, run in a worker, writes the gc header of every tracked object it inherited, and each page it writes is copied into that worker. So without care each worker gradually took a private copy of most of the parent's Python heap: 0.30 GB per worker against a 0.81 GB parent on `examples/kelt4`, and ~2.5 GB per worker on a 108-parameter, 36k-point transit fit, which capped that fit at 4 workers on a 30 GB machine. `fork_pool` calls `gc.freeze()` just before the fork, so no collection in a child scans those objects (kelt4: 0.01 GB private per worker), and `gc.unfreeze()` right after it in the parent, so the parent's own garbage is still collected; when the parent's collector does touch the old objects it takes ONE copy of its heap, not one per worker. A worker's own evaluation buffers are private either way, and `cores:` remains the lever for those. Measured on that 108-parameter fit with 8 workers: each worker 0.011 GB private (was ~2.4 GB), the whole tree ~2.8 GB PSS. **Measure a pool's memory as PSS (or Private_Dirty), never as summed RSS**: RSS counts every shared page once per process, so summing `ps` RSS over a 9-process tree read 22 GB for that same ~2.8 GB and tripped a memory watchdog. Read `Pss` from `/proc/<pid>/smaps_rollup` for each process and sum those. Fork a pool through `fork_pool`, never `mp.get_context("fork").Pool` directly. Tests: `tests/test_fork_pool_memory.py`.

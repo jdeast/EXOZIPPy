@@ -173,8 +173,8 @@ The stamp also records the code that produced the draws -- `exozippy_version` pl
 
 ## A sampler key some method ignores must say so (reviews 2.4.2, 2.3.6)
 
-`store_hot_chains` is forwarded only to `ptde_async`; `rung_thin_factor` and
-`rung_thin_start` only to `ptde`. All three are in `KNOWN_SAMPLER_KEYS`, so
+`store_hot_chains` is forwarded only to `ptde_async`; `rung_thin_factor`,
+`rung_thin_start` and `rung_thin_after` only to `ptde`. All of them are in `KNOWN_SAMPLER_KEYS`, so
 `warn_unknown_sampler_keys` stays silent, and the branch that would read them
 is simply never taken -- setting `store_hot_chains` under `method: ptde` meant
 hot-chain mode discovery never ran and nothing said so.
