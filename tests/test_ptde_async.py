@@ -487,16 +487,34 @@ def _logp_that_freezes_after(t_switch):
     return _logp
 
 
-def _logp_frozen_until(t_release):
-    """Blocks until `t_release` (wall clock), then evaluates normally.
+def _logp_frozen_for(seconds, clock_file):
+    """Blocks every call until `seconds` after the FIRST call anywhere,
+    then evaluates normally.
 
     The mirror image of _logp_that_freezes_after: here the run stalls from
     its very first submission, so nothing ever reaches the result queue and
-    the stale scan has to run from the `queue.Empty` branch.
+    the stale scan has to run from the `queue.Empty` branch.  The clock
+    starts at the first evaluation -- recorded in `clock_file`, which every
+    worker (and every recycled one) reads -- not at the test's start: a
+    fixed wall-clock deadline expired before a slow runner's pool had
+    evaluated anything, so nothing stalled and nothing was recycled (seen
+    on macOS CI).
     """
 
     def _logp(point):
-        while time.time() < t_release:
+        try:
+            fd = os.open(clock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, repr(time.time()).encode())
+            os.close(fd)
+        except FileExistsError:
+            pass
+        t0 = None
+        while t0 is None:
+            try:
+                t0 = float(open(clock_file).read())
+            except ValueError:  # the writer has not finished
+                time.sleep(0.01)
+        while time.time() < t0 + seconds:
             time.sleep(0.05)
         x = float(np.asarray(point["x"]))
         return -0.5 * x * x
@@ -505,7 +523,9 @@ def _logp_frozen_until(t_release):
 
 
 @requires_fork
-def test_eval_timeout_writes_off_a_wholly_stalled_pool_and_resubmits(caplog):
+def test_eval_timeout_writes_off_a_wholly_stalled_pool_and_resubmits(
+    caplog, tmp_path
+):
     """
     Given EVERY slot frozen at once -- so the result queue really is empty
       and the stale scan runs from the `queue.Empty` branch --
@@ -522,8 +542,8 @@ def test_eval_timeout_writes_off_a_wholly_stalled_pool_and_resubmits(caplog):
         pytest.skip("eval_timeout has no effect with a single core")
     with pm.Model() as model:
         pm.Normal("x", mu=0.0, sigma=1.0)
-    release_at = time.time() + 1.5
-    model.compile_logp = lambda *a, **k: _logp_frozen_until(release_at)
+    clock = str(tmp_path / "first_call")
+    model.compile_logp = lambda *a, **k: _logp_frozen_for(1.5, clock)
 
     # ACT
     with caplog.at_level(logging.DEBUG, logger="exozippy.samplers.ptde_async"):
