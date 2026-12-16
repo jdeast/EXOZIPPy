@@ -164,6 +164,7 @@ KNOWN_SAMPLER_KEYS = {
     "eval_timeout",
     "rung_thin_factor",
     "rung_thin_start",
+    "rung_thin_after",
     "collect_rung_timing",
     "swap_schedule",
     "seed_polish",
@@ -536,6 +537,7 @@ METHOD_ONLY_SAMPLER_KEYS = {
     "de_partner_snapshot": ("ptde_async",),
     "rung_thin_factor": ("ptde",),
     "rung_thin_start": ("ptde",),
+    "rung_thin_after": ("ptde",),
 }
 
 # The other half of the vocabulary: keys every path reads, whatever `method:`
@@ -1013,6 +1015,7 @@ def _run_fit(config, gui, user_params=None):
     rung_thin_start = (
         int(_rung_thin_start_raw) if _rung_thin_start_raw is not None else None
     )
+    rung_thin_after = int(sampler_cfg.get("rung_thin_after", 0))
     collect_rung_timing = bool(sampler_cfg.get("collect_rung_timing", False))
     swap_schedule = sampler_cfg.get("swap_schedule", "deo")
     # NUTS options (dense_mass, max_tree_depth), validated HERE -- before
@@ -1571,6 +1574,7 @@ def _run_fit(config, gui, user_params=None):
                     start_dispersion=start_dispersion,
                     rung_thin_factor=rung_thin_factor,
                     rung_thin_start=rung_thin_start,
+                    rung_thin_after=rung_thin_after,
                     collect_rung_timing=collect_rung_timing,
                     swap_schedule=swap_schedule,
                     adapt_ladder=adapt_ladder,

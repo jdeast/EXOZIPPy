@@ -234,6 +234,77 @@ def test_active_rungs_hot_rungs_thinned_on_alternate_steps():
     )
 
 
+def test_active_rungs_no_thinning_before_thin_after():
+    """
+    Given thinning (factor=4, start=4, n_temps=8) with thin_after=6,
+    When _active_rungs is called before and after step 6,
+    Then every rung moves on every step before it, and the factor-4 pattern
+      holds from it on (a thinned rung lags the rung below it during burn-in,
+      which collapses the swap between them).
+    """
+    for step in range(6):
+        assert _active_rungs(
+            step, n_temps=8, thin_start=4, thin_factor=4, thin_after=6
+        ) == list(range(8))
+    assert _active_rungs(
+        6, n_temps=8, thin_start=4, thin_factor=4, thin_after=6
+    ) == [0, 1, 2, 3]
+    assert _active_rungs(
+        8, n_temps=8, thin_start=4, thin_factor=4, thin_after=6
+    ) == list(range(8))
+
+
+def test_ptde_rejects_a_negative_rung_thin_after():
+    """
+    Given rung_thin_after=-1,
+    When ptde_sample starts,
+    Then it raises, naming the key.
+    """
+    with pytest.raises(ValueError, match="rung_thin_after"):
+        ptde_sample(
+            _simple_model(),
+            _MinimalSystem(),
+            draws=5,
+            tune=5,
+            n_temps=2,
+            n_chains=4,
+            cores=1,
+            seed=1,
+            rung_thin_factor=2,
+            rung_thin_after=-1,
+        )
+
+
+def test_ptde_progress_line_reports_per_rung_lp(caplog):
+    """
+    Given a 3-rung PTDE run,
+    When a progress line is logged,
+    Then it carries one median lp per rung, so a rung lagging its
+      neighbors is a one-line read.
+    """
+    with caplog.at_level(1, logger="exozippy.samplers.ptde"):
+        ptde_sample(
+            _simple_model(),
+            _MinimalSystem(),
+            draws=10,
+            tune=10,
+            n_temps=3,
+            T_max=4.0,
+            n_chains=4,
+            cores=1,
+            seed=1,
+            log_interval=5,
+        )
+    lines = [
+        r.message
+        for r in caplog.records
+        if r.message.startswith("PTDE ") and "lp=[" in r.message
+    ]
+    assert lines
+    lp_field = lines[-1].split("lp=[", 1)[1].split("]", 1)[0]
+    assert len(lp_field.split(",")) == 3
+
+
 def test_ptde_rung_thinning_runs_end_to_end():
     """
     Given a simple 2-temp model with rung_thin_factor=2,
@@ -256,6 +327,7 @@ def test_ptde_rung_thinning_runs_end_to_end():
         log_interval=100,
         rung_thin_factor=2,
         rung_thin_start=2,
+        rung_thin_after=5,
     )
     assert idata.posterior.sizes["draw"] == 30
     assert idata.posterior.sizes["chain"] == 4

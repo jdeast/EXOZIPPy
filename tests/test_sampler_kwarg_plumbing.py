@@ -17,8 +17,8 @@ expected kwargs: a key that both functions accept but only one call site passes
 is exactly this bug's shape, needs no judgement about what "should" be
 forwarded, and stays correct as knobs are added.  Keys only one function
 accepts are excluded automatically, which is what makes the two documented
-asymmetries -- rung_thin_factor/rung_thin_start (ptde-only: thinning addresses
-the blocking problem async dispatch removes outright) and store_hot_chains
+asymmetries -- rung_thin_factor/rung_thin_start/rung_thin_after (ptde-only:
+thinning addresses the blocking problem async dispatch removes outright) and store_hot_chains
 (async-only) -- pass without an allowlist to maintain.
 """
 
