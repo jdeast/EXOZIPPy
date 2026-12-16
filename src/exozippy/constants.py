@@ -205,3 +205,11 @@ SYMPY_SOLVE_TIMEOUT_S = 2
 # re-running the same trace must produce the same picture.  Any fixed value
 # does; this one is the historical 42.
 CORNER_THIN_SEED = 42
+
+# The corner PNG's resolution (corner_utils.corner_dpi): CORNER_DPI, unless
+# that would make the figure's larger side exceed CORNER_MAX_PX pixels.
+# corner sizes the figure by its column count, so the cap first binds at
+# ~50 columns (106 in x 150 dpi = 15,900 px) and bounds the RGBA buffer of
+# a wider corner at ~1 GB instead of growing as columns squared.
+CORNER_DPI = 150
+CORNER_MAX_PX = 16000

@@ -11,6 +11,7 @@ leaves variables that never moved.
 """
 
 import math
+import os
 
 import matplotlib
 import numpy as np
@@ -371,3 +372,81 @@ def test_the_corner_thinning_seed_is_fixed():
     # ASSERT
     assert np.array_equal(a, b)
     assert samples.shape == (500, 2)
+
+
+# --------------------------------------------------------------------------
+# Memory: the corner is drawn in a forked child, at a capped pixel size
+# --------------------------------------------------------------------------
+
+
+def test_corner_dpi_is_unchanged_up_to_the_cap_and_capped_beyond():
+    from exozippy.constants import CORNER_DPI, CORNER_MAX_PX
+    from exozippy.corner_utils import corner_dpi
+
+    assert corner_dpi(43.0) == CORNER_DPI  # 20 columns
+    assert corner_dpi(106.0) == CORNER_DPI  # 50 columns: 15,900 px
+    assert corner_dpi(190.0) * 190.0 == pytest.approx(CORNER_MAX_PX)
+
+
+def _rss_gb():
+    with open("/proc/self/statm") as fh:
+        return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e9
+
+
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/statm"), reason="needs /proc (Linux)"
+)
+def test_a_wide_corner_leaves_the_parents_memory_where_it_was(tmp_path):
+    """
+    Given a 30-column corner (~0.6 GB to draw in-process, most of it kept
+    by the parent after plt.close),
+    When save_corner_plot draws it,
+    Then the file is written and the parent's RSS has not grown by more
+    than noise: the figure lived and died in the child.
+    """
+    rng = np.random.default_rng(1)
+    save_corner_plot(  # warm matplotlib and the pipe machinery
+        rng.normal(size=(200, 3)), ["a", "b", "c"], str(tmp_path / "w.png")
+    )
+    before = _rss_gb()
+    out = tmp_path / "wide.png"
+    save_corner_plot(
+        rng.normal(size=(1000, 30)), [f"p{i}" for i in range(30)], str(out)
+    )
+    assert out.stat().st_size > 0
+    assert _rss_gb() - before < 0.15
+
+
+def test_a_render_error_in_the_child_is_reported_by_the_parent(
+    tmp_path, caplog, monkeypatch
+):
+    import exozippy.corner_utils as cu
+
+    def boom(*a, **k):
+        raise ValueError("no panels today")
+
+    monkeypatch.setattr(cu, "_render", boom)
+    with caplog.at_level("WARNING", logger="exozippy.corner_utils"):
+        cu.save_corner_plot(
+            np.random.default_rng(2).normal(size=(100, 2)),
+            ["x", "y"],
+            str(tmp_path / "c.png"),
+        )
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "Corner plot failed" in msg and "ValueError: no panels today" in msg
+
+
+def test_a_child_that_dies_is_reported_with_its_exit_code(
+    tmp_path, caplog, monkeypatch
+):
+    import exozippy.corner_utils as cu
+
+    monkeypatch.setattr(cu, "_render", lambda *a, **k: os._exit(9))
+    with caplog.at_level("WARNING", logger="exozippy.corner_utils"):
+        cu.save_corner_plot(
+            np.random.default_rng(3).normal(size=(100, 2)),
+            ["x", "y"],
+            str(tmp_path / "c.png"),
+        )
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "exit code 9" in msg
