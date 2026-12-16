@@ -430,8 +430,13 @@ def fork_pool(n_proc):
     collectable again, and when its collector does touch them the parent
     takes ONE copy of its heap, not one per worker.  multiprocessing.Pool
     forks all its workers in its constructor, so they are all covered.
+
+    No ``gc.collect()`` first: a full collection of a large heap takes
+    seconds, a pool is forked at every recycle as well as at startup, and
+    the only cost of skipping it is that garbage already in the heap is
+    frozen in the children too (never collected there, never written
+    either).  recycle_pool collects anyway, to free the old pool's fds.
     """
-    gc.collect()
     gc.freeze()
     try:
         return mp.get_context("fork").Pool(n_proc, initializer=_worker_init)
