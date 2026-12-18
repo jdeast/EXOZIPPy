@@ -183,13 +183,26 @@ def test_getroman_writes_the_gbtds_rows(gbtds, tmp_path):
         f"Roman/WFI.{f}" for f in gb.FILTERS
     ]
     assert {g["name"][-4:]: g["mag"] for g in got[1:]} == pytest.approx(TARGET)
-    assert all(g["err"] == gb.DEFAULT_ERR for g in got[1:])
+    errs = {g["name"][-4:]: g["err"] for g in got[1:]}
+    assert errs == {f: gb.DEFAULT_ERRS[f] for f in gb.FILTERS}
+    assert errs["F146"] == 0.06 and errs["F158"] == gb.DEFAULT_ERR
     assert all(g["photType"]["pos"] == ["Source", "Lens"] for g in got[1:])
     text = sed.read_text()
     assert "doi:10.5281/zenodo.24993197 v0.1" in text
     # rerun: the block is replaced, not duplicated
-    gr.getroman(RA, DEC, sed=sed, mag_guess={"F146": 17.7}, gbtds_file=gbtds)
-    assert len(yaml.safe_load(sed.read_text())["filters"]) == 9
+    # (with --gbtds-err, which sets every row's error)
+    gr.getroman(
+        RA,
+        DEC,
+        sed=sed,
+        mag_guess={"F146": 17.7},
+        gbtds_file=gbtds,
+        gbtds_err=0.08,
+    )
+    got = yaml.safe_load(sed.read_text())["filters"]
+    assert len(got) == 9
+    assert all(g["err"] == 0.08 for g in got[1:])
+    assert "err = 0.08 in every filter" in sed.read_text()
 
 
 def test_without_a_prediction_the_gbtds_lookup_is_a_reported_miss(
@@ -215,7 +228,7 @@ def test_without_a_prediction_the_gbtds_lookup_is_a_reported_miss(
         None,
         tmp_path / "roman",
         None,
-        gb.DEFAULT_ERR,
+        None,
         gr.GBTDS_ANCHOR_RADIUS,
         gbtds,
         R(),
@@ -283,7 +296,7 @@ def test_the_lookup_searches_at_the_mast_matched_star(gbtds, tmp_path):
         None,
         tmp_path / "roman",
         None,
-        gb.DEFAULT_ERR,
+        None,
         gr.GBTDS_ANCHOR_RADIUS,
         gbtds,
         R(),

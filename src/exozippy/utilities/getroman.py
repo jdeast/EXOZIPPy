@@ -876,9 +876,10 @@ def gbtds_predictions(matches, mag_guess=None):
     }
 
 
-def gbtds_rows(star, err):
+def gbtds_rows(star, err=None):
     """{filter: GbtdsRow} for every filter the catalog measured the star in.
-    A saturated measurement is written commented out."""
+    A saturated measurement is written commented out.  ``err``: one error
+    for every row; None takes the per-filter ``DEFAULT_ERRS``."""
     from . import gbtds_catalog as gb
 
     out = {}
@@ -889,7 +890,7 @@ def gbtds_rows(star, err):
         out[f] = GbtdsRow(
             filter=f,
             mag=star.mag[f],
-            err=err,
+            err=gb.DEFAULT_ERRS[f] if err is None else err,
             q=star.q[f],
             live=not reasons,
             reasons=reasons,
@@ -912,17 +913,29 @@ def gbtds_block(
 
     lines = [
         f"{indent}# Roman WFI, The Roman GBTDS Commissioning Catalog (Terry et "
-        "al. 2026),",
+        "al. 2026, arXiv:2612.19240),",
         f"{indent}# doi:{release.doi} v{release.version}: rst1pass PSF "
         "photometry of the",
         f"{indent}# Level-2 images, AB, written by exozippy-getroman.  Star "
         f"{star.id},",
         f'{indent}# {_req_sep(star, requested):.3f}" from the requested '
         f"position (field {star.field}, WFI{star.det:02d}).",
-        f"{indent}# err = {err}: the catalog gives none; {err} is its measured "
-        "per-star scatter",
-        f"{indent}# against the MAST pipeline catalogs.  An unresolved "
-        "neighbor inside the",
+        *(
+            [
+                f"{indent}# err = {err} in every filter (--gbtds-err); the "
+                "catalog gives none."
+            ]
+            if err is not None
+            else [
+                f"{indent}# err: the catalog gives none.  {gb.DEFAULT_ERR} is "
+                "its ~0.04 mag calibration",
+                f"{indent}# floor (Terry et al. Section 4.1) with a star's "
+                "~0.03 mag scatter between",
+                f"{indent}# visits; F146 {gb.DEFAULT_ERRS['F146']}, for its "
+                "one-PSF color term (Table 4).",
+            ]
+        ),
+        f"{indent}# An unresolved neighbor inside the",
         f"{indent}# PSF is part of the star: check against high-resolution "
         "imaging.",
     ]
@@ -1126,7 +1139,6 @@ def getroman(
         raise ValueError(
             f"source must be 'auto', 'gbtds' or 'mast', not {source!r}"
         )
-    gbtds_err = gb.DEFAULT_ERR if gbtds_err is None else gbtds_err
     if gbtds_match_radius is None:
         gbtds_match_radius = GBTDS_ANCHOR_RADIUS
     report = report or _PrintReport()
@@ -1372,7 +1384,8 @@ def build_parser():
         "--gbtds-err",
         type=float,
         default=None,
-        help="error of each GBTDS-catalog row, mag (default 0.05)",
+        help="one error for every GBTDS-catalog row, mag (default 0.05, "
+        "F146 0.06)",
     )
     p.add_argument(
         "--gbtds-file",
