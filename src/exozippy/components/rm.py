@@ -35,6 +35,11 @@ import pytensor.tensor as pt
 from . import ltt
 from .limbdark import quad_limb_darkened_flux
 
+# Constants for the derived Hirano+2011 Gaussian width (same values allesfast uses).
+C_MS = 299792458.0  # speed of light, m/s
+K_B_SI = 1.380649e-23  # Boltzmann constant, J/K
+M_FE_KG = 55.845 * 1.66053906660e-27  # iron atom mass, kg
+
 logger = logging.getLogger(__name__)
 
 
@@ -341,8 +346,18 @@ def compute_rm_rv(
     n_sigma=201,
     model="hirano2011",
     light_travel_time_active=True,
+    resolution=None,
+    beta_mode="derived",
 ):
     """Assemble the RM RV distortion [m/s] for one orbit at ``time``.
+
+    Line broadening (Hirano+2011): ``beta_mode='derived'`` (default) builds the
+    Gaussian width per file as beta = sqrt(beta_IP^2 + beta_th^2 + xi^2), with
+    beta_IP = c / (R 2 sqrt(2 ln 2)) from ``resolution`` (R), beta_th =
+    sqrt(2 k teff / m_Fe) from the star's teff, and xi = star.vmicro; the
+    Lorentzian width is star.vgamma.  ``beta_mode='total'`` reads star.vbeta
+    as the total Gaussian width (pre-2026-12 behaviour), still with
+    star.vgamma as the Lorentzian width.
 
     Geometry reuses ``orbit.get_true_anomaly`` (differentiable, exoplanet-core
     kepler) + the projected-obliquity projection ``rm_planet_xyz``.  a/Rstar and
@@ -458,8 +473,20 @@ def compute_rm_rv(
     star_idx = rm_primary_star_index(orbit, orbit_idx)
     vsini = orbit.vsini.value[orbit_idx]
     vzeta = star.vmacro.value[star_idx]
-    vbeta = star.vbeta.value[star_idx]
-    vgamma = star.vmicro.value[star_idx]
+    vgamma = star.vgamma.value[star_idx]
+    if beta_mode == "total":
+        vbeta = star.vbeta.value[star_idx]
+    else:
+        if resolution is None or not resolution > 0:
+            raise ValueError(
+                "RM with the derived Gaussian width needs the spectrograph "
+                "resolving power: set `resolution: <R>` on this rvinstrument "
+                "file, or `rm_beta: total` to sample star.vbeta directly."
+            )
+        beta_ip = C_MS / (float(resolution) * 2.0 * np.sqrt(2.0 * np.log(2.0)))
+        teff = star.teff.value[star_idx]
+        xi = star.vmicro.value[star_idx]
+        vbeta = pt.sqrt(beta_ip**2 + 2.0 * K_B_SI * teff / M_FE_KG + xi**2)
 
     if model == "hirano2010":
         return rm_delta_v_hirano2010(x, flux, vsini, vbeta)
@@ -495,6 +522,26 @@ def rm_orbits_in_system(system):
 
 def rm_enabled(system):
     return len(rm_orbits_in_system(system)) > 0
+
+
+def rm_beta_modes_in_system(system):
+    """Set of rm_beta modes ('derived' / 'total') used by rvinstrument files with `rm:`."""
+    cfg = getattr(system, "config", None) or {}
+    return {
+        entry.get("rm_beta", "derived")
+        for entry in cfg.get("rvinstrument", []) or []
+        if entry.get("rm")
+    }
+
+
+def rm_beta_total_in_system(system):
+    """True if any rvinstrument file with `rm:` sets `rm_beta: total`, i.e.
+    samples star.vbeta as the total Gaussian width (pre-2026-12 behaviour)."""
+    cfg = getattr(system, "config", None) or {}
+    return any(
+        entry.get("rm") and entry.get("rm_beta", "derived") == "total"
+        for entry in cfg.get("rvinstrument", []) or []
+    )
 
 
 def rm_primary_star_indices(system):

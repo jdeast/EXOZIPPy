@@ -83,6 +83,27 @@ class RVInstrument(Instrument):
                     f"[{self.prefix}] unknown rm_model {m!r}; expected one of "
                     f"{sorted(_valid_rm)}."
                 )
+        # RM line broadening (components/rm.py): `resolution: <R>` gives the
+        # instrumental Gaussian width beta_IP = c / (R 2 sqrt(2 ln 2)), folded
+        # with thermal (teff) and star.vmicro (xi) into beta.  `rm_beta: total`
+        # instead samples star.vbeta as the total width (pre-2026-12).
+        self.rm_resolution = [c.get("resolution") for c in self.config]
+        self.rm_beta = [c.get("rm_beta", "derived") for c in self.config]
+        for i, c in enumerate(self.config):
+            if self.rm_beta[i] not in ("derived", "total"):
+                raise ValueError(
+                    f"[{self.prefix}] unknown rm_beta {self.rm_beta[i]!r}; "
+                    f"expected 'derived' or 'total'."
+                )
+            if c.get("rm") and self.rm_beta[i] == "derived" and not (
+                self.rm_resolution[i] and float(self.rm_resolution[i]) > 0
+            ):
+                raise ValueError(
+                    f"[{self.prefix}] {c.get('name', i)}: rm: needs "
+                    f"`resolution: <R>` (spectrograph resolving power) to build "
+                    f"the Hirano Gaussian width from R, teff and vmicro (= xi); "
+                    f"or set `rm_beta: total` to sample star.vbeta directly."
+                )
         # Light-travel time, per file, on by default: the star's own
         # retardation across its orbits on every reflex column (_rv_model,
         # _emission_time; JDE 2026-11-04: "we should do it right and
@@ -356,6 +377,27 @@ class RVInstrument(Instrument):
                 "required": False,
                 "doc": (
                     "RM model: 'hirano2011' (default, the disk integral) or 'hirano2010' (the fast closed-form series)."
+                ),
+            },
+            {
+                "key": "resolution",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Spectrograph resolving power R. Required with rm: (unless rm_beta: total): "
+                    "the RM Gaussian width is beta = sqrt(beta_IP^2 + beta_thermal(teff)^2 + vmicro^2), "
+                    "beta_IP = c / (R 2 sqrt(2 ln 2))."
+                ),
+            },
+            {
+                "key": "rm_beta",
+                "kind": "option",
+                "accepts": ["derived", "total"],
+                "required": False,
+                "doc": (
+                    "'derived' (default): RM Gaussian width from resolution, teff and star.vmicro (= xi). "
+                    "'total': sample star.vbeta as the total Gaussian width (pre-2026-12 behaviour)."
                 ),
             },
             {
@@ -1741,6 +1783,8 @@ class RVInstrument(Instrument):
                     bidx,
                     model=self.rm_model[inst_idx],
                     light_travel_time_active=self.light_travel_time[inst_idx],
+                    resolution=self.rm_resolution[inst_idx],
+                    beta_mode=self.rm_beta[inst_idx],
                 )  # (len(rows),) m/s
                 rm_internal = rm_ms / rv_ms_per_internal
                 rv_model = pt.inc_subtensor(rv_model[rows], rm_internal)
@@ -2010,6 +2054,8 @@ class RVInstrument(Instrument):
             self.rm_band[i],
             self.rm_model[i],
             bool(self.light_travel_time[i]),
+            self.rm_resolution[i],
+            self.rm_beta[i],
         )
 
     def _plot_layout(self):

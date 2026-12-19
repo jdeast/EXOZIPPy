@@ -431,8 +431,21 @@ star:
         func_name: "calc_parallax"
         deps: [ "distance" ]
   # Rossiter-McLaughlin broadening parameters (m/s), shared across planets.
-  # Declared only when an rvinstrument enables `rm:`. vmacro=zeta, vbeta=full
-  # Gaussian broadening (Hirano+2011 Eq. 20), vmicro=xi -> Lorentzian gamma.
+  # Declared only when an rvinstrument enables `rm:`. Hirano+2011 local line
+  # profile: Gaussian width beta, Lorentzian width gamma, and radial-tangential
+  # macroturbulence zeta.
+  #   vmacro = zeta.
+  #   vmicro = xi (microturbulence). It enters the GAUSSIAN width,
+  #            beta = sqrt(beta_IP^2 + beta_thermal(teff)^2 + xi^2) (Eq. 20),
+  #            with beta_IP = c / (R 2 sqrt(2 ln 2)) from the RV file's
+  #            `resolution:` and beta_thermal = sqrt(2 k teff / m_Fe).
+  #   vgamma = Lorentzian (pressure + natural) width, pinned at 1 km/s as in
+  #            Hirano+2011 and allesfast.
+  #   vbeta  = the total Gaussian width, sampled directly ONLY for files with
+  #            `rm_beta: total` (the pre-2026-12 behaviour); otherwise derived
+  #            per file as above and not declared.
+  # Before 2026-12 vmicro was passed to the kernel as gamma and vbeta carried no
+  # IP/thermal/xi terms unless the user put them there by hand.
   # (vsini and the projected obliquity lambda are coupled by the
   # sqrt(vsini)cos/sin(lambda) reparameterization, so they live on `orbit`.)
   vmacro:
@@ -452,7 +465,7 @@ star:
     unit: "m/s"
     internal_unit: "m/s"
     latex: "\\beta"
-    description: "Gaussian Line Broadening (Hirano+2011 Eq. 20)"
+    description: "Total Gaussian Line Broadening (Hirano+2011 Eq. 20; rm_beta: total only)"
   vmicro:
     lower: 0.0
     upper: 50000.0
@@ -461,7 +474,17 @@ star:
     unit: "m/s"
     internal_unit: "m/s"
     latex: "\\xi"
-    description: "Microturbulent (Lorentzian) Velocity"
+    description: "Microturbulent Velocity (enters the Gaussian width beta)"
+  vgamma:
+    lower: 0.0
+    upper: 50000.0
+    initval: 1000.0
+    sigma: 0.0
+    init_scale: 300.0
+    unit: "m/s"
+    internal_unit: "m/s"
+    latex: "\\gamma_{\\rm L}"
+    description: "Lorentzian Line Broadening (pinned; give a sigma to fit it)"
   # Doppler tomography: Gaussian FWHM of the local (non-rotating) line
   # profile, excluding the instrumental broadening (added from the
   # resolving power R inside the DT model). Declared when a dopptom

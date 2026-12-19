@@ -54,6 +54,7 @@ rvinstrument:
     file: "KELT-17.TRES.rv"
     rm: "b"
     rm_band: "V"
+    rm_beta: total   # EXOFASTv2 example: vbeta is the total Gaussian width
 
 dopptom:
   - {name: "T20160222", file: "n20160222.KELT-17b.TRES.44000.fits", orbit: "b", band: "V"}

@@ -1779,10 +1779,20 @@ class Star(Component):
         # target (the common single-star case) mode_manifest returns the
         # plain entries this block used to hand-write, so that graph is
         # unchanged.
-        from ..rm import rm_primary_star_indices
+        from ..rm import rm_primary_star_indices, rm_beta_modes_in_system
 
         rm_stars = rm_primary_star_indices(system)
         if rm_stars:
+            # vmicro (= xi) feeds the derived Gaussian width (rm_beta: derived,
+            # the default); vbeta is sampled only for rm_beta: total files.
+            # Each is declared only when some file uses it, so no
+            # likelihood-free dimension is added.
+            modes = rm_beta_modes_in_system(system)
+            rm_terms = {"vmacro": None, "vgamma": None}
+            if "derived" in modes:
+                rm_terms["vmicro"] = None
+            if "total" in modes:
+                rm_terms["vbeta"] = None
             self.manifest.update(
                 mode_manifest(
                     [
@@ -1790,11 +1800,7 @@ class Star(Component):
                         for i in range(self.n_elements)
                     ],
                     {
-                        "rmprimary": {
-                            "vmacro": None,
-                            "vbeta": None,
-                            "vmicro": None,
-                        },
+                        "rmprimary": rm_terms,
                         "plain": {},
                     },
                     where="star RM broadening (rm primaries)",
