@@ -437,15 +437,12 @@ star:
   #   vmacro = zeta.
   #   vmicro = xi (microturbulence). It enters the GAUSSIAN width,
   #            beta = sqrt(beta_IP^2 + beta_thermal(teff)^2 + xi^2) (Eq. 20),
-  #            with beta_IP = c / (R 2 sqrt(2 ln 2)) from the RV file's
+  #            with beta_IP = c / (R 2 sqrt(ln 2)) from the RV file's
   #            `resolution:` and beta_thermal = sqrt(2 k teff / m_Fe).
   #   vgamma = Lorentzian (pressure + natural) width, pinned at 1 km/s as in
   #            Hirano+2011 and allesfast.
-  #   vbeta  = the total Gaussian width, sampled directly ONLY for files with
-  #            `rm_beta: total` (the pre-2026-12 behaviour); otherwise derived
-  #            per file as above and not declared.
-  # Before 2026-12 vmicro was passed to the kernel as gamma and vbeta carried no
-  # IP/thermal/xi terms unless the user put them there by hand.
+  # Before 2026-12 vmicro was passed to the kernel as gamma and a sampled vbeta
+  # carried no IP/thermal/xi terms; that was wrong and has been removed.
   # (vsini and the projected obliquity lambda are coupled by the
   # sqrt(vsini)cos/sin(lambda) reparameterization, so they live on `orbit`.)
   vmacro:
@@ -457,15 +454,6 @@ star:
     internal_unit: "m/s"
     latex: "\\zeta"
     description: "Macroturbulent Velocity"
-  vbeta:
-    lower: 0.0
-    upper: 50000.0
-    initval: 4000.0
-    init_scale: 1000.0
-    unit: "m/s"
-    internal_unit: "m/s"
-    latex: "\\beta"
-    description: "Total Gaussian Line Broadening (Hirano+2011 Eq. 20; rm_beta: total only)"
   vmicro:
     lower: 0.0
     upper: 50000.0

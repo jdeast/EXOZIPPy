@@ -337,6 +337,18 @@ def resolve_rm_indices(system, orbit_name, band_name=None):
     return orbit_idx, planet_idx, band_idx
 
 
+def hirano_beta(resolution, teff, xi, sqrt=np.sqrt):
+    """Hirano+2011 Eq. 20 Gaussian width [m/s]: sqrt(beta_IP^2 + beta_th^2 + xi^2).
+
+    beta is the 1/e HALF-WIDTH of Hirano's Gaussian, G(v) = exp(-v^2/beta^2)/(beta sqrt(pi))
+    (Eq. 14), i.e. sqrt(2) x the standard deviation -- NOT sigma.  Every term is in that
+    convention: beta_th = sqrt(2 k teff / m_Fe) (most-probable speed), xi = microturbulence
+    (Gray convention), and beta_IP = FWHM_IP / (2 sqrt(ln 2)) = c / (R 2 sqrt(ln 2)).
+    (c / (R 2 sqrt(2 ln 2)) would be sigma and understates beta_IP by sqrt(2).)"""
+    beta_ip = C_MS / (float(resolution) * 2.0 * np.sqrt(np.log(2.0)))
+    return sqrt(beta_ip**2 + 2.0 * K_B_SI * teff / M_FE_KG + xi**2)
+
+
 def compute_rm_rv(
     system,
     time,
@@ -347,17 +359,14 @@ def compute_rm_rv(
     model="hirano2011",
     light_travel_time_active=True,
     resolution=None,
-    beta_mode="derived",
 ):
     """Assemble the RM RV distortion [m/s] for one orbit at ``time``.
 
-    Line broadening (Hirano+2011): ``beta_mode='derived'`` (default) builds the
+    Line broadening (Hirano+2011): builds the
     Gaussian width per file as beta = sqrt(beta_IP^2 + beta_th^2 + xi^2), with
-    beta_IP = c / (R 2 sqrt(2 ln 2)) from ``resolution`` (R), beta_th =
+    beta_IP = c / (R 2 sqrt(ln 2)) from ``resolution`` (R), beta_th =
     sqrt(2 k teff / m_Fe) from the star's teff, and xi = star.vmicro; the
-    Lorentzian width is star.vgamma.  ``beta_mode='total'`` reads star.vbeta
-    as the total Gaussian width (pre-2026-12 behaviour), still with
-    star.vgamma as the Lorentzian width.
+    Lorentzian width is star.vgamma.
 
     Geometry reuses ``orbit.get_true_anomaly`` (differentiable, exoplanet-core
     kepler) + the projected-obliquity projection ``rm_planet_xyz``.  a/Rstar and
@@ -468,25 +477,20 @@ def compute_rm_rv(
     flux = quad_limb_darkened_flux(rho, rprs, u1, u2)
     flux = pt.switch(pt.ge(z, 0.0), flux, 1.0)
 
-    # Broadening (vmacro/vbeta/vmicro) belongs to the transited star -- the
+    # Broadening (vmacro/vmicro/vgamma) belongs to the transited star -- the
     # primary of this orbit -- not necessarily star 0 (multi-star systems).
     star_idx = rm_primary_star_index(orbit, orbit_idx)
     vsini = orbit.vsini.value[orbit_idx]
     vzeta = star.vmacro.value[star_idx]
     vgamma = star.vgamma.value[star_idx]
-    if beta_mode == "total":
-        vbeta = star.vbeta.value[star_idx]
-    else:
-        if resolution is None or not resolution > 0:
-            raise ValueError(
-                "RM with the derived Gaussian width needs the spectrograph "
-                "resolving power: set `resolution: <R>` on this rvinstrument "
-                "file, or `rm_beta: total` to sample star.vbeta directly."
-            )
-        beta_ip = C_MS / (float(resolution) * 2.0 * np.sqrt(2.0 * np.log(2.0)))
-        teff = star.teff.value[star_idx]
-        xi = star.vmicro.value[star_idx]
-        vbeta = pt.sqrt(beta_ip**2 + 2.0 * K_B_SI * teff / M_FE_KG + xi**2)
+    if resolution is None or not resolution > 0:
+        raise ValueError(
+            "RM needs the spectrograph resolving power: set `resolution: <R>` "
+            "on this rvinstrument file."
+        )
+    vbeta = hirano_beta(
+        resolution, star.teff.value[star_idx], star.vmicro.value[star_idx], sqrt=pt.sqrt
+    )
 
     if model == "hirano2010":
         return rm_delta_v_hirano2010(x, flux, vsini, vbeta)
@@ -524,30 +528,10 @@ def rm_enabled(system):
     return len(rm_orbits_in_system(system)) > 0
 
 
-def rm_beta_modes_in_system(system):
-    """Set of rm_beta modes ('derived' / 'total') used by rvinstrument files with `rm:`."""
-    cfg = getattr(system, "config", None) or {}
-    return {
-        entry.get("rm_beta", "derived")
-        for entry in cfg.get("rvinstrument", []) or []
-        if entry.get("rm")
-    }
-
-
-def rm_beta_total_in_system(system):
-    """True if any rvinstrument file with `rm:` sets `rm_beta: total`, i.e.
-    samples star.vbeta as the total Gaussian width (pre-2026-12 behaviour)."""
-    cfg = getattr(system, "config", None) or {}
-    return any(
-        entry.get("rm") and entry.get("rm_beta", "derived") == "total"
-        for entry in cfg.get("rvinstrument", []) or []
-    )
-
-
 def rm_primary_star_indices(system):
     """Star indices that are the transited primary of an `rm:`-targeted
     orbit (mirrors dopptom.dt_primary_star_indices).  The Hirano kernel
-    reads only these stars' vmacro/vbeta/vmicro, so they are the set the
+    reads only these stars' vmacro/vmicro/vgamma, so they are the set the
     star component declares those terms for -- a system-wide switch
     would hand every other star three likelihood-free sampled
     dimensions."""

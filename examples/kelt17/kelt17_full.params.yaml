@@ -14,7 +14,7 @@ star.A.av:       {initval: 0.008153, upper: 0.11687}
 star.A.vline:    {initval: 5490, sigma: 480, citation: EXOFASTv2 kelt17.priors.2}
 # RM broadening terms (fixed)
 star.A.vmacro:   {initval: 4000, sigma: 0, citation: EXOFASTv2 RM example}
-star.A.vbeta:    {initval: 4000, sigma: 0, citation: EXOFASTv2 RM example}
+star.A.vmicro:   {initval: 1000, sigma: 0, citation: assumed (EXOZIPPy default)}
 star.A.vgamma:   {initval: 1000, sigma: 0, citation: EXOFASTv2 RM example}
 
 # ---- Planet (from mpsun / p / rstar) ----
