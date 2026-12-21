@@ -83,6 +83,41 @@ class RVInstrument(Instrument):
                     f"[{self.prefix}] unknown rm_model {m!r}; expected one of "
                     f"{sorted(_valid_rm)}."
                 )
+        # RM line broadening (components/rm.py): `resolution: <R>` gives the
+        # instrumental Gaussian width beta_IP = c / (R 2 sqrt(ln 2)) (Hirano
+        # 1/e half-width), folded with thermal (teff) and star.vmicro (xi)
+        # into beta.
+        from ..rm import RM_BETA_MIGRATION
+
+        self.rm_resolution = []
+        for i, c in enumerate(self.config):
+            label = f"[{self.prefix}] {c.get('name', i)}"
+            raw = c.get("resolution")
+            if raw is None:
+                if c.get("rm"):
+                    raise ValueError(
+                        f"{label}: rm: needs `resolution: <R>` (spectrograph "
+                        f"resolving power). {RM_BETA_MIGRATION}"
+                    )
+                self.rm_resolution.append(None)
+                continue
+            # Same gate as dopptom's resolution: R sets beta_IP = c/(R 2
+            # sqrt(ln 2)), so a non-numeric, non-finite or implausible value
+            # (a bool, a string, `.inf`, a typo like 44) must fail here, by
+            # name. Strings are never parsed: numeric inputs are scalars.
+            if isinstance(raw, (bool, str)):
+                R = np.nan
+            else:
+                try:
+                    R = float(raw)
+                except (TypeError, ValueError):
+                    R = np.nan
+            if not np.isfinite(R) or not (1e2 <= R <= 1e7):
+                raise ValueError(
+                    f"{label}: `resolution:` must be a finite spectrograph "
+                    f"resolving power in 1e2..1e7; got {raw!r}."
+                )
+            self.rm_resolution.append(R)
         # Light-travel time, per file, on by default: the star's own
         # retardation across its orbits on every reflex column (_rv_model,
         # _emission_time; JDE 2026-11-04: "we should do it right and
@@ -356,6 +391,17 @@ class RVInstrument(Instrument):
                 "required": False,
                 "doc": (
                     "RM model: 'hirano2011' (default, the disk integral) or 'hirano2010' (the fast closed-form series)."
+                ),
+            },
+            {
+                "key": "resolution",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Spectrograph resolving power R. Required with rm:. "
+                    "the RM Gaussian width is beta = sqrt(beta_IP^2 + beta_thermal(teff)^2 + vmicro^2), "
+                    "beta_IP = c / (R 2 sqrt(ln 2)) (1/e half-width, Hirano+2011 Eq. 14)."
                 ),
             },
             {
@@ -1741,6 +1787,7 @@ class RVInstrument(Instrument):
                     bidx,
                     model=self.rm_model[inst_idx],
                     light_travel_time_active=self.light_travel_time[inst_idx],
+                    resolution=self.rm_resolution[inst_idx],
                 )  # (len(rows),) m/s
                 rm_internal = rm_ms / rv_ms_per_internal
                 rv_model = pt.inc_subtensor(rv_model[rows], rm_internal)
@@ -2010,6 +2057,7 @@ class RVInstrument(Instrument):
             self.rm_band[i],
             self.rm_model[i],
             bool(self.light_travel_time[i]),
+            self.rm_resolution[i],
         )
 
     def _plot_layout(self):

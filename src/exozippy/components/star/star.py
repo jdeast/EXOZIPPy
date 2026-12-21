@@ -499,6 +499,9 @@ class Star(Component):
         * **band** ``star_constrains_ld`` -- the Claret limb-darkening tie
           reads teff, feh and logg (hence radius) of each tied band's star
           (``Band.claret_tie_stars``).
+        * **rm** -- the Hirano Gaussian width (``rm.hirano_beta``) reads the
+          teff of each transited primary of an ``rm:`` orbit
+          (``rm.rm_primary_star_indices``).
         """
         out = []
 
@@ -610,6 +613,16 @@ class Star(Component):
             for param in ("teff", "feh", "radius"):
                 _mark(band.CLARET_CONSUMER_LABEL, param, tie_stars)
 
+        # The Rossiter-McLaughlin kernel's Gaussian width reads the
+        # transited star's teff (thermal term of rm.hirano_beta).
+        from ..rm import RM_TEFF_CONSUMER_LABEL, rm_primary_star_indices
+
+        _mark(
+            RM_TEFF_CONSUMER_LABEL,
+            "teff",
+            sorted(rm_primary_star_indices(system)),
+        )
+
         for param in self.STRUCTURE_PARAMS:
             _mark("user prior", param, self.user_constrained_elements(param))
 
@@ -698,6 +711,54 @@ class Star(Component):
             )
 
         self._warn_finite_source_radius(system, read["radius"])
+        self._warn_rm_only_teff(system, consumers)
+
+    def _warn_rm_only_teff(self, system, consumers):
+        """Warn when the RM kernel is the only real reader of a star's teff.
+
+        The Hirano Gaussian width reads teff only through
+        2 k teff / m_Fe + vmicro**2 (the Claret tie does not count: it
+        constrains limb darkening, not temperature). With vmicro pinned (the
+        default) teff is constrained only by the thermal width, which is weak
+        but not degenerate. If the user frees vmicro (a nonzero sigma), teff
+        and vmicro are not separately identifiable. Teff stays active either
+        way -- the thermal term is real -- and the warning says which case.
+        """
+        from ..band.band import Band
+        from ..rm import RM_TEFF_CONSUMER_LABEL
+
+        weak = {RM_TEFF_CONSUMER_LABEL, Band.CLARET_CONSUMER_LABEL}
+        by_star = {}
+        for c in consumers:
+            if c.param == "teff":
+                by_star.setdefault(c.star, set()).add(c.label)
+
+        def is_free(entry):
+            sigma = entry.get("sigma")
+            return isinstance(sigma, (int, float)) and float(sigma) > 0.0
+
+        vmicro_free = set(self.user_entry_elements("vmicro", is_free))
+        for s, labels in sorted(by_star.items()):
+            if not (RM_TEFF_CONSUMER_LABEL in labels and labels <= weak):
+                continue
+            where = (
+                f"[{self.prefix}] star {self.names[s]}: its Teff is read "
+                f"only by the Rossiter-McLaughlin line width (and the "
+                f"Claret tie, if any), where it enters as "
+                f"2 k Teff / m_Fe + vmicro^2"
+            )
+            if s in vmicro_free:
+                logger.warning(
+                    f"{where}. With star.vmicro free, the two are not "
+                    f"separately identifiable. Add a Teff prior, an SED or "
+                    f"an evolutionary model, or a vmicro prior."
+                )
+            else:
+                logger.warning(
+                    f"{where}. With star.vmicro pinned, Teff is constrained "
+                    f"only by the thermal width, which is weak. Add a Teff "
+                    f"prior, an SED or an evolutionary model."
+                )
 
     def _warn_finite_source_radius(self, system, radius_readers):
         """Rope, not gates: a finite-source source radius is free but
@@ -1783,6 +1844,9 @@ class Star(Component):
 
         rm_stars = rm_primary_star_indices(system)
         if rm_stars:
+            # vmicro (= xi) feeds the Gaussian width beta; vgamma is the
+            # Lorentzian width (components/rm.py, hirano_beta).
+            rm_terms = {"vmacro": None, "vmicro": None, "vgamma": None}
             self.manifest.update(
                 mode_manifest(
                     [
@@ -1790,11 +1854,7 @@ class Star(Component):
                         for i in range(self.n_elements)
                     ],
                     {
-                        "rmprimary": {
-                            "vmacro": None,
-                            "vbeta": None,
-                            "vmicro": None,
-                        },
+                        "rmprimary": rm_terms,
                         "plain": {},
                     },
                     where="star RM broadening (rm primaries)",

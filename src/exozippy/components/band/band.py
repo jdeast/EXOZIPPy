@@ -1216,15 +1216,18 @@ class Band(Component):
         -- the user asked for the tie, and a deliberately weak constraint is
         a legitimate choice.
         """
+        from exozippy.components.rm import RM_TEFF_CONSUMER_LABEL
+
+        # The RM line width reads teff only in combination with vmicro, so it
+        # is not an independent temperature constraint either.
+        weak = {self.CLARET_CONSUMER_LABEL, RM_TEFF_CONSUMER_LABEL}
         consumers = system.star.structure_consumers(system)
         star_names = list(system.star.names)
         for s in sorted({self.star_indices[i] for i in tied}):
             others = [
                 c
                 for c in consumers
-                if c.param == "teff"
-                and c.star == s
-                and c.label != self.CLARET_CONSUMER_LABEL
+                if c.param == "teff" and c.star == s and c.label not in weak
             ]
             if others:
                 continue
