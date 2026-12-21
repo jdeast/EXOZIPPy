@@ -499,6 +499,9 @@ class Star(Component):
         * **band** ``star_constrains_ld`` -- the Claret limb-darkening tie
           reads teff, feh and logg (hence radius) of each tied band's star
           (``Band.claret_tie_stars``).
+        * **rm** -- the Hirano Gaussian width (``rm.hirano_beta``) reads the
+          teff of each transited primary of an ``rm:`` orbit
+          (``rm.rm_primary_star_indices``).
         """
         out = []
 
@@ -609,6 +612,16 @@ class Star(Component):
             tie_stars = sorted(set(band.claret_tie_stars(system).values()))
             for param in ("teff", "feh", "radius"):
                 _mark(band.CLARET_CONSUMER_LABEL, param, tie_stars)
+
+        # The Rossiter-McLaughlin kernel's Gaussian width reads the
+        # transited star's teff (thermal term of rm.hirano_beta).
+        from ..rm import rm_primary_star_indices
+
+        _mark(
+            "rm(thermal broadening)",
+            "teff",
+            sorted(rm_primary_star_indices(system)),
+        )
 
         for param in self.STRUCTURE_PARAMS:
             _mark("user prior", param, self.user_constrained_elements(param))

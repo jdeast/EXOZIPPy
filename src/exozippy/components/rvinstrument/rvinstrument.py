@@ -84,12 +84,18 @@ class RVInstrument(Instrument):
                     f"{sorted(_valid_rm)}."
                 )
         # RM line broadening (components/rm.py): `resolution: <R>` gives the
-        # instrumental Gaussian width beta_IP = c / (R 2 sqrt(ln 2)) (Hirano 1/e half-width), folded
-        # with thermal (teff) and star.vmicro (xi) into beta.
-        self.rm_resolution = [c.get("resolution") for c in self.config]
+        # instrumental Gaussian width beta_IP = c / (R 2 sqrt(ln 2)) (Hirano
+        # 1/e half-width), folded with thermal (teff) and star.vmicro (xi)
+        # into beta.
+        # Normalised to float here so validation and the model read the same
+        # value (a YAML "44000" would otherwise reach compute_rm_rv a string).
+        self.rm_resolution = [
+            float(c["resolution"]) if c.get("resolution") is not None else None
+            for c in self.config
+        ]
         for i, c in enumerate(self.config):
             if c.get("rm") and not (
-                self.rm_resolution[i] and float(self.rm_resolution[i]) > 0
+                self.rm_resolution[i] and self.rm_resolution[i] > 0
             ):
                 raise ValueError(
                     f"[{self.prefix}] {c.get('name', i)}: rm: needs "

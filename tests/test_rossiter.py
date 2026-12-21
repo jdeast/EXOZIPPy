@@ -280,9 +280,16 @@ def rm_through_the_orbit():
             t = pt.dvector("t")
             # R chosen so the derived Hirano beta equals the fixture's 4000 m/s
             # (teff 5800 K, xi 1000 m/s): beta_IP = sqrt(4000^2 - beta_th^2 - xi^2).
-            beta_ip = np.sqrt(4000.0**2 - 2.0 * rm.K_B_SI * 5800.0 / rm.M_FE_KG - 1000.0**2)
+            beta_ip = np.sqrt(
+                4000.0**2 - 2.0 * rm.K_B_SI * 5800.0 / rm.M_FE_KG - 1000.0**2
+            )
             rv = rm.compute_rm_rv(
-                system, t, 0, 0, 0, light_travel_time_active=False,
+                system,
+                t,
+                0,
+                0,
+                0,
+                light_travel_time_active=False,
                 resolution=rm.C_MS / (beta_ip * 2.0 * np.sqrt(np.log(2.0))),
             )
             inputs = [
@@ -649,7 +656,13 @@ def _kelt17_two_instrument_system(tmp_path, n_rm=40):
     with open(os.path.join(exdir, "kelt17.yaml")) as fh:
         cfg = yaml.safe_load(fh)
     cfg["rvinstrument"] = [
-        {"name": "TRES_RM", "file": "rm_inst.rv", "rm": "b", "rm_band": "V", "resolution": 44000},
+        {
+            "name": "TRES_RM",
+            "file": "rm_inst.rv",
+            "rm": "b",
+            "rm_band": "V",
+            "resolution": 44000,
+        },
         {"name": "TRES_ORB", "file": "orb_inst.rv"},
     ]
 

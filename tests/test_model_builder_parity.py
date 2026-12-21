@@ -449,7 +449,13 @@ def _kelt17_split(tmp_path, n_rm=40, dense=False, tc_epoch=None):
     with open(os.path.join(exdir, "kelt17.yaml")) as fh:
         cfg = yaml.safe_load(fh)
     cfg["rvinstrument"] = [
-        {"name": "TRES_RM", "file": "rm_inst.rv", "rm": "b", "rm_band": "V", "resolution": 44000},
+        {
+            "name": "TRES_RM",
+            "file": "rm_inst.rv",
+            "rm": "b",
+            "rm_band": "V",
+            "resolution": 44000,
+        },
         {"name": "TRES_ORB", "file": "orb_inst.rv"},
     ]
     cfg["planet"].append({"name": "c"})

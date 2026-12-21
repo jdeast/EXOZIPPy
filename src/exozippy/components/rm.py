@@ -489,7 +489,10 @@ def compute_rm_rv(
             "on this rvinstrument file."
         )
     vbeta = hirano_beta(
-        resolution, star.teff.value[star_idx], star.vmicro.value[star_idx], sqrt=pt.sqrt
+        resolution,
+        star.teff.value[star_idx],
+        star.vmicro.value[star_idx],
+        sqrt=pt.sqrt,
     )
 
     if model == "hirano2010":
