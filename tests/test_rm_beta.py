@@ -100,3 +100,29 @@ def test_string_resolution_is_normalised(tmp_path):
     system = _rm_only_system(tmp_path, "44000")
     assert system.rvinstrument.rm_resolution == [44000.0]
     system.build_model()  # compute_rm_rv compares resolution > 0: must not raise
+
+
+@pytest.mark.parametrize("bad", [float("inf"), True, 44, "abc", -1000])
+def test_bad_resolution_rejected_by_name(tmp_path, bad):
+    with pytest.raises(ValueError, match="resolution"):
+        _rm_only_system(tmp_path, bad)
+
+
+def test_retired_vbeta_param_rejected():
+    from exozippy.config import _reject_retired_vbeta
+
+    with pytest.raises(ValueError, match="vbeta was removed"):
+        _reject_retired_vbeta({"star.A.vbeta": {"initval": 4000}})
+    with pytest.raises(ValueError, match="vbeta was removed"):
+        _reject_retired_vbeta({"star.A.vmicro": {"initval": "star.A.vbeta"}})
+    _reject_retired_vbeta({"star.A.vmicro": {"initval": 1000}})  # fine
+
+
+def test_rm_only_teff_warns_degeneracy(tmp_path, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        _rm_only_system(tmp_path, 44000)
+    assert any(
+        "not separately identifiable" in r.message for r in caplog.records
+    )

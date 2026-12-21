@@ -615,10 +615,10 @@ class Star(Component):
 
         # The Rossiter-McLaughlin kernel's Gaussian width reads the
         # transited star's teff (thermal term of rm.hirano_beta).
-        from ..rm import rm_primary_star_indices
+        from ..rm import RM_TEFF_CONSUMER_LABEL, rm_primary_star_indices
 
         _mark(
-            "rm(thermal broadening)",
+            RM_TEFF_CONSUMER_LABEL,
             "teff",
             sorted(rm_primary_star_indices(system)),
         )
@@ -711,6 +711,35 @@ class Star(Component):
             )
 
         self._warn_finite_source_radius(system, read["radius"])
+        self._warn_rm_only_teff(system, consumers)
+
+    def _warn_rm_only_teff(self, system, consumers):
+        """Warn when the RM kernel is the only real reader of a star's teff.
+
+        The Hirano Gaussian width reads teff only through
+        2 k teff / m_Fe + vmicro**2, so with nothing else on teff (the Claret
+        tie does not count: it constrains limb darkening, not temperature)
+        teff and vmicro are not separately identifiable. Teff stays active --
+        the thermal term is real -- but the degeneracy is named.
+        """
+        from ..band.band import Band
+        from ..rm import RM_TEFF_CONSUMER_LABEL
+
+        weak = {RM_TEFF_CONSUMER_LABEL, Band.CLARET_CONSUMER_LABEL}
+        by_star = {}
+        for c in consumers:
+            if c.param == "teff":
+                by_star.setdefault(c.star, set()).add(c.label)
+        for s, labels in sorted(by_star.items()):
+            if RM_TEFF_CONSUMER_LABEL in labels and labels <= weak:
+                logger.warning(
+                    f"[{self.prefix}] star {self.names[s]}: its Teff is read "
+                    f"only by the Rossiter-McLaughlin line width (and the "
+                    f"Claret tie, if any), where it enters with "
+                    f"star.vmicro as 2 k Teff / m_Fe + vmicro^2, so the two "
+                    f"are not separately identifiable. Add a Teff prior, an "
+                    f"SED or an evolutionary model, or a vmicro prior."
+                )
 
     def _warn_finite_source_radius(self, system, radius_readers):
         """Rope, not gates: a finite-source source radius is free but

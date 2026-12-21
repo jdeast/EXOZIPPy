@@ -89,19 +89,36 @@ class RVInstrument(Instrument):
         # into beta.
         # Normalised to float here so validation and the model read the same
         # value (a YAML "44000" would otherwise reach compute_rm_rv a string).
-        self.rm_resolution = [
-            float(c["resolution"]) if c.get("resolution") is not None else None
-            for c in self.config
-        ]
+        from ..rm import RM_BETA_MIGRATION
+
+        self.rm_resolution = []
         for i, c in enumerate(self.config):
-            if c.get("rm") and not (
-                self.rm_resolution[i] and self.rm_resolution[i] > 0
-            ):
+            label = f"[{self.prefix}] {c.get('name', i)}"
+            raw = c.get("resolution")
+            if raw is None:
+                if c.get("rm"):
+                    raise ValueError(
+                        f"{label}: rm: needs `resolution: <R>` (spectrograph "
+                        f"resolving power). {RM_BETA_MIGRATION}"
+                    )
+                self.rm_resolution.append(None)
+                continue
+            # Same gate as dopptom's resolution: R sets beta_IP = c/(R 2
+            # sqrt(ln 2)), so a non-numeric, non-finite or implausible value
+            # (a bool, `.inf`, a typo like 44) must fail here, by name.
+            if isinstance(raw, bool):
+                R = np.nan
+            else:
+                try:
+                    R = float(raw)
+                except (TypeError, ValueError):
+                    R = np.nan
+            if not np.isfinite(R) or not (1e2 <= R <= 1e7):
                 raise ValueError(
-                    f"[{self.prefix}] {c.get('name', i)}: rm: needs "
-                    f"`resolution: <R>` (spectrograph resolving power) to build "
-                    f"the Hirano Gaussian width from R, teff and vmicro (= xi)."
+                    f"{label}: `resolution:` must be a finite spectrograph "
+                    f"resolving power in 1e2..1e7; got {raw!r}."
                 )
+            self.rm_resolution.append(R)
         # Light-travel time, per file, on by default: the star's own
         # retardation across its orbits on every reflex column (_rv_model,
         # _emission_time; JDE 2026-11-04: "we should do it right and

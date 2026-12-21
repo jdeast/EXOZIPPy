@@ -276,6 +276,34 @@ def _sigma_is_zero(value):
         return False
 
 
+def _reject_retired_vbeta(user_params):
+    """Raise, with the migration, on the retired ``star.vbeta`` parameter.
+
+    The RM Gaussian width used to be sampled as ``star.vbeta``; it is now
+    derived per RV file (``components/rm.py:hirano_beta``). An unknown path
+    in a params file is otherwise ignored with only a generic warning, so an
+    old ``star.A.vbeta`` pin would silently stop doing anything (same
+    argument as ``_reject_renamed_arsun``).
+    """
+    msg = (
+        "star.vbeta was removed: the Rossiter-McLaughlin Gaussian width is "
+        "now derived per RV file from `resolution:` (instrumental), teff "
+        "(thermal) and star.vmicro, which is now the microturbulence xi. The "
+        "Lorentzian width, which vmicro used to set, is star.vgamma. Remove "
+        "this entry, add `resolution: <R>` to each rvinstrument file with "
+        "`rm:`, and check that any vmicro prior is a microturbulence value."
+    )
+    for key, spec in (user_params or {}).items():
+        if str(key) == "vbeta" or str(key).endswith(".vbeta"):
+            raise ValueError(f"'{key}': {msg}")
+        if isinstance(spec, dict):
+            for field, value in spec.items():
+                if isinstance(value, str) and "vbeta" in value:
+                    raise ValueError(
+                        f"'{key}.{field}' links to '{value}': {msg}"
+                    )
+
+
 def _reject_renamed_arsun(user_params):
     """Raise, with the fix, on the pre-rename ``arsun`` parameter spelling.
 
@@ -1135,6 +1163,7 @@ class ConfigManager:
         )
 
         _reject_renamed_arsun(user_params)
+        _reject_retired_vbeta(user_params)
         _reject_list_valued_fields(user_params)
         _reject_bare_string_values(user_params)
 

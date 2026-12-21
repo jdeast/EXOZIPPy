@@ -531,6 +531,22 @@ def rm_enabled(system):
     return len(rm_orbits_in_system(system)) > 0
 
 
+# Label of the RM kernel's teff reading in Star.structure_consumers. RM is
+# not an independent temperature constraint: the Hirano Gaussian width reads
+# teff only through 2 k teff / m_Fe + vmicro**2, degenerate with vmicro.
+RM_TEFF_CONSUMER_LABEL = "rm(thermal broadening)"
+
+# What changed for RM configs in 2026-12, quoted by the validation errors.
+RM_BETA_MIGRATION = (
+    "star.vbeta was removed: the Hirano Gaussian width is now derived per "
+    "RV file from `resolution:` (instrumental), teff (thermal) and "
+    "star.vmicro, which is now the microturbulence xi. The Lorentzian width, "
+    "which vmicro used to set, is star.vgamma (pinned at 1000 m/s by "
+    "default). Check that any vmicro prior in old params files is a "
+    "microturbulence value."
+)
+
+
 def rm_primary_star_indices(system):
     """Star indices that are the transited primary of an `rm:`-targeted
     orbit (mirrors dopptom.dt_primary_star_indices).  The Hirano kernel
