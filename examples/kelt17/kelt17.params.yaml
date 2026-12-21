@@ -22,11 +22,11 @@ star.A.vmacro:
   initval: 4000
   sigma: 0
   citation: EXOFASTv2 RM example
-star.A.vbeta:
-  initval: 4000
+star.A.vmicro:               # microturbulence xi, enters the Hirano Gaussian width
+  initval: 1000
   sigma: 0
-  citation: EXOFASTv2 RM example
-star.A.vmicro:
+  citation: assumed (EXOZIPPy default)
+star.A.vgamma:
   initval: 1000
   sigma: 0
   citation: EXOFASTv2 RM example
