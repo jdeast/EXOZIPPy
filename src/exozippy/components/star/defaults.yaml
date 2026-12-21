@@ -458,11 +458,12 @@ star:
     lower: 0.0
     upper: 50000.0
     initval: 1000.0
+    sigma: 0.0
     init_scale: 500.0
     unit: "m/s"
     internal_unit: "m/s"
     latex: "\\xi"
-    description: "Microturbulent Velocity (enters the Gaussian width beta)"
+    description: "Microturbulent Velocity (enters the Gaussian width beta; pinned; give a sigma to fit it)"
   vgamma:
     lower: 0.0
     upper: 50000.0

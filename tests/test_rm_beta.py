@@ -60,7 +60,7 @@ def test_rm_without_resolution_rejected(tmp_path):
         System(cfg)
 
 
-def _rm_only_system(tmp_path, resolution):
+def _rm_only_system(tmp_path, resolution, extra=None):
     """RM-only system: no SED/relation, untied band, no teff prior -- so only
     the RM kernel's thermal term reads star.teff."""
     from exozippy.system import System
@@ -93,6 +93,7 @@ def _rm_only_system(tmp_path, resolution):
         "orbit.0.period": {"initval": 3.0},
         "orbit.0.tc": {"initval": 2459000.0},
         "planet.0.radius": {"initval": 1.0},
+        **(extra or {}),
     }
     system = System(cfg, user_params=params)
     system.prepare()
@@ -152,14 +153,35 @@ def test_retired_vbeta_param_rejected():
     )
 
 
-def test_rm_only_teff_warns_degeneracy(tmp_path, caplog):
+def test_rm_only_teff_warns_weak_when_vmicro_pinned(tmp_path, caplog):
     """
-    Given an RM-only system whose teff nothing else reads,
+    Given an RM-only system whose teff nothing else reads, vmicro at its
+    pinned default,
     When the system is prepared,
-    Then a warning names the teff-vmicro degeneracy.
+    Then the warning says teff is constrained only by the weak thermal width,
+    not that it is degenerate with vmicro.
     """
     with caplog.at_level(logging.WARNING):
         _rm_only_system(tmp_path, 44000)
+
+    msgs = [r.message for r in caplog.records]
+    assert any("only by the thermal width" in m for m in msgs)
+    assert not any("not separately identifiable" in m for m in msgs)
+
+
+def test_rm_only_teff_warns_degeneracy_when_vmicro_free(tmp_path, caplog):
+    """
+    Given an RM-only system whose teff nothing else reads, and vmicro freed
+    with a nonzero sigma,
+    When the system is prepared,
+    Then the warning names the teff-vmicro degeneracy.
+    """
+    with caplog.at_level(logging.WARNING):
+        _rm_only_system(
+            tmp_path,
+            44000,
+            extra={"star.0.vmicro": {"initval": 1000, "sigma": 500}},
+        )
 
     assert any(
         "not separately identifiable" in r.message for r in caplog.records

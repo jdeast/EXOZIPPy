@@ -26,7 +26,8 @@ byte-identical to the file before the key existed.
 **Rossiter-McLaughlin line broadening** (`rm:` files; `components/rm.py`). The Hirano+2011
 kernel has two widths, and each stellar term has one home. The Gaussian width is
 `beta = sqrt(beta_IP^2 + 2 k teff / m_Fe + vmicro^2)` (Hirano+2011 Eq. 20,
-`rm.hirano_beta`): `star.vmicro` is the microturbulence xi and belongs HERE, the thermal
+`rm.hirano_beta`): `star.vmicro` is the microturbulence xi and belongs HERE (pinned at
+1000 m/s by default, since no fitted data constrain it; give a sigma to fit it), the thermal
 term reads the transited star's teff, and `beta_IP = c / (R 2 sqrt(ln 2))` comes from the
 file's required `resolution:` key. Every term is a 1/e half-width, because Eq. 14 writes
 the Gaussian as `exp(-v^2/beta^2)`, so `beta_IP` divides the FWHM `c/R` by `2 sqrt(ln 2)`,

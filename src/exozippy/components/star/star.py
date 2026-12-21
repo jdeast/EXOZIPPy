@@ -717,10 +717,12 @@ class Star(Component):
         """Warn when the RM kernel is the only real reader of a star's teff.
 
         The Hirano Gaussian width reads teff only through
-        2 k teff / m_Fe + vmicro**2, so with nothing else on teff (the Claret
-        tie does not count: it constrains limb darkening, not temperature)
-        teff and vmicro are not separately identifiable. Teff stays active --
-        the thermal term is real -- but the degeneracy is named.
+        2 k teff / m_Fe + vmicro**2 (the Claret tie does not count: it
+        constrains limb darkening, not temperature). With vmicro pinned (the
+        default) teff is constrained only by the thermal width, which is weak
+        but not degenerate. If the user frees vmicro (a nonzero sigma), teff
+        and vmicro are not separately identifiable. Teff stays active either
+        way -- the thermal term is real -- and the warning says which case.
         """
         from ..band.band import Band
         from ..rm import RM_TEFF_CONSUMER_LABEL
@@ -730,15 +732,32 @@ class Star(Component):
         for c in consumers:
             if c.param == "teff":
                 by_star.setdefault(c.star, set()).add(c.label)
+
+        def is_free(entry):
+            sigma = entry.get("sigma")
+            return isinstance(sigma, (int, float)) and float(sigma) > 0.0
+
+        vmicro_free = set(self.user_entry_elements("vmicro", is_free))
         for s, labels in sorted(by_star.items()):
-            if RM_TEFF_CONSUMER_LABEL in labels and labels <= weak:
+            if not (RM_TEFF_CONSUMER_LABEL in labels and labels <= weak):
+                continue
+            where = (
+                f"[{self.prefix}] star {self.names[s]}: its Teff is read "
+                f"only by the Rossiter-McLaughlin line width (and the "
+                f"Claret tie, if any), where it enters as "
+                f"2 k Teff / m_Fe + vmicro^2"
+            )
+            if s in vmicro_free:
                 logger.warning(
-                    f"[{self.prefix}] star {self.names[s]}: its Teff is read "
-                    f"only by the Rossiter-McLaughlin line width (and the "
-                    f"Claret tie, if any), where it enters with "
-                    f"star.vmicro as 2 k Teff / m_Fe + vmicro^2, so the two "
-                    f"are not separately identifiable. Add a Teff prior, an "
-                    f"SED or an evolutionary model, or a vmicro prior."
+                    f"{where}. With star.vmicro free, the two are not "
+                    f"separately identifiable. Add a Teff prior, an SED or "
+                    f"an evolutionary model, or a vmicro prior."
+                )
+            else:
+                logger.warning(
+                    f"{where}. With star.vmicro pinned, Teff is constrained "
+                    f"only by the thermal width, which is weak. Add a Teff "
+                    f"prior, an SED or an evolutionary model."
                 )
 
     def _warn_finite_source_radius(self, system, radius_readers):
