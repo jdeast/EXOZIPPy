@@ -283,24 +283,23 @@ def _reject_retired_vbeta(user_params):
     derived per RV file (``components/rm.py:hirano_beta``). An unknown path
     in a params file is otherwise ignored with only a generic warning, so an
     old ``star.A.vbeta`` pin would silently stop doing anything (same
-    argument as ``_reject_renamed_arsun``).
+    argument as ``_reject_renamed_arsun``). Only the fields that can hold a
+    link expression (``linking.LINKABLE_FIELDS``) are searched, so free text
+    such as a ``citation:`` may mention vbeta.
     """
-    msg = (
-        "star.vbeta was removed: the Rossiter-McLaughlin Gaussian width is "
-        "now derived per RV file from `resolution:` (instrumental), teff "
-        "(thermal) and star.vmicro, which is now the microturbulence xi. The "
-        "Lorentzian width, which vmicro used to set, is star.vgamma. Remove "
-        "this entry, add `resolution: <R>` to each rvinstrument file with "
-        "`rm:`, and check that any vmicro prior is a microturbulence value."
-    )
+    from .components.rm import RM_BETA_MIGRATION
+    from .linking import LINKABLE_FIELDS
+
     for key, spec in (user_params or {}).items():
         if str(key) == "vbeta" or str(key).endswith(".vbeta"):
-            raise ValueError(f"'{key}': {msg}")
+            raise ValueError(f"'{key}': {RM_BETA_MIGRATION}")
         if isinstance(spec, dict):
-            for field, value in spec.items():
+            for field in LINKABLE_FIELDS:
+                value = spec.get(field)
                 if isinstance(value, str) and "vbeta" in value:
                     raise ValueError(
-                        f"'{key}.{field}' links to '{value}': {msg}"
+                        f"'{key}.{field}' links to '{value}': "
+                        f"{RM_BETA_MIGRATION}"
                     )
 
 

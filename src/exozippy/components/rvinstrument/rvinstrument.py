@@ -87,8 +87,6 @@ class RVInstrument(Instrument):
         # instrumental Gaussian width beta_IP = c / (R 2 sqrt(ln 2)) (Hirano
         # 1/e half-width), folded with thermal (teff) and star.vmicro (xi)
         # into beta.
-        # Normalised to float here so validation and the model read the same
-        # value (a YAML "44000" would otherwise reach compute_rm_rv a string).
         from ..rm import RM_BETA_MIGRATION
 
         self.rm_resolution = []
@@ -105,8 +103,9 @@ class RVInstrument(Instrument):
                 continue
             # Same gate as dopptom's resolution: R sets beta_IP = c/(R 2
             # sqrt(ln 2)), so a non-numeric, non-finite or implausible value
-            # (a bool, `.inf`, a typo like 44) must fail here, by name.
-            if isinstance(raw, bool):
+            # (a bool, a string, `.inf`, a typo like 44) must fail here, by
+            # name. Strings are never parsed: numeric inputs are scalars.
+            if isinstance(raw, (bool, str)):
                 R = np.nan
             else:
                 try:

@@ -290,7 +290,7 @@ def rm_through_the_orbit():
                 0,
                 0,
                 light_travel_time_active=False,
-                resolution=rm.C_MS / (beta_ip * 2.0 * np.sqrt(np.log(2.0))),
+                resolution=rm.C_MPS / (beta_ip * 2.0 * np.sqrt(np.log(2.0))),
             )
             inputs = [
                 orbit.logP.value,

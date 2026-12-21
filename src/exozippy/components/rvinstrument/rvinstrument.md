@@ -23,6 +23,19 @@ phase terms and Taylor `VZ(t) - VZ(rv_epoch)` columns, `RVInstrument._rv_model`)
 file's Rossiter-McLaughlin anomaly where `rm:` asks for one. `data_format` absent is
 byte-identical to the file before the key existed.
 
+**Rossiter-McLaughlin line broadening** (`rm:` files; `components/rm.py`). The Hirano+2011
+kernel has two widths, and each stellar term has one home. The Gaussian width is
+`beta = sqrt(beta_IP^2 + 2 k teff / m_Fe + vmicro^2)` (Hirano+2011 Eq. 20,
+`rm.hirano_beta`): `star.vmicro` is the microturbulence xi and belongs HERE, the thermal
+term reads the transited star's teff, and `beta_IP = c / (R 2 sqrt(ln 2))` comes from the
+file's required `resolution:` key. Every term is a 1/e half-width, because Eq. 14 writes
+the Gaussian as `exp(-v^2/beta^2)`, so `beta_IP` divides the FWHM `c/R` by `2 sqrt(ln 2)`,
+not by the `2 sqrt(2 ln 2)` that gives sigma. The Lorentzian width is `star.vgamma`
+(pinned at 1000 m/s by default) and the radial-tangential macroturbulence is
+`star.vmacro`. Before 2026-12, `vmicro` was passed to the kernel as the Lorentzian width
+and a sampled `star.vbeta` stood in for the Gaussian one; `star.vbeta` is now rejected
+with the migration (`config._reject_retired_vbeta`). Tests: `tests/test_rm_beta.py`.
+
 **The star's own light-travel time** (`light_travel_time:`, per file, default ON; JDE
 2026-11-04: "we should do it right and include the ltt term and recompute the logp").
 The times are BJD_TDB ARRIVAL times, and the reflex light left the star at its EMISSION

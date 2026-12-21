@@ -32,13 +32,11 @@ import logging
 import numpy as np
 import pytensor.tensor as pt
 
+from ..constants import AMU_KG, C_MPS, K_B_SI
 from . import ltt
 from .limbdark import quad_limb_darkened_flux
 
-# Constants for the derived Hirano+2011 Gaussian width (same values allesfast uses).
-C_MS = 299792458.0  # speed of light, m/s
-K_B_SI = 1.380649e-23  # Boltzmann constant, J/K
-M_FE_KG = 55.845 * 1.66053906660e-27  # iron atom mass, kg
+M_FE_KG = 55.845 * AMU_KG  # iron atom mass (thermal width), kg
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +343,7 @@ def hirano_beta(resolution, teff, xi, sqrt=np.sqrt):
     convention: beta_th = sqrt(2 k teff / m_Fe) (most-probable speed), xi = microturbulence
     (Gray convention), and beta_IP = FWHM_IP / (2 sqrt(ln 2)) = c / (R 2 sqrt(ln 2)).
     (c / (R 2 sqrt(2 ln 2)) would be sigma and understates beta_IP by sqrt(2).)"""
-    beta_ip = C_MS / (float(resolution) * 2.0 * np.sqrt(np.log(2.0)))
+    beta_ip = C_MPS / (float(resolution) * 2.0 * np.sqrt(np.log(2.0)))
     return sqrt(beta_ip**2 + 2.0 * K_B_SI * teff / M_FE_KG + xi**2)
 
 
@@ -358,7 +356,8 @@ def compute_rm_rv(
     n_sigma=201,
     model="hirano2011",
     light_travel_time_active=True,
-    resolution=None,
+    *,
+    resolution,
 ):
     """Assemble the RM RV distortion [m/s] for one orbit at ``time``.
 
@@ -373,7 +372,7 @@ def compute_rm_rv(
     Rp/Rstar come from the ``planet`` component (``ar``, ``p``); the limb-
     darkening (u1, u2) from the ``rm_band`` Band -- same nodes the transit model
     uses, so the RM and transit LD are consistent.  Broadening terms
-    (vzeta/vbeta/vgamma) are the shared stellar nodes; vsini + lambda are on the
+    (vmacro/vmicro/vgamma) are the shared stellar nodes; vsini + lambda are on the
     orbit (coupled via the sqrt(vsini)cos/sin(lambda) reparameterization).
 
     ``model`` selects the kernel: ``hirano2011`` (default; the disk integral,
@@ -483,11 +482,6 @@ def compute_rm_rv(
     vsini = orbit.vsini.value[orbit_idx]
     vzeta = star.vmacro.value[star_idx]
     vgamma = star.vgamma.value[star_idx]
-    if resolution is None or not resolution > 0:
-        raise ValueError(
-            "RM needs the spectrograph resolving power: set `resolution: <R>` "
-            "on this rvinstrument file."
-        )
     vbeta = hirano_beta(
         resolution,
         star.teff.value[star_idx],
@@ -538,11 +532,12 @@ RM_TEFF_CONSUMER_LABEL = "rm(thermal broadening)"
 
 # What changed for RM configs in 2026-12, quoted by the validation errors.
 RM_BETA_MIGRATION = (
-    "star.vbeta was removed: the Hirano Gaussian width is now derived per "
-    "RV file from `resolution:` (instrumental), teff (thermal) and "
-    "star.vmicro, which is now the microturbulence xi. The Lorentzian width, "
-    "which vmicro used to set, is star.vgamma (pinned at 1000 m/s by "
-    "default). Check that any vmicro prior in old params files is a "
+    "star.vbeta was removed: the Rossiter-McLaughlin Gaussian width is now "
+    "derived per RV file from `resolution:` (instrumental), teff (thermal) "
+    "and star.vmicro, which is now the microturbulence xi. The Lorentzian "
+    "width, which vmicro used to set, is star.vgamma (pinned at 1000 m/s by "
+    "default). Remove any star.vbeta entry, add `resolution: <R>` to each "
+    "rvinstrument file with `rm:`, and check that any vmicro prior is a "
     "microturbulence value."
 )
 
