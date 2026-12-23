@@ -22,6 +22,7 @@ form WG14 asks every component pipeline to provide.
 | | |
 |---|---|
 | Component pipeline name | `exozippy_event_modeling` (placeholder) |
+| Container image | `ghcr.io/jdeast/exozippy_rges_pit:0.1.0` (public) |
 | Working group | WG3, event modeling |
 | Triggered by | A new candidate event or anomaly (WG5) |
 | Reads now | The event's light curves (Roman and ground-based), with each observer's position from an ephemeris file or a site |
@@ -245,6 +246,26 @@ Environment variables: `EXOZIPPY_INPUT_ROOT` (default `input_data`),
 `EXOZIPPY_OUTPUT_ROOT` (default `output_data`) and `EXOZIPPY_FIT_SETTINGS`
 (default `fit_settings.yaml`).
 
+## Publishing the image
+
+The image is published on the GitHub Container Registry as
+`ghcr.io/jdeast/exozippy_rges_pit`, the `container_image_uri` in
+`nena_configuration.toml`. A published image pins EXOZIPPy to one commit,
+so it can be rebuilt exactly; its tag is the component version.
+
+```shell
+cd containers/rges_pit
+docker build -f Containerfile --build-arg EXOZIPPY_REF=<commit> \
+    -t ghcr.io/jdeast/exozippy_rges_pit:<version> .
+docker push ghcr.io/jdeast/exozippy_rges_pit:<version>
+```
+
+Pushing needs a GitHub token with the `write:packages` scope
+(`gh auth refresh -s write:packages`, then
+`gh auth token | docker login ghcr.io -u <user> --password-stdin`).
+A new version also updates the tag in `nena_configuration.toml` and
+`compose.yaml`.
+
 ## Questions for WG14
 
 1. **Long fits.** A binary-lens posterior takes one to several days, past the
@@ -273,5 +294,6 @@ Environment variables: `EXOZIPPY_INPUT_ROOT` (default `input_data`),
    photometry product formats be defined? This component adapts to their
    names. It needs coordinates, light-curve locations and their time system;
    the planned keys above are what it would like.
-6. **Names.** The component name, image registry, S3 bucket names and
-   upstream source names in `nena_configuration.toml` are placeholders.
+6. **Names.** The component name, S3 bucket names and upstream source names
+   in `nena_configuration.toml` are placeholders. The image is published on
+   ghcr.io ("Publishing the image"); say if the pipeline wants it elsewhere.

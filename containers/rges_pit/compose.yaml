@@ -6,7 +6,7 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-    image: docker.io/jdeast/exozippy_rges_pit:0.1.0
+    image: ghcr.io/jdeast/exozippy_rges_pit:0.1.0
     working_dir: /workspace
     environment:
       NENA_DEPLOYMENT_TYPE: local

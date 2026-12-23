@@ -1,6 +1,7 @@
-# PLACEHOLDERS until WG14 assigns them -- see README.md, "Open questions".
+# Names are PLACEHOLDERS until WG14 assigns them -- see README.md, "Questions
+# for WG14". The image URI is real (README.md, "Publishing the image").
 component_pipeline_name = 'exozippy_event_modeling'
-container_image_uri = 'docker.io/jdeast/exozippy_rges_pit:0.1.0'
+container_image_uri = 'ghcr.io/jdeast/exozippy_rges_pit:0.1.0'
 # The upstream that announces a new candidate event (WG5); name TBD.
 input_event_source_names = ['event_and_anomaly_detection_pipeline']
 required_s3_buckets = ['photometry_bucket', 'wg3_event_modeling_bucket']
