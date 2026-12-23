@@ -9,7 +9,7 @@ services:
     image: docker.io/jdeast/exozippy_rges_pit:0.1.0
     working_dir: /workspace
     environment:
-      NENA_IN_EVENT_PIPELINE: "false"
+      NENA_DEPLOYMENT_TYPE: local
       EXOZIPPY_INPUT_ROOT: /workspace/input_data
       EXOZIPPY_OUTPUT_ROOT: /workspace/output_data
       EXOZIPPY_FIT_SETTINGS: /workspace/fit_settings_quick.yaml

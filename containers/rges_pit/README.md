@@ -273,9 +273,5 @@ Environment variables: `EXOZIPPY_INPUT_ROOT` (default `input_data`),
    photometry product formats be defined? This component adapts to their
    names. It needs coordinates, light-curve locations and their time system;
    the planned keys above are what it would like.
-6. **A `nena_component_tools` bug (0.3.2).** Locally, `LocalTask.log_failure`
-   calls `json.dumps` on a dictionary holding `input_event_path`, a `Path`.
-   It raises `TypeError`, so every local failure crashes the loop instead of
-   being logged. Converting the path with `str()` fixes it.
-7. **Names.** The component name, image registry, S3 bucket names and
+6. **Names.** The component name, image registry, S3 bucket names and
    upstream source names in `nena_configuration.toml` are placeholders.
