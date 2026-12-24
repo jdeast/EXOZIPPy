@@ -253,18 +253,22 @@ The image is published on the GitHub Container Registry as
 `nena_configuration.toml`. A published image pins EXOZIPPy to one commit,
 so it can be rebuilt exactly; its tag is the component version.
 
+Publish with the "RGES-PIT image" workflow
+(`.github/workflows/rges-pit-image.yml`): Actions -> RGES-PIT image ->
+Run workflow, giving the version and, optionally, the EXOZIPPy commit
+(default: the commit the workflow runs on). It builds the image, checks that
+EXOZIPPy imports and that pytensor found a C compiler, and pushes
+`<version>` and `latest`. Because the workflow pushes with the repository's
+own token, the package is linked to this repository. A new version also
+updates the tag in `nena_configuration.toml` and `compose.yaml`.
+
+To build the same image locally:
+
 ```shell
 cd containers/rges_pit
 docker build -f Containerfile --build-arg EXOZIPPY_REF=<commit> \
     -t ghcr.io/jdeast/exozippy_rges_pit:<version> .
-docker push ghcr.io/jdeast/exozippy_rges_pit:<version>
 ```
-
-Pushing needs a GitHub token with the `write:packages` scope
-(`gh auth refresh -s write:packages`, then
-`gh auth token | docker login ghcr.io -u <user> --password-stdin`).
-A new version also updates the tag in `nena_configuration.toml` and
-`compose.yaml`.
 
 ## Questions for WG14
 

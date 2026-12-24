@@ -1,0 +1,107 @@
+# Build the RGES-PIT component image (containers/rges_pit) and push it to
+# the GitHub Container Registry as ghcr.io/<owner>/exozippy_rges_pit:<version>.
+#
+# Run by hand (Actions -> "RGES-PIT image" -> Run workflow). The image pins
+# EXOZIPPy to one commit -- by default the commit the workflow runs on -- so
+# a published version can be rebuilt exactly. See "Publishing the image" in
+# containers/rges_pit/README.md.
+#
+# Pushing from this workflow, with the job's own token, links the package to
+# this repository, so the image's settings and visibility are managed from the
+# repository's Packages section.
+name: RGES-PIT image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag, the component version (e.g. 0.1.0)"
+        required: true
+      exozippy_ref:
+        description: "EXOZIPPy commit to install (default: the commit this run is on)"
+        required: false
+        default: ""
+      latest:
+        description: "Also tag the image as latest"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve names
+        id: names
+        env:
+          VERSION: ${{ inputs.version }}
+          REF_IN: ${{ inputs.exozippy_ref }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in
+            *[!A-Za-z0-9._-]*|"") echo "::error::bad version '$VERSION'"; exit 1;;
+          esac
+          ref="${REF_IN:-$GITHUB_SHA}"
+          case "$ref" in
+            *[!A-Za-z0-9._/-]*) echo "::error::bad exozippy_ref '$ref'"; exit 1;;
+          esac
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${owner}/exozippy_rges_pit" >> "$GITHUB_OUTPUT"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        working-directory: containers/rges_pit
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          REF: ${{ steps.names.outputs.ref }}
+          VERSION: ${{ inputs.version }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          docker build -f Containerfile \
+              --build-arg "EXOZIPPY_REF=${REF}" \
+              --label "org.opencontainers.image.source=${SOURCE}" \
+              --label "org.opencontainers.image.revision=${REF}" \
+              --label "org.opencontainers.image.version=${VERSION}" \
+              --label "org.opencontainers.image.description=EXOZIPPy as an RGES-PIT component pipeline" \
+              --label "org.opencontainers.image.licenses=BSD-3-Clause" \
+              -t "${IMAGE}:${VERSION}" .
+
+      - name: Check the image
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The installed packages import, and pytensor found a C compiler
+          # (without one it falls back to a much slower pure-Python backend).
+          docker run --rm "${IMAGE}:${VERSION}" python -c "
+          import exozippy, nena_component_tools, pytensor
+          assert pytensor.config.cxx, 'no C compiler for pytensor'
+          print('exozippy', exozippy.__version__, 'cxx', pytensor.config.cxx)
+          "
+
+      - name: Push
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          VERSION: ${{ inputs.version }}
+          LATEST: ${{ inputs.latest }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push "${IMAGE}:${VERSION}"
+          if [ "$LATEST" = "true" ]; then
+            docker tag "${IMAGE}:${VERSION}" "${IMAGE}:latest"
+            docker push "${IMAGE}:latest"
+          fi
+          echo "Pushed ${IMAGE}:${VERSION}" >> "$GITHUB_STEP_SUMMARY"
