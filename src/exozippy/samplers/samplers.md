@@ -976,6 +976,24 @@ review 1.6.18). Round 1 left seed 6 at lp +31109; every seed started round 2
 nothing said so. The summary's `boundary_dlps` records each boundary's
 per-seed lp change. Tests: `tests/test_polish_round_boundary.py`.
 
+**Seeds k > 0 carry their logit coordinate across, not just the physical
+value.** `apply_polished_starts` writes a polished seed k > 0 back into
+`config_manager.seed_resolved` as physical values, and `get_raw_starts`
+re-derives its raw start from them through `Parameter.raw_from_initval`.
+Near a wall that inverse is not exact: it nudges q inward to `q_floor`
+(right for a start the engine or a user supplied, which may sit ON a bound),
+and recovering q = (v - lower)/span from the physical value loses digits. A
+polished seed whose element the optimizer drove within `q_floor` of a bound
+therefore came back several nats away, per element -- KMT-2019-BLG-0253's
+seed 1 failed its round-4 boundary by +30 nats this way, with the red-clump
+[Fe/H] on its bound. So `apply_polished_starts` also records each logit
+element's lq (`Parameter.logits_from_raw`, unchanged by re-centering and
+re-whitening), and `get_raw_starts` passes it to `raw_from_initval` as
+`exact_logits`. It is used only while `seed_resolved` still holds the
+physical value it was stored with; anything else rewrote a polished seed,
+and that raises. Seed 0 never needed this: its raw start is written
+directly into `raw_initval`.
+
 **Why 400 steps for L-BFGS too.** Measured on ob140939's round 1 (preliminary
 whitening, threshold 8.5 nats): windows of 10 / 25 / 50 / 100 iterations fire
 13-110 iterations in, during the climb's slow first bend, 4.8-13 nats short

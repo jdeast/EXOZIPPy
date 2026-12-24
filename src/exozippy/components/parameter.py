@@ -4474,7 +4474,7 @@ class Parameter:
             )
         return tf
 
-    def raw_from_initval(self, initval_internal):
+    def raw_from_initval(self, initval_internal, exact_logits=None):
         """Map an alternate physical initval (internal units) to the raw
         start for this parameter's sampled elements, using the frozen forward
         transform from build_pymc.
@@ -4487,6 +4487,12 @@ class Parameter:
         or if a logit element's value falls outside its [lower, upper] bound
         -- a clipped start would sit in no basin, so the caller must skip that
         seed loudly rather than silently move it.
+
+        ``exact_logits`` ({element index: lq}) gives the logit coordinate of
+        a logit element directly, for a seed an optimizer polished
+        (System._exact_logits_for): the raw start is then exactly
+        (lq - anchor) / scale, with no q_floor nudge and no loss of digits
+        from recovering q out of the physical value.
         """
         tf = getattr(self, "_raw_transform", None)
         if tf is None:
@@ -4514,7 +4520,11 @@ class Parameter:
                     f"{self.label}[{i}] seed initval is {v[i]} -- a seed must "
                     f"say where it starts"
                 )
-            if tf["use_logit"][i]:
+            if tf["use_logit"][i] and exact_logits and i in exact_logits:
+                raw[j] = (exact_logits[i] - tf["logit_q_inits"][i]) / max(
+                    tf["init_scale_logits"][i], 1e-30
+                )
+            elif tf["use_logit"][i]:
                 lower, upper = tf["lowers"][i], tf["uppers"][i]
                 span = upper - lower
                 q = (v[i] - lower) / span
@@ -4541,6 +4551,24 @@ class Parameter:
                     tf["gaussian_scales"][i], 1e-30
                 )
         return raw
+
+    def logits_from_raw(self, raw_vec):
+        """The logit coordinate lq = anchor + scale * raw of each sampled
+        logit element, UNCLIPPED, as a full-length element vector (NaN for
+        Gaussian and non-sampled elements).  Unlike the physical value, lq
+        survives re-centering and re-whitening exactly; see
+        System._exact_logits_for.
+        """
+        tf = self._raw_transform
+        raw = np.asarray(raw_vec, dtype=float).reshape(-1)
+        out = np.full(self._n_elements(), np.nan)
+        for j, i in enumerate(tf["sampled_idx"]):
+            if tf["use_logit"][i]:
+                out[i] = (
+                    tf["logit_q_inits"][i]
+                    + tf["init_scale_logits"][i] * raw[j]
+                )
+        return out
 
     def phys_from_raw(self, raw_vec):
         """Map raw coordinates to physical values (internal units).

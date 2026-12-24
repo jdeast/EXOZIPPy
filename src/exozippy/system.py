@@ -278,6 +278,12 @@ class System(Component):
         # _add_branch_mixtures and read by exozippy.branches at wrap-up.
         self._branch_combination_terms = []
         self._branch_combination_replacements = []
+        # Exact logit coordinates of polished seeds k > 0, written by
+        # apply_polished_starts and read by get_raw_starts:
+        # {(seed k, label, element i): (physical value, lq)}.  See
+        # apply_polished_starts for why the physical value alone does not
+        # round-trip.
+        self._polished_seed_logits = {}
         # Record the params file ONLY when one was really read: an in-memory
         # user_params dict must not be blamed on a parameter_file the config
         # happens to name but System never opened -- and neither must a config
@@ -1733,7 +1739,9 @@ class System(Component):
                 if iv is None:
                     continue  # not seeded: keep the seed-0 raw start
                 try:
-                    raw_vec = par.raw_from_initval(iv)
+                    raw_vec = par.raw_from_initval(
+                        iv, exact_logits=self._exact_logits_for(k, par, iv)
+                    )
                 except SeedBoundViolation as e:
                     logger.warning(
                         f"Multi-seed: seed {k} start violates a bound ({e}); "
@@ -1828,10 +1836,47 @@ class System(Component):
                         )
                     comp_type = par.label.split(".")[0]
                     param_name = par.label.split(".", 1)[1]
+                    lqs = par.logits_from_raw(new_raw)
                     for i in tf["sampled_idx"]:
                         seed_resolved[k][f"{comp_type}.{i}.{param_name}"] = (
                             float(phys[i])
                         )
+                        if tf["use_logit"][i]:
+                            self._polished_seed_logits[(k, par.label, i)] = (
+                                float(phys[i]),
+                                float(lqs[i]),
+                            )
+
+    def _exact_logits_for(self, k, par, iv):
+        """{element i: lq} for seed ``k``'s polished logit elements of ``par``.
+
+        The physical value apply_polished_starts writes into seed_resolved
+        does not round-trip through raw_from_initval near a wall: that path
+        nudges q inward to q_floor (right for a start the engine or a user
+        supplied, wrong for a point an optimizer reached) and loses digits of
+        q = (v - lower)/span.  A polished seed whose element sat within
+        q_floor of a bound came back several nats away (KMT-2019-BLG-0253,
+        seed 1: +30 nats, caught by polish._check_round_boundary).  The logit
+        coordinate lq is unchanged by re-centering and re-whitening, so it is
+        carried instead.  It is used only while seed_resolved still holds the
+        exact physical value it was stored with; any other value there is a
+        writer this bookkeeping does not know about, and raises.
+        """
+        out = {}
+        for i in par._raw_transform["sampled_idx"]:
+            stored = self._polished_seed_logits.get((k, par.label, i))
+            if stored is None:
+                continue  # never polished: an engine or user start
+            phys, lq = stored
+            if float(iv[i]) != phys:
+                raise RuntimeError(
+                    f"System.get_raw_starts: seed {k} {par.label}[{i}] is "
+                    f"{float(iv[i])!r} in config_manager.seed_resolved, but "
+                    f"apply_polished_starts wrote {phys!r} there; something "
+                    f"else rewrote a polished seed"
+                )
+            out[int(i)] = lq
+        return out
 
     def recenter_whitening_anchor(self, model):
         """Make ``model.initial_point()`` the canonical start, structurally.
