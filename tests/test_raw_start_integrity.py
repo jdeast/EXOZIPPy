@@ -129,6 +129,7 @@ class _StubSystem:
 
         self.config_manager = _CM()
         self.config_manager.seed_resolved = seed_resolved
+        self._polished_seed_logits = {}  # set by System.__init__
 
     def get_all_parameters(self):
         return self._params
