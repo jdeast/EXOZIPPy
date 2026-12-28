@@ -40,7 +40,8 @@ orbit:
 # Relative astrometry: each dataset traces one orbit (companion group
 # relative to primary group, PA East of North).  The A-BC data follow the
 # photocenter of the unresolved B+C pair; band: "V" lets the SED weigh the
-# B-vs-C fluxes for the nested photocenter wobble of the BC orbit.
+# B-vs-C fluxes for the nested photocenter wobble of the BC orbit (the
+# historical epochs are visual/photographic; V is the closest band).
 astrometryinstrument:
   - name: "BC"
     file: "KELT-4_B-C.rel.dat"
@@ -53,6 +54,20 @@ astrometryinstrument:
     orbit: "A-BC"
     sep_unit: "arcsec"
     band: "V"
+  # Keck/NIRC2 AO epochs resolve B and C, so their B+C photocenter is
+  # weighed in the band each was taken in (one dataset per band).
+  - name: "ABC_Kp"
+    file: "KELT-4_A-BC.NIRC2_Kp.rel.dat"
+    mode: "rel"
+    orbit: "A-BC"
+    sep_unit: "mas"
+    band: "Kp"
+  - name: "ABC_Ks"
+    file: "KELT-4_A-BC.NIRC2_Ks.rel.dat"
+    mode: "rel"
+    orbit: "A-BC"
+    sep_unit: "mas"
+    band: "Ks"
 
 transit:
   - name: "TESS_S48"
@@ -68,6 +83,10 @@ band:
     filter: "TESS"
   - name: "V"
     filter: "V"
+  - name: "Kp"
+    filter: "Keck/NIRC2.Kp"
+  - name: "Ks"
+    filter: "Keck/NIRC2.Ks"
 
 rvinstrument:
   #- name: "EXPERT"
