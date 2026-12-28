@@ -68,7 +68,7 @@ astrometryinstrument:
     orbit: "A-BC"
     sep_unit: "mas"
     band: "Ks"
-  # Gaia DR4 catalog positions of A and B+C at J2017.5 (G-band photocenter).
+  # Gaia DR4 resolved-pair solution of A and B+C at J2017.5 (G-band photocenter).
   - name: "ABC_G"
     file: "KELT-4_A-BC.GaiaDR4_G.rel.dat"
     mode: "rel"

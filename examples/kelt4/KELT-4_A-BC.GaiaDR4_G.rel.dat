@@ -6,26 +6,31 @@
 #
 # Columns: time[BJD_TDB]  sep[mas]  err_sep[mas]  pa[deg]  err_pa[deg]
 #
-# Source: the gaia_source positions at the DR4 reference epoch J2017.5 of
-# Gaia DR4 727624020367528576 (A, RUWE 1.02) and Gaia DR4
-# 727624020367030528 (B+C, G = 12.49, 1.567" away), differenced on the
-# tangent plane.  The time is J2017.5 (JD 2457936.875); its TCB-TDB
+# Source: the Gaia DR4 resolved-pair solution (gaiadr4.nss_resolved_pair,
+# solution_type ResolvedPairLinear) of primary Gaia DR4 727624020367528576
+# (A, RUWE 1.02) and secondary 727624020367030528 (B+C, G = 12.49): one
+# joint fit of both sources, with a common parallax (4.507 +/- 0.032 mas)
+# and linear relative motion, at the DR4 reference epoch J2017.5
+# (separation 1567.06 mas, position_angle 29.0166 deg).  No acceleration
+# term was retained.  The time is J2017.5 (JD 2457936.875); its TCB-TDB
 # difference (~20 s) is irrelevant here.
 #
-# Uncertainty: the formal error of the difference is 0.03 mas, but B+C is a
-# 48-mas pair that Gaia partly resolves (RUWE 3.15, astrometric excess noise
-# 0.28 mas, ipd_gof_harmonic_amplitude 0.62), so its catalog position is an
+# Uncertainty: the formal error of the relative position is ~0.05 mas, but
+# B+C is a 48-mas pair that Gaia partly resolves (gaia_source RUWE 3.15;
+# the resolved-pair fit's tuwe_secondary 2.43), so its position is an
 # imperfect G-band photocenter.  0.5 mas in separation and the same in the
 # tangential direction (0.018 deg) is a deliberately conservative choice.
 #
-# Check: the Keck/NIRC2 Ks point of 2015.97 (KELT-4_A-BC.NIRC2_Ks.rel.dat),
-# carried to J2017.5 with the DR4 relative proper motion of B+C with
-# respect to A, (-0.773, +1.497) mas/yr in (East, North), lands within
-# 1.1 mas of this position.  The DR4 relative proper motion itself is not
-# used as data: no rel-mode velocity observable exists yet.
+# Checks: the separate gaia_source positions of the two sources give
+# 1567.00 mas at 29.020 deg, 0.1 mas from this.  The Keck/NIRC2 Ks point of
+# 2015.97 (KELT-4_A-BC.NIRC2_Ks.rel.dat), carried to J2017.5 with the
+# resolved-pair relative proper motion, (-0.876, +1.675) +/- 0.045 mas/yr
+# in (East, North), lands within 1.2 mas of this position.  That relative
+# proper motion is not used as data: no rel-mode velocity observable exists
+# yet.
 #
 # The G filter curve is the DR3 one (GAIA/GAIA3.G); DR4 passbands are
 # pending review.
 #
 # time[BJD_TDB]   sep       err_sep  pa       err_pa
-2457936.875       1567.00   0.50     29.020   0.018   # J2017.5 Gaia DR4
+2457936.875       1567.06   0.50     29.017   0.018   # J2017.5 Gaia DR4 resolved pair
