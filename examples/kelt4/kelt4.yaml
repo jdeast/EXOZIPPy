@@ -68,6 +68,13 @@ astrometryinstrument:
     orbit: "A-BC"
     sep_unit: "mas"
     band: "Ks"
+  # Gaia DR4 catalog positions of A and B+C at J2017.5 (G-band photocenter).
+  - name: "ABC_G"
+    file: "KELT-4_A-BC.GaiaDR4_G.rel.dat"
+    mode: "rel"
+    orbit: "A-BC"
+    sep_unit: "mas"
+    band: "G"
 
 transit:
   - name: "TESS_S48"
@@ -87,6 +94,8 @@ band:
     filter: "Keck/NIRC2.Kp"
   - name: "Ks"
     filter: "Keck/NIRC2.Ks"
+  - name: "G"
+    filter: "GAIA/GAIA3.G"
 
 rvinstrument:
   #- name: "EXPERT"

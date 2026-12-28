@@ -16,6 +16,11 @@ star.A.distance:
   mu: 218.055
   sigma: 0.889
   citation: [GaiaCollaboration:2016, GaiaCollaboration:2023]
+# Gaia DR4 727624020367528576 (A, RUWE 1.02) gives a raw parallax of
+# 4.5258 +/- 0.0093 mas (221.0 pc), 0.06 mas (3 sigma) below DR3.  Kept out
+# of the prior until the DR4 parallax zero point is published.  Do not use
+# the B+C parallax (4.355 +/- 0.027 mas): that source is the partly resolved
+# 48-mas B-C pair (RUWE 3.15), and its parallax is 6 sigma off A's.
 # 3*E(B-V) upper limit (mkticsed.py)
 star.A.av:
   upper: 0.0521
