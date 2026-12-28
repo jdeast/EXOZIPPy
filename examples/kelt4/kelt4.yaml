@@ -33,7 +33,12 @@ orbit:
   - name: "BC"
     primary: ["C"]
     companion: ["B"]
+  # A-(B+C): P ~ 3900 yr, so its curvature over 1972-2017 (~4 mas) is below
+  # the data; a straight line, whose velocity takes the Gaia DR4 relative
+  # proper motion as a prior (kelt4_sed.params.yaml).  It moves B and C
+  # together, so the B-C data do not see it.
   - name: "A-BC"
+    type: "constant_velocity"
     primary: ["A", "b"]
     companion: ["B", "C"]
 
