@@ -937,6 +937,131 @@ def tc_from_tp(tp, ecc, omega, period):
 
 
 # ----------------------------------------------------------------------
+# The time of MINIMUM PROJECTED SEPARATION, T_T (EXOFASTv2's `tt`).
+#
+# A transit is centered on the instant the planet is closest to the star on
+# the sky, not on the conjunction: on an inclined eccentric orbit the two
+# differ, because the planet's distance changes across the transit.  With
+# the true anomaly at conjunction f_c = pi/2 - omega and the minimum at
+# f_c + theta, minimizing the projected separation
+# r^2 (1 - sin^2 i sin^2(omega + f)) over f gives EXACTLY
+#
+#     F(theta) = sin(theta) (sin^2 i cos(theta) + e sin omega)
+#                + e cos^2 i cos(omega) cos(theta) = 0,
+#
+# the fixed point Csizmadia (2020, eq 14) writes as tan(theta) =
+# -e cos(omega) cos^2 i / (cos(theta) sin^2 i + e sin omega), which is what
+# EXOFASTv2's tc2tt.pro iterates.  T_T - T_C is then the mean-anomaly
+# difference between f_c + theta and f_c, times P/2pi.  For HD 80606 b
+# (e = 0.93, i = 89.24 deg) it is -12.5 min, against a transit that times
+# its own center to a few minutes -- which is why sampling T_C forces the
+# sampler to move T_C with e, omega and i, and sampling T_T does not.
+#
+# WHERE THE ROOT EXISTS.  At cos i = 0, theta = 0.  Continued in cos i, the
+# root near zero survives until it merges with a maximum of the separation
+# (a fold), which happens only for sin omega < 0; beyond it the minimum near
+# conjunction is gone, and EXOFASTv2's iteration either fails to converge
+# or converges to garbage (it does so on large, grazing companions).  The
+# fold never occurs on an orbit that both TRANSITS (b <= 1 + p) and does not
+# COLLIDE (a (1 - e) >= R_* (1 + p), the planet's max_ecc): those two bound
+#
+#     cos i <= C_SAFE = (1 + e sin omega) / (1 + e),
+#
+# the inclination of an orbit that both grazes and touches, and the root
+# continued from cos i = 0 survives to C_SAFE for every e and omega (measured
+# on a 190 x 1440 grid in (e, omega) down to e = 1e-4; past it the fold can
+# follow within 1% at small e, which is why the cap is C_SAFE itself and not
+# a margin above it).  So cos^2 i is capped at C_SAFE^2 before it
+# enters F: EXACT on every orbit where a transit time means anything, and a
+# well-defined, finite, differentiable continuation on the non-transiting
+# and colliding orbits a sampler with a free cos i will still visit.  The
+# cap is `pt.minimum`, whose clamped side has a zero, FINITE gradient: there
+# is no radicand here, so it is not the sqrt'(0) trap.
+#
+# THE SOLVE.  Newton from theta = 0.  F'(0) = sin^2 i + e sin omega > 0
+# under the cap, and Newton from zero reaches 1e-13 in at most 5 iterations
+# everywhere at the cap (measured on the same grid; never on a maximum);
+# TT_NEWTON_ITERATIONS leaves room.  Those iterations are DETACHED from the
+# gradient, and one final Newton step is attached: at a converged root its
+# derivative is exactly the implicit-function one, -F_x/F'(theta), so the
+# gradient is exact and costs one step, not the unrolled loop.
+# ----------------------------------------------------------------------
+
+TT_NEWTON_ITERATIONS = 12
+
+
+def _tt_theta(ecc, omega, cosi, xp=pt):
+    """True-anomaly offset of minimum projected separation from conjunction.
+
+    See the block comment above for the equation, the cap and the solve.
+    Backend-agnostic through ``xp=`` (numpy for seeds and tests); only the
+    pytensor form detaches the Newton iterations.
+    """
+    sinw = xp.sin(omega)
+    cosw = xp.cos(omega)
+    a_coef = ecc * sinw
+    c_safe = (1.0 + a_coef) / (1.0 + ecc)
+    c2 = xp.minimum(cosi * cosi, c_safe * c_safe)
+    s2 = 1.0 - c2
+    b_coef = ecc * c2 * cosw
+
+    def newton(theta):
+        sin_t = xp.sin(theta)
+        cos_t = xp.cos(theta)
+        f = sin_t * (s2 * cos_t + a_coef) + b_coef * cos_t
+        df = (
+            s2 * (cos_t * cos_t - sin_t * sin_t)
+            + a_coef * cos_t
+            - b_coef * sin_t
+        )
+        return theta - f / df
+
+    theta = 0.0 * ecc
+    for _ in range(TT_NEWTON_ITERATIONS):
+        theta = newton(theta)
+    if xp is pt:
+        from pytensor.gradient import disconnected_grad
+
+        theta = disconnected_grad(theta)
+    return newton(theta)
+
+
+def tt_minus_tc(ecc, omega, cosi, period, xp=pt):
+    """``T_T - T_C`` in days: the mean-anomaly difference between the
+    minimum of projected separation and the conjunction, times ``P/2pi``,
+    wrapped into ``(-P/2, P/2]``.  ``omega`` in radians.  The offset is
+    geometric (target frame); it is applied to the observed ``tc`` as is,
+    which neglects the light-travel difference across it, ``zdot * dt / c``
+    (under a second for any shipped orbit).
+    """
+    theta = _tt_theta(ecc, omega, cosi, xp=xp)
+    f_c = 0.5 * np.pi - omega
+    dm = mean_anomaly_at_true_anomaly(
+        ecc, f_c + theta, xp=xp
+    ) - mean_anomaly_at_true_anomaly(ecc, f_c, xp=xp)
+    dm = xp.arctan2(xp.sin(dm), xp.cos(dm))
+    return dm * period / TWOPI
+
+
+@register_physics
+def calc_tc_from_tt(tt, ecc, omega, cosi, period):
+    """``tc`` from a SAMPLED time of minimum projected separation (`fittt`).
+
+    ``tc = tt - (T_T - T_C)``; the offset depends on (e, omega, i, P) only,
+    so the map is a shift with unit Jacobian and the prior on ``tt`` is the
+    prior ``tc`` had.  orbit.md, "Sampling the transit time (`fittt`)".
+    """
+    return tt - tt_minus_tc(ecc, omega, cosi, period)
+
+
+@register_physics
+def calc_tt(tc, ecc, omega, cosi, period):
+    """The time of minimum projected separation, REPORTED where ``tc`` is
+    sampled: ``tc + (T_T - T_C)``."""
+    return tc + tt_minus_tc(ecc, omega, cosi, period)
+
+
+# ----------------------------------------------------------------------
 # The TRANSIT CHORD parameterization (Eastman 2024, arXiv:2309.14410).
 #
 # The other half of the pair whose eccentricity half is the V_c/V_e block

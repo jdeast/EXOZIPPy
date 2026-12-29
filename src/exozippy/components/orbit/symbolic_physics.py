@@ -51,6 +51,11 @@ def get_symbol_map(config, system_config):
         # from it (Orbit.tc_epoch); seeded by a stage-3 hint and in no
         # relation, but mapped so each orbit has its own leaf symbol.
         "tc_sampled": "tc_sampled",
+        # The transit time and its sampled-epoch twin (`fittt`), mapped for
+        # the same reason: a stage-3 hint seeds them, and an unmapped name
+        # would be one leaf symbol shared by every orbit.
+        "tt": "tt",
+        "tt_sampled": "tt_sampled",
         # `tp` appears in no relation -- sympy hangs on the Kepler equation,
         # which is exactly why the tc solver below is a one-way channel -- but
         # it MUST be mapped anyway (review 8.1.1).  A mapped path becomes a
@@ -296,6 +301,43 @@ def register_solvers(config_manager):
 
     config_manager.register_custom_solver(
         "orbit.tc", tc_solver, standalone=True
+    )
+
+    def _tt_solver(source):
+        def solver(resolved, system_config, index):
+            """orbit.tt (or tt_sampled) from the resolved conjunction: the
+            time of minimum projected separation is `tc + (T_T - T_C)` at the
+            resolved e, omega, cos i and P (`physics.tt_minus_tc`, the same
+            function the model evaluates, with xp=np).  One-way and
+            standalone for the reason `tc_solver` is: the offset is a Newton
+            solve sympy cannot invert.  PRECEDENCE_DERIVED_MIXED, so a user's
+            own `tt` seed wins; with none, a `fittt` orbit's derived `tc`
+            starts exactly on the user's seed.  orbit.md, "Sampling the
+            transit time (`fittt`)".
+            """
+
+            def need(path):
+                val = resolved.get(path)
+                if val is None:
+                    raise KeyError(f"Missing {path} for orbit.{index}.tt")
+                return float(val)
+
+            t = need(f"orbit.{index}.{source}")
+            ecc = need(f"orbit.{index}.ecc")
+            omega = need(f"orbit.{index}.omega")
+            cosi = need(f"orbit.{index}.cosi")
+            period = need(f"orbit.{index}.period")
+            return float(
+                t + physics.tt_minus_tc(ecc, omega, cosi, period, xp=np)
+            )
+
+        return solver
+
+    config_manager.register_custom_solver(
+        "orbit.tt", _tt_solver("tc"), standalone=True
+    )
+    config_manager.register_custom_solver(
+        "orbit.tt_sampled", _tt_solver("tc_sampled"), standalone=True
     )
 
     # ------------------------------------------------------------------

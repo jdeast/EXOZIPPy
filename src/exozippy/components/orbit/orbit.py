@@ -260,6 +260,7 @@ class Orbit(Component):
     _KEPLERIAN_ONLY_KEYS = (
         "fitvcve",
         "fitchord",
+        "fittt",
         "i180",
         "global_search",
         "fitbigomega",
@@ -1046,6 +1047,21 @@ class Orbit(Component):
                     "measure (with fitvcve), off otherwise."
                 ),
             },
+            {
+                "key": "fittt",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Sample the time of minimum projected separation T_T "
+                    "(the transit center) instead of the conjunction T_C, "
+                    "and derive T_C from it.  A transit pins T_T almost "
+                    "independently of e, omega and i, while T_C must move "
+                    "with them.  Default: on for an orbit a transit times, "
+                    "unless tc is pinned, bounded or linked; T_T is "
+                    "reported wherever a transit times the orbit."
+                ),
+            },
         ]
 
     # ------------------------------------------------------------------
@@ -1325,12 +1341,27 @@ class Orbit(Component):
         """
         tc = self._resolve_initval("tc", shape)
         tp = self._resolve_initval("tp", shape)
-        use_tp = ~np.isnan(tp) & ~self._user_seeded_initval("tc")
-        if not use_tp.any():
+        user_tc = self._user_seeded_initval("tc")
+        # A seed on the time of minimum projected separation (`tt`, what a
+        # published mid-transit time is) ranks below one on `tc` and above
+        # one on `tp`; the conjunction it implies is `tt - (T_T - T_C)` at
+        # the seeded geometry (orbit.md, "Sampling the transit time").
+        use_tt = self._user_seeded_initval("tt") & ~user_tc
+        use_tp = ~np.isnan(tp) & ~user_tc & ~use_tt
+        if not (use_tp.any() or use_tt.any()):
             return tc
         ecc0, w0 = self._seeded_ecc_omega(shape)
-        implied = physics.tc_from_tp(tp, ecc0, w0, self._seeded_period(shape))
-        return np.where(use_tp, implied, tc)
+        period0 = self._seeded_period(shape)
+        out = tc
+        if use_tp.any():
+            implied = physics.tc_from_tp(tp, ecc0, w0, period0)
+            out = np.where(use_tp, implied, out)
+        if use_tt.any():
+            tt = self._resolve_initval("tt", shape)
+            cosi0 = self._resolve_initval("cosi", shape)
+            implied = tt - physics.tt_minus_tc(ecc0, w0, cosi0, period0, xp=np)
+            out = np.where(use_tt, implied, out)
+        return out
 
     # Which conjunction the sampler moves, per orbit (orbit.md, "tc is
     # SAMPLED near the data").  `user`: the one the user's seed names, which
@@ -1338,13 +1369,123 @@ class Orbit(Component):
     # the graph every orbit had before (JDE 2026-10-07).  `shifted`: the
     # conjunction `tc_epoch` whole periods later, near the data, with `tc` at
     # the user's epoch derived from it.
+    #
+    # Crossed with WHICH time is sampled (`fittt`; orbit.md, "Sampling the
+    # transit time"): on a transit-timed orbit the `_tt` modes sample the
+    # time of minimum projected separation instead and DERIVE the
+    # conjunction from it, and the `_tc` modes REPORT it.  An orbit no
+    # transit times has no `tt` row at all (`user`/`shifted`).
     EPOCH_MODE_TABLE = {
         "user": {"tc": None},
         "shifted": {
             "tc_sampled": None,
             "tc": {"expr_key": "from_sampled", "force_node": True},
         },
+        "user_tc": {
+            "tc": None,
+            "tt": {"output_expr_key": "from_tc"},
+        },
+        "shifted_tc": {
+            "tc_sampled": None,
+            "tc": {"expr_key": "from_sampled", "force_node": True},
+            "tt": {"output_expr_key": "from_tc"},
+        },
+        "user_tt": {
+            "tt": None,
+            "tc": {"expr_key": "from_tt", "force_node": True},
+        },
+        "shifted_tt": {
+            "tt_sampled": None,
+            "tc_sampled": {"expr_key": "from_tt_sampled", "force_node": True},
+            "tc": {"expr_key": "from_sampled", "force_node": True},
+            "tt": {"output_expr_key": "from_tc"},
+        },
     }
+
+    def _transit_timed_orbits(self, system):
+        """Per orbit: does a transit time it? (`fittt`'s domain)
+
+        A Keplerian orbit with at least one declared planet in its companion
+        group, in a system with transit data -- every transit light curve
+        models every planet, as `_transit_only` and `Planet._resolve_chen`
+        also assume.  The time of minimum projected separation is reported
+        on exactly these orbits, and sampled on them by default.
+        """
+        if in_topology(system, "transit") is None:
+            return [False] * self.n_elements
+        return [
+            bool(self.is_keplerian[i]) and bool(self._companion_planets(i))
+            for i in range(self.n_elements)
+        ]
+
+    def _resolve_fittt(self, system):
+        """Per orbit: sample the time of minimum projected separation?
+
+        Tri-state like `fitvcve`: unset is ON for a transit-timed orbit
+        (`_transit_timed_orbits`) and off elsewhere; `true`/`false` decide.
+        Two things keep it off by default and make an explicit `true`
+        RAISE, because each is a statement about the SAMPLED conjunction:
+
+        - the user pinned, bounded or linked `tc` (`_user_fixes_tc_support`
+          -- the rule that also keeps such an orbit at the user's epoch);
+        - the ascending node is degenerate (`_node_degenerate_orbits`): the
+          fold moves the sampled conjunction to the other node, and T_T is
+          not a conjunction.  (An orbit a transit times is not degenerate in
+          that sense physically; the predicate reads RVs only.)
+
+        orbit.md, "Sampling the transit time (`fittt`)".
+        """
+        fixed = self._user_fixes_tc_support()
+        degenerate = self._node_degenerate_orbits(system)
+        out = []
+        for i in range(self.n_elements):
+            asked = (self.config[i] or {}).get("fittt")
+            if asked is not None and not isinstance(asked, bool):
+                raise ValueError(
+                    f"[{self.prefix}.{self.names[i]}] 'fittt' must be true "
+                    f"or false, not {asked!r}."
+                )
+            if asked:
+                why = None
+                if not self.tt_timed[i]:
+                    why = (
+                        "no transit times this orbit (it needs a planet in "
+                        "its companion group and a transit block)"
+                    )
+                elif fixed[i]:
+                    why = (
+                        "'tc' is pinned, bounded or linked, which is a "
+                        "statement about the SAMPLED conjunction; put it on "
+                        "'tt' instead, or drop 'fittt: true'"
+                    )
+                elif degenerate[i]:
+                    why = (
+                        "its ascending node is degenerate, and the fold that "
+                        "collapses it moves a sampled conjunction"
+                    )
+                if why is not None:
+                    raise ValueError(
+                        f"[{self.prefix}.{self.names[i]}] 'fittt: true' "
+                        f"samples the time of minimum projected separation, "
+                        f"but {why}."
+                    )
+                out.append(True)
+                continue
+            if asked is False:
+                out.append(False)
+                continue
+            on = self.tt_timed[i] and not fixed[i] and not degenerate[i]
+            if self.tt_timed[i] and not on:
+                logger.info(
+                    "%s samples tc, not the transit time tt: %s.  tt is "
+                    "still reported.",
+                    self.log_tag(i),
+                    "tc is pinned, bounded or linked"
+                    if fixed[i]
+                    else "its ascending node is degenerate",
+                )
+            out.append(on)
+        return out
 
     def _user_fixes_tc_support(self):
         """Per orbit: did the user pin, bound or link `tc` itself?
@@ -1707,7 +1848,25 @@ class Orbit(Component):
         )
         shifted = self.tc_epoch != 0
         tc_sampled_init = tc_init + self.tc_epoch * period_init
-        self.epoch_modes = ["shifted" if s else "user" for s in shifted]
+
+        # WHICH TIME is sampled (`fittt`; orbit.md, "Sampling the transit
+        # time"): on a transit-timed orbit, the time of minimum projected
+        # separation by default, with the conjunction derived from it.  Its
+        # START comes from the engine (`orbit.tt` solver: the resolved tc
+        # moved by T_T - T_C at the resolved geometry, which stage 3 does
+        # not have yet -- a params file seeds `inc`, not `cosi`).  Its
+        # one-period WINDOW is centered on the seeded conjunction: T_T - T_C
+        # is minutes against a half-period half-width.
+        self.tt_timed = self._transit_timed_orbits(system)
+        self.fittt = self._resolve_fittt(system)
+        tt_init = tc_init
+        tt_sampled_init = tc_sampled_init
+        fittt = np.asarray(self.fittt, dtype=bool)
+        self.epoch_modes = [
+            ("shifted" if s else "user")
+            + ("" if not timed else ("_tt" if on else "_tc"))
+            for s, timed, on in zip(shifted, self.tt_timed, fittt)
+        ]
 
         # The window is a MODELLING default, not a validity limit (the
         # likelihood is finite a period away), so it is an option WITH A GAP
@@ -1731,25 +1890,63 @@ class Orbit(Component):
                 # -inf/+inf on a DERIVED element: no barrier (a bound nobody
                 # stated is no bound), where NaN would fall through to the
                 # defaults.yaml range and add one.
+                # A `fittt` orbit never has a user-fixed tc
+                # (`_resolve_fittt` refuses one), so its -inf/+inf is never
+                # gapped either.
                 "tc": {
                     "force_node": True,
                     "lower": _gap(
                         "tc",
                         "lower",
-                        np.where(shifted, -np.inf, tc_init - half_period),
+                        np.where(
+                            shifted | fittt, -np.inf, tc_init - half_period
+                        ),
                     ),
                     "upper": _gap(
                         "tc",
                         "upper",
-                        np.where(shifted, np.inf, tc_init + half_period),
+                        np.where(
+                            shifted | fittt, np.inf, tc_init + half_period
+                        ),
                     ),
                 },
                 "tc_sampled": {
                     "lower": _gap(
-                        "tc_sampled", "lower", tc_sampled_init - half_period
+                        "tc_sampled",
+                        "lower",
+                        np.where(
+                            fittt, -np.inf, tc_sampled_init - half_period
+                        ),
                     ),
                     "upper": _gap(
-                        "tc_sampled", "upper", tc_sampled_init + half_period
+                        "tc_sampled",
+                        "upper",
+                        np.where(fittt, np.inf, tc_sampled_init + half_period),
+                    ),
+                },
+                # The same one-period windows, around the transit time.
+                "tt": {
+                    "lower": _gap(
+                        "tt",
+                        "lower",
+                        np.where(
+                            fittt & ~shifted, tt_init - half_period, -np.inf
+                        ),
+                    ),
+                    "upper": _gap(
+                        "tt",
+                        "upper",
+                        np.where(
+                            fittt & ~shifted, tt_init + half_period, np.inf
+                        ),
+                    ),
+                },
+                "tt_sampled": {
+                    "lower": _gap(
+                        "tt_sampled", "lower", tt_sampled_init - half_period
+                    ),
+                    "upper": _gap(
+                        "tt_sampled", "upper", tt_sampled_init + half_period
                     ),
                 },
             },
@@ -1762,6 +1959,7 @@ class Orbit(Component):
             self.config_manager.add_hint(
                 f"{self.prefix}.{i}.tc_sampled", float(tc_sampled_init[i])
             )
+
             logger.debug(
                 "%s tc is sampled %d period(s) from the seeded epoch, "
                 "at %.6f (the data's information-weighted epoch is %.6f); tc is reported "
@@ -1778,8 +1976,9 @@ class Orbit(Component):
             "period": {"force_node": True, "expr_key": "default"},
             "n": "default",
         }
-        if "tc_sampled" in epoch_entries:
-            self.manifest["tc_sampled"] = epoch_entries["tc_sampled"]
+        for key in ("tt_sampled", "tt", "tc_sampled"):
+            if key in epoch_entries:
+                self.manifest[key] = epoch_entries[key]
         self.manifest["tc"] = epoch_entries["tc"]
 
         # Re-read the switches, NOW with the system: this is the pass that
@@ -3429,7 +3628,16 @@ class Orbit(Component):
         return moved
 
     def _sampled_tc_name(self, index):
-        """The parameter holding orbit `index`'s SAMPLED conjunction."""
+        """The parameter holding orbit `index`'s SAMPLED conjunction.
+
+        Never a `fittt` orbit: `_resolve_fittt` keeps the transit time off
+        every node-degenerate orbit, the only callers' domain."""
+        if self.fittt[index]:
+            raise RuntimeError(
+                f"{self.log_tag(index)} samples the transit time, not a "
+                f"conjunction; _resolve_fittt should have kept it off this "
+                f"node-degenerate orbit."
+            )
         return "tc_sampled" if self.tc_epoch[index] != 0 else "tc"
 
     @staticmethod
