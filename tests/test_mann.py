@@ -273,3 +273,41 @@ def test_dereddening_term_is_wired_into_build_likelihood():
     src = inspect.getsource(Mann.build_likelihood)
     assert "KS_AV_RATIO * star.av.value" in src
     assert "calc_absmag(appks, distance) - a_ks" in src
+
+
+@pytest.mark.parametrize("av", [None, 2.0])
+def test_an_observed_ks_needs_no_sed(av):
+    """
+    Given `ks: 9.0, ks_err: 0.02` and no sed: block, the documented way to use
+      the relations without one, with and without a star.av entry,
+    When the model is built,
+    Then it builds, and the relations read Ks - 5 log10(d/10) - A_Ks with
+      A_Ks = 0 where the fit has no extinction.  It used to raise
+      AttributeError: 'Star' object has no attribute 'av'.
+    """
+    from exozippy.system import System
+
+    config = {
+        "star": [{"name": "A", "mist": False}],
+        "mann": [{"star": "A", "ks": 9.0, "ks_err": 0.02}],
+    }
+    params = {
+        "star.A.mass": {"initval": 0.4},
+        "star.A.radius": {"initval": 0.4},
+        "star.A.distance": {"initval": 50.0},
+    }
+    if av is not None:
+        params["star.A.av"] = {"initval": av, "sigma": 0}
+    system = System(config, params)
+    system.prepare()
+    model = system.build_model()
+
+    fn = model.compile_fn(
+        model.replace_rvs_by_values([model["mann.absks"]]),
+        inputs=model.value_vars,
+        on_unused_input="ignore",
+        point_fn=True,
+    )
+    (absks,) = fn(system.get_raw_start(model))
+    expected = 9.0 - 5.0 * np.log10(50.0 / 10.0) - 0.09513 * (av or 0.0)
+    assert absks == pytest.approx([expected], abs=1e-9)

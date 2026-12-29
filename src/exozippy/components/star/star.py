@@ -1830,6 +1830,14 @@ class Star(Component):
         # Ks comes from the SED.
         if in_system("mann"):
             self.manifest.update({"distance": None})
+            # The relations are read at the DEREDDENED Ks.  An SED declares
+            # av above; without one nothing measures it, so it is a
+            # parameter only where the user states something about it
+            # (Mann.build_likelihood takes A_V = 0 otherwise).
+            if any(
+                self._user_entry_for(i, "av") for i in range(self.n_elements)
+            ):
+                self.manifest.setdefault("av", None)
 
         # Rossiter-McLaughlin: the shared line-broadening terms (macro/beta/
         # micro) live on the star; vsini + lambda live on orbit (they are
