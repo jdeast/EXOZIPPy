@@ -253,6 +253,7 @@ class Background(Component):
             {
                 "key": "bands",
                 "kind": "option",
+                "refers_to": ["band"],
                 "accepts": None,
                 "required": True,
                 "doc": (
@@ -265,6 +266,7 @@ class Background(Component):
             {
                 "key": "light_curves",
                 "kind": "option",
+                "refers_to": ["mulensinstrument"],
                 "accepts": None,
                 "required": False,
                 "doc": (
@@ -280,6 +282,7 @@ class Background(Component):
             {
                 "key": "psf_stars",
                 "kind": "option",
+                "refers_to": ["star"],
                 "accepts": None,
                 "required": False,
                 "doc": (

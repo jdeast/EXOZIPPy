@@ -160,17 +160,22 @@ def _default_schema():
 def _ref_keys_for(comp_type, schema):
     """Find every declared ref key that may point at ``comp_type``.
 
-    Returns {owner_comp_type: [config_entry, ...]} where each config_entry is
-    a ``kind: "ref"`` schema dict whose ``accepts`` list includes comp_type.
+    Returns {owner_comp_type: [(key, accepts), ...]}: the ``kind: "ref"``
+    entries whose ``accepts`` list includes comp_type, and the ``option``
+    entries whose value names instances too, which say so with
+    ``refers_to`` (``seddeblend`` is a boolean or a list of stars).
     Purely schema-driven -- no component names are hardcoded.
     """
     out = {}
     for owner, cschema in schema.get("components", {}).items():
         for entry in cschema.get("config", []) or []:
-            if entry.get("kind") != "ref":
-                continue
-            if comp_type in (entry.get("accepts") or []):
-                out.setdefault(owner, []).append(entry)
+            targets = (
+                entry.get("accepts")
+                if entry.get("kind") == "ref"
+                else entry.get("refers_to")
+            )
+            if comp_type in (targets or []):
+                out.setdefault(owner, []).append((entry["key"], targets))
     return out
 
 
@@ -419,6 +424,9 @@ class DeleteInstance(Command):
         # destroys exactly that: afterwards `star.A.teff` resolves to nothing
         # and `star.0.teff` resolves to whichever star moved up.
         doc._retarget_params_for_delete(self.comp_type, self.name)
+        # The config's own references by INDEX (``star_ndx: 2``,
+        # ``body: star.2``) shift with the list just the same.
+        doc._retarget_refs_for_delete(self.comp_type, self.name)
         block, idx = _find_instance(doc.config, self.comp_type, self.name)
         del block[idx]
 
@@ -1009,24 +1017,67 @@ class ProjectDocument:
                 return str(new)
             return v
 
+        return self._map_refs(value, one)
+
+    @staticmethod
+    def _map_refs(value, fn):
+        """``fn`` on a reference, or on every one of a (nested) list."""
         if isinstance(value, list):
             for i in range(len(value)):
-                value[i] = one(value[i])
+                value[i] = ProjectDocument._map_refs(value[i], fn)
             return value
-        return one(value)
+        return fn(value)
+
+    def _each_ref(self, comp_type):
+        """(instance, key, accepts) of every config key set to a reference
+        that may point at ``comp_type``."""
+        for owner, entries in _ref_keys_for(comp_type, self.schema()).items():
+            for inst in _instances_of(self.config, owner):
+                for key, accepts in entries:
+                    if key in inst:
+                        yield inst, key, accepts
 
     def _rewrite_refs(self, comp_type, old, new):
-        ref_map = _ref_keys_for(comp_type, self.schema())
-        for owner, entries in ref_map.items():
-            for inst in _instances_of(self.config, owner):
-                for entry in entries:
-                    key = entry["key"]
-                    if key not in inst:
-                        continue
-                    accepts = entry.get("accepts") or []
-                    inst[key] = self._rewrite_ref_value(
-                        inst[key], comp_type, old, new, accepts
-                    )
+        for inst, key, accepts in self._each_ref(comp_type):
+            inst[key] = self._rewrite_ref_value(
+                inst[key], comp_type, old, new, accepts
+            )
+
+    def _retarget_refs_for_delete(self, comp_type, name):
+        """Keep the config's index-form references on their own instance
+        across the deletion of ``name``.  MUST run before the deletion.
+
+        A survivor above the deleted instance is re-indexed (some keys read
+        an index only, e.g. ``planet_ndx``); a reference to the deleted one
+        becomes its NAME, which the build then refuses, where the bare index
+        would silently mean the instance that moved up.  Name-form
+        references are left alone.
+        """
+        _, idx = _find_instance(self.config, comp_type, name)
+        path = re.compile(re.escape(comp_type) + r"\.(\d+)$")
+
+        def one(v):
+            if isinstance(v, (bool, _PreservedBool)):
+                return v
+            if isinstance(v, int) or (isinstance(v, str) and v.isdigit()):
+                i = int(v)
+                if i < idx:
+                    return v
+                return str(name) if i == idx else type(v)(i - 1)
+            m = path.match(v) if isinstance(v, str) else None
+            if m is None or int(m.group(1)) < idx:
+                return v
+            i = int(m.group(1))
+            return f"{comp_type}.{name if i == idx else i - 1}"
+
+        for inst, key, accepts in self._each_ref(comp_type):
+            # A bare index is comp_type's only where nothing else may be
+            # named there; a body list spells its component out.
+            only = len(accepts) == 1
+            inst[key] = self._map_refs(
+                inst[key],
+                lambda v: one(v) if only or "." in str(v) else v,
+            )
 
     # -- serialization --------------------------------------------------------
 

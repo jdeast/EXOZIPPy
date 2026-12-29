@@ -448,6 +448,7 @@ class Transit(Instrument):
             {
                 "key": "seddeblend",
                 "kind": "option",
+                "refers_to": ["star"],
                 "accepts": None,
                 "required": False,
                 "doc": (
