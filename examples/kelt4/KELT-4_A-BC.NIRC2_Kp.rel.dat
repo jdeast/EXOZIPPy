@@ -14,8 +14,9 @@
 # plus the plate-scale (0.002 mas/px) and north-angle (0.009 deg) errors.
 # Eastman et al. 2016 give 1573.2 +/- 1.8 mas, 28.887 +/- 0.070 deg for this
 # epoch (then filed with the V-band rows); this reduction differs by 10.6 mas
-# and 0.44 deg.  Their separation equals ours for A->B alone (1573.2 mas),
-# but no single choice of A->B, A->C or photocenter reproduces both numbers.
+# and 0.44 deg.  Their point is A->B, not the photocenter: our A->B is
+# 1573.3 mas at 28.51 deg, their separation, with their PA 0.38 deg larger.
+# Gaia DR4's relative proper motion agrees with this reduction (README.md).
 # Use one or the other, never both (same photons).
 #
 # Method (same fit as KELT-4_B-C.rel.dat, which documents the distortion
