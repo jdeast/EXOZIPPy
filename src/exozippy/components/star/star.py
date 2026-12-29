@@ -2129,9 +2129,13 @@ class Star(Component):
         disk/bulge density profiles along the actual sight line), so where
         one exists it wins outright and this term stays out of the way.
 
-        The term applies to every element of the vector, including pinned
-        and hard-linked ones, exactly as the galacticmodel priors do.  For a
-        pinned element it is a constant and cannot change the posterior.
+        The term applies to every element of the vector that has a position
+        of its own.  A HARD-LINKED distance (an orbit group's member, which
+        shares its anchor's) has none: the system is one object at one
+        distance, so it gets one volume element, as in galacticmodel
+        ("Linked stars", star.md).  Counting it per star made the prior of a
+        bound pair d^4 and of a triple d^6.  For a pinned element the term
+        is a constant and cannot change the posterior.
 
         Note this applies on top of a user's Gaussian ``sigma`` on distance,
         and that is deliberate: such a constraint is a parallax MEASUREMENT,
@@ -2155,10 +2159,12 @@ class Star(Component):
             return
 
         distance = pt.maximum(self.distance.value, self.DISTANCE_FLOOR_PC)
-        pm.Potential(
-            f"{self.prefix}.volume_prior",
-            pt.sum(2.0 * pt.log(distance) - self._volume_prior_log_norm()),
+        linked = (self.distance.element_links or {}).get("hard", {})
+        own = np.array(
+            [i for i in range(self.n_elements) if i not in linked], dtype=int
         )
+        logp = 2.0 * pt.log(distance) - self._volume_prior_log_norm()
+        pm.Potential(f"{self.prefix}.volume_prior", pt.sum(logp[own]))
 
         # Tell the reported tables what was just added.  Without this the
         # Prior column reads whatever star.distance's own fields imply --
@@ -2171,11 +2177,12 @@ class Star(Component):
         self.distance.add_prior_contribution(
             latex=r"$p(d) \propto d^{2}$",
             text="p(d) propto d^2",
+            elements=own.tolist() if linked else None,
             supersedes_bounds=True,
         )
         get_collector(system).add(
             r"We applied a constant-space-density (volume) prior, "
-            r"$p(d) \propto d^{2}$, to each modeled star's distance, the "
+            r"$p(d) \propto d^{2}$, to each independent stellar distance, the "
             r"appropriate weighting for a poorly measured parallax "
             r"\citep{Lutz:1973}.",
             section="priors",
