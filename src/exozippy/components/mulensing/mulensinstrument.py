@@ -12,7 +12,11 @@ from scipy.optimize import nnls
 
 from exozippy.compat import patch_mulensmodel_method_order
 from exozippy.components.instrument import Instrument
-from exozippy.config import PRECEDENCE_DERIVED_DATA, user_entry
+from exozippy.config import (
+    PRECEDENCE_DERIVED_DATA,
+    user_entry,
+    user_start_value,
+)
 from exozippy.ephemeris import observer_position_at_reception
 from exozippy.outputs.prose import get_collector
 from exozippy.skyframe import observer_sky_offset
@@ -863,7 +867,7 @@ class MulensInstrument(Instrument):
         reference epoch decades before the data.
 
         Priority: explicit mulensevent ``t0_par`` > user ``source.0.t_0``
-        initval > seed-0 t_0 > median data time.  Any of these
+        start (initval, else mu) > seed-0 t_0 > median data time.  Any of these
         keeps the linear Earth extrapolation within the season it is a good
         approximation for.
         """
@@ -871,7 +875,7 @@ class MulensInstrument(Instrument):
         if "t0_par" in event_config:
             return float(event_config["t0_par"])
         cm = self.config_manager
-        val = _raw_initval(cm.user_params, "source.0.t_0")
+        val = user_start_value(cm.user_params, "source.0.t_0")
         if val is None:
             val = cm.seed_start_value("source.0.t_0")
         if val is not None:

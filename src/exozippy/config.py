@@ -560,6 +560,25 @@ def user_entry(user_params, key):
     return require_entry(key, user_params.get(key))
 
 
+def user_start_value(user_params, key):
+    """The start `key`'s user entry states, in the USER's unit, or None.
+
+    ``initval``, else the prior center ``mu`` -- the rule ``resolve()`` and
+    ``finalize_user_params`` start the parameter by.  A per-seed list gives
+    its seed-0 element.
+    """
+    entry = user_entry(user_params, key)
+    if entry is None:
+        return None
+    for field in ("initval", "mu"):
+        val = entry.get(field)
+        if isinstance(val, (list, tuple)):
+            val = val[0] if val else None
+        if val is not None:
+            return val
+    return None
+
+
 def require_entry(key, entry):
     """``entry`` itself if it is a field dict or None; TypeError otherwise.
 

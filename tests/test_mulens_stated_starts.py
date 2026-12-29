@@ -71,3 +71,19 @@ def test_the_peak_finder_fits_an_event_shorter_than_a_day(t_E):
     # Assert
     assert seed["t_E"] == pytest.approx(t_E, rel=0.05)
     assert seed["u_0"] == pytest.approx(0.3, rel=0.1)
+
+
+def test_a_t_0_prior_center_anchors_the_parallax_frame(tmp_path):
+    """
+    Given a t_0 stated as a prior (mu and sigma, no initval),
+    When the event is prepared,
+    Then t0_par is that start, not the median data time 100 d later.
+    """
+    # Arrange
+    system = _event(tmp_path, {"source.S.t_0": {"mu": T0 + 0.1, "sigma": 0.1}})
+
+    # Act
+    system.prepare()
+
+    # Assert
+    assert system.mulensevent.t0_par[0] == pytest.approx(T0 + 0.1, abs=1e-9)
