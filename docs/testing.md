@@ -511,6 +511,18 @@ is nothing to cut, so the remaining lever is more machines -- **4 ubuntu shards 
 macOS** (macOS is 3.2x faster per worker-second, and the free plan caps concurrent macOS
 jobs at 5).
 
+**macOS is advisory on pull requests** (2026-12-28). Hosted macOS runners are
+scarce, and a leg that is never acquired fails without running a test, which
+used to turn the required `test` gate red on its own. Now `tests.yml`'s `changes`
+job decides: on a pull request, or a dispatch from a branch other than master,
+`test` requires every ubuntu leg and lint and reports macOS as a warning; on a
+master push, the nightly, a tag or a release run, macOS gates as before, and a
+macOS failure on master keeps one tracking issue open (`macos-issue`). An
+advisory run that changes only `examples/`, `docs/`, Markdown,
+`tests/durations.json` or `LICENSE` gets no macOS legs at all, and the Intel
+macOS workflow skips such pull requests too. Both workflows cancel a pull
+request's superseded run when a new commit arrives.
+
 Where that lever runs out (re-measured 2026-09-14). `--dist loadfile` pins a file to
 one worker, so a shard cannot beat its slowest file's serial time, and a CI job's wall
 clock is `~100 s fixed + max(shard worker-seconds / workers, slowest file)` to within 4%.
