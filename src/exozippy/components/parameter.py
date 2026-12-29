@@ -1221,6 +1221,10 @@ class Parameter:
     # whitening sets its scale to its N(0, 1) prior's width instead of the
     # probe's (whitening.md, "Direction latents take their prior's width").
     direction_latent: bool = False
+    # Per sampled element of a direction latent: the probe's 1-sigma step
+    # in the current raw units, which measure_barrier_scales steps by
+    # (whitening.py); None on every other parameter.
+    _barrier_step: Any = field(default=None, init=False)
     # The elements of an ANGLE sampled directly instead of through its
     # direction latents (src/exozippy/angles.py; parameter.md, "Structural
     # priors"): {"center": [...], "halfwidth": [...], "scale": [...]}, one

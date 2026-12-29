@@ -1177,8 +1177,18 @@ def apply_measured_whitening(
         if par.direction_latent:
             # A direction latent's width is its prior's, never the probe's
             # (module docstring, "Direction latents"): one raw unit is one
-            # latent unit at the start, whatever the probe measured.
-            flat_mult = _unit_prior_multiplier(par, raw_start[key])
+            # latent unit at the start, whatever the probe measured.  The
+            # probe's 1-sigma step, in the NEW raw units, is kept for the
+            # barrier measurement, which needs a posterior sigma along every
+            # sampled direction (measure_barrier_scales).
+            prior_mult = _unit_prior_multiplier(par, raw_start[key])
+            probed = np.where(timed, np.nan, flat_mult)
+            par._barrier_step = np.where(
+                np.isfinite(probed) & (probed > 0),
+                probed / prior_mult,
+                1.0,
+            )
+            flat_mult = prior_mult
             prior_width.add(key)
         multipliers[key] = np.where(timed, 1.0, flat_mult).reshape(
             multipliers[key].shape
@@ -1326,10 +1336,17 @@ def measure_barrier_scales(system, model, raw_start):
     base = [np.asarray(b, dtype=float) for b in fn(raw_start)]
     var = [np.zeros_like(b) for b in base]
     n_steps = 0
+    lookup = {p.label: p for p in system.get_all_parameters()}
     for key, val in raw_start.items():
+        # One raw unit is one posterior sigma on every whitened element; a
+        # direction latent is whitened to its PRIOR's width instead, so it
+        # steps by the probe's sigma, recorded by apply_measured_whitening
+        # (whitening.md, "Direction latents take their prior's width").
+        par = _param_for_raw(lookup, key)
+        steps = None if par is None else par._barrier_step
         for i in range(np.asarray(val).size):
             step_pt = {k: v.copy() for k, v in raw_start.items()}
-            step_pt[key].flat[i] += 1.0
+            step_pt[key].flat[i] += 1.0 if steps is None else steps[i]
             resp = fn(step_pt)
             for m, (b, r) in enumerate(zip(base, resp)):
                 var[m] += (np.asarray(r, dtype=float) - b) ** 2

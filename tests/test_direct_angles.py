@@ -653,6 +653,11 @@ def test_direction_latents_take_their_priors_width(tmp_path, node_sigma_deg):
     for name in ("xbigomega", "ybigomega"):
         par = getattr(system.orbit, name)
         assert _latent_slope(par, raw) == pytest.approx(1.0, rel=1e-6)
+        # The barrier pass steps by the probe's sigma, not the prior width.
+        assert np.all(np.isfinite(par._barrier_step))
+        assert np.all(par._barrier_step > 0)
+    if node_sigma_deg < 1.0:
+        assert np.all(system.orbit.xbigomega._barrier_step < 0.1)
     cosi = system.orbit.cosi
     assert np.all(np.isfinite(report["multipliers"][f"{cosi.label}_raw"]))
     assert report["raw_scales"][f"{cosi.label}_raw"] == pytest.approx(1.0)
