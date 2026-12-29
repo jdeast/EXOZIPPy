@@ -107,3 +107,52 @@ def test_window_is_per_orbit(spelling):
 
     # Assert
     np.testing.assert_allclose(half, [5.0, 500.0])
+
+
+def test_a_period_seeded_in_years_gives_the_window_in_days():
+    """
+    Given `period: {initval: 2, unit: yr}`,
+    When the orbit registers its parameters,
+    Then the window is +/- 1 yr in days, not +/- 1 d, which excluded the true
+      tc (and shifted the sampled epoch by hundreds of wrong periods).
+    """
+    half = _window(
+        {
+            "orbit.0.period": {"initval": 2.0, "unit": "yr"},
+            "orbit.1.period": {"initval": 10.0},
+            "orbit.tc": {"initval": TC},
+        },
+        names=("b", "c"),
+    )
+
+    np.testing.assert_allclose(half, [365.25, 5.0])
+
+
+def test_stage_3_seeds_honor_a_unit_on_the_bodies():
+    """
+    Given masses and radii in units of the user's choice,
+    When the orbit reads their stage-3 seeds,
+    Then they arrive in solar units, as from the default-unit spelling.
+    """
+    import types
+
+    cm = ConfigManager(
+        {
+            "star.0.mass": {"initval": 1.988409870698051e33, "unit": "g"},
+            "planet.0.mass": {"initval": 333.0, "unit": "earthMass"},
+            "planet.0.radius": {"initval": 2.0, "unit": "earthRad"},
+        }
+    )
+    orbit = Orbit([{"name": "b"}], cm)
+    body = types.SimpleNamespace(n_elements=1, names=["x"])
+    system = types.SimpleNamespace(
+        active_components={"star": body, "planet": body}
+    )
+
+    star_mass = orbit.seeded_star_mass(system)
+    planet_mass = orbit._seed_array(system, "planet", "mass")
+    planet_radius = orbit._seed_array(system, "planet", "radius")
+
+    np.testing.assert_allclose(star_mass, [1.0], rtol=1e-6)
+    np.testing.assert_allclose(planet_mass, [1.0e-3], rtol=2e-3)
+    np.testing.assert_allclose(planet_radius, [2.0 / 109.1], rtol=1e-3)

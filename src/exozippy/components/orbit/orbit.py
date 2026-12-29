@@ -1225,16 +1225,34 @@ class Orbit(Component):
 
         Stage 3 runs BEFORE the relaxation engine, so this sees only what
         the user wrote (plus component hints and defaults.yaml) -- nothing
-        the engine will later derive.  Values are in the parameter's own
-        user unit; the caller converts.
+        the engine will later derive.  Values are in INTERNAL units
+        (`_seed_internal`): a user's `period: {initval: 2, unit: yr}` is
+        730.5 d here.
         """
-        n_el = int(np.prod(shape))
-        val = self.config_manager.resolve(
-            self.prefix, name, shape=shape, names=self.names
-        )["initval"]
+        return self._seed_internal(
+            self.prefix, name, int(np.prod(shape)), self.names
+        )
+
+    def _seed_internal(self, prefix, name, n, names):
+        """``prefix.name``'s stage-3 initval for its ``n`` elements in
+        INTERNAL units, NaN where unseeded.
+
+        `resolve` answers in each element's user unit, so the factor is per
+        element and honors a `unit:` override.
+        """
+        cm = self.config_manager
+        val = cm.resolve(prefix, name, shape=(n,), names=names)["initval"]
         if val is None:
-            return np.full(n_el, np.nan)
-        return np.atleast_1d(val).astype(float).copy()
+            return np.full(n, np.nan)
+        val = np.broadcast_to(np.atleast_1d(val).astype(float), (n,))
+        return val * np.array(
+            [
+                cm.get_conversion_factor(
+                    prefix, name, full_path=f"{prefix}.{i}.{name}"
+                )
+                for i in range(n)
+            ]
+        )
 
     def _seeded_period(self, shape):
         """The per-orbit period in days implied by the stage-2 seeds.
@@ -1285,11 +1303,7 @@ class Orbit(Component):
         """
         sc0 = self._resolve_initval("secosw", shape)
         ss0 = self._resolve_initval("sesinw", shape)
-        factor_om = (
-            self.config_manager.get_conversion_factor(self.prefix, "omega")
-            or 1.0
-        )
-        om = self._resolve_initval("omega", shape) * factor_om
+        om = self._resolve_initval("omega", shape)
         e_u = self._resolve_initval("ecc", shape)
         have_ew = ~np.isnan(om) & ~np.isnan(e_u)
         sc0 = np.where(have_ew, np.sqrt(np.abs(e_u)) * np.cos(om), sc0)
@@ -1378,17 +1392,14 @@ class Orbit(Component):
         return fixed
 
     def _seed_array(self, system, prefix, name):
-        """``prefix.name``'s stage-3 initval for every element (user unit,
-        NaN where unseeded): what the user wrote, else a component hint,
-        else defaults.yaml -- nothing the relaxation engine will derive."""
+        """``prefix.name``'s stage-3 initval for every element (INTERNAL
+        units, NaN where unseeded): what the user wrote, else a component
+        hint, else defaults.yaml -- nothing the relaxation engine will
+        derive."""
         comp = system.active_components[prefix]
-        n = int(comp.n_elements)
-        val = self.config_manager.resolve(
-            prefix, name, shape=(n,), names=comp.names
-        )["initval"]
-        if val is None:
-            return np.full(n, np.nan)
-        return np.broadcast_to(np.atleast_1d(val).astype(float), (n,)).copy()
+        return self._seed_internal(
+            prefix, name, int(comp.n_elements), comp.names
+        )
 
     def _user_seeded_in(self, system, prefix, name):
         """Per element of ``prefix``: did the USER write an initval for
@@ -1424,8 +1435,7 @@ class Orbit(Component):
 
     def seeded_group_masses(self, system, o):
         """Orbit ``o``'s (primary, companion) group masses in solMass from
-        the stage-3 seeds (`seeded_star_mass`; a planet's `mass`,
-        converted).  One orbit at a time: only the orbits a transit or an
+        the stage-3 seeds (`seeded_star_mass`; a planet's `mass`).  One orbit at a time: only the orbits a transit or an
         astrometric amplitude actually reads need their bodies' seeds."""
         out = np.zeros(2)
         for side, group in enumerate(
@@ -1440,9 +1450,7 @@ class Orbit(Component):
                 if kind == "star":
                     out[side] += self.seeded_star_mass(system)[idx]
                 else:
-                    out[side] += self._seed_array(system, kind, "mass")[
-                        idx
-                    ] * self.config_manager.get_conversion_factor(kind, "mass")
+                    out[side] += self._seed_array(system, kind, "mass")[idx]
         return out
 
     def _seed_timing(self, tc_seed, period):
@@ -1502,9 +1510,7 @@ class Orbit(Component):
         rstar = self._seed_array(system, "star", "radius")[host]
         p_seed = self._seed_array(system, "planet", "p")[planet_idx]
         r_seed = (
-            self._seed_array(system, "planet", "radius")[planet_idx]
-            * self.config_manager.get_conversion_factor("planet", "radius")
-            / rstar
+            self._seed_array(system, "planet", "radius")[planet_idx] / rstar
         )
         user_p = self._user_seeded_in(system, "planet", "p")[planet_idx]
         user_r = self._user_seeded_in(system, "planet", "radius")[planet_idx]
