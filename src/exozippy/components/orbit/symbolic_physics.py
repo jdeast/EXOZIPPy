@@ -24,7 +24,7 @@ m_total = sp.symbols(
 bigomega, xbigomega, ybigomega = sp.symbols(
     "bigomega xbigomega ybigomega", real=True
 )
-vcve, xomega, yomega = sp.symbols("vcve xomega yomega", real=True)
+vcve = sp.symbols("vcve", real=True)
 vcvephi, xvcvephi, yvcvephi = sp.symbols(
     "vcvephi xvcvephi yvcvephi", real=True
 )
@@ -81,8 +81,6 @@ def get_symbol_map(config, system_config):
         # a radius ratio, and get_symbol_map sees one component's config).
         "chord": "chord",
         "vcve": "vcve",
-        "xomega": "xomega",
-        "yomega": "yomega",
         "vcvephi": "vcvephi",
         "xvcvephi": "xvcvephi",
         "yvcvephi": "yvcvephi",
@@ -119,17 +117,11 @@ RELATIONS = [
     # ybigomega have N(0,1) priors, giving a uniform marginal on bigomega.
     sp.Eq(xbigomega, sp.cos(bigomega)),
     sp.Eq(ybigomega, sp.sin(bigomega)),
-    # V_c/V_e (Eastman 2024 eq 4) and its omega direction vector.  The bridge
-    # is what lets ONE params file drive either parameterization: a user's
-    # ecc/omega seeds give a V_c/V_e start (and the direction vector), and a
-    # V_c/V_e seed back-solves an eccentricity.  Written in the forward
-    # direction because that one is single-valued; the inverse has two roots
-    # (physics.calc_ecc_from_vcve and its _lo twin), and sympy is free to pick
-    # either when it solves this for ecc -- which is exactly as good as the
-    # engine needs, since a start value only has to be a valid solution.
+    # V_c/V_e (Eastman 2024 eq 4).  The bridge is what lets ONE params file
+    # drive either parameterization: a user's ecc/omega seeds give a V_c/V_e
+    # start.  Written in the forward direction because that one is
+    # single-valued; (ecc, omega) from V_c/V_e goes through vcvephi below.
     sp.Eq(vcve * (1 + ecc * sp.sin(omega)), sp.sqrt(1 - ecc**2)),
-    sp.Eq(xomega, sp.cos(omega)),
-    sp.Eq(yomega, sp.sin(omega)),
     # The angle around the V_c/V_e ellipse (physics.py, "V_c/V_e and the
     # angle around its ellipse"): seeded from a user's ecc/omega and the
     # V_c/V_e they imply, by inverting x = cos(phi)/sqrt(1 + v^2),

@@ -429,13 +429,13 @@ def test_fit_true_with_a_user_bound_raises(tmp_path):
 
 def test_a_flag_with_nothing_to_switch_raises(tmp_path):
     """
-    Given 'fitomega: true' on an orbit sampling sqrt(e)cos/sin (its omega has
-      no direction latents),
+    Given 'fitvcvephi: true' on an orbit sampling sqrt(e)cos/sin (vcvephi is
+      not sampled there),
     When the System is prepared,
     Then it raises naming the flag, rather than ignoring it.
     """
-    with pytest.raises(ValueError, match="fitomega"):
-        _system(tmp_path, 60.0, orbit_extra={"fitomega": True})
+    with pytest.raises(ValueError, match="fitvcvephi"):
+        _system(tmp_path, 60.0, orbit_extra={"fitvcvephi": True})
 
 
 # ---------------------------------------------------------------------------

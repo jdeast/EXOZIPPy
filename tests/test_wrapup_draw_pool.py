@@ -1,16 +1,15 @@
 """Wrap-up evaluations over posterior draws: where they run, how they are
 chunked, and what a hung call costs (review 2.6.44).
 
-Four wrap-up stages re-evaluate the model after sampling:
+Three wrap-up stages re-evaluate the model after sampling:
 
   - lp from the model, for a sampler that writes none (run._ensure_lp);
-  - the branch weights of a V_c/V_e fit (branches.resolve_branch_draws);
   - the evidence bridge (outputs.evidence._batch_logp, opt-in);
   - the hot-chain discovery's midpoint test (outputs.ledger).
 
-The first three forked one task per CHAIN (or per worker block) with no
+The first two forked one task per CHAIN (or per worker block) with no
 eval_timeout, so one hung call held a finished fit's wrap-up forever; the
-fourth ran serially in the main process.  At ~225 s per logp
+third ran serially in the main process.  At ~225 s per logp
 (OGLE-2013-BLG-0341) a serial or untimed wrap-up of hours can lose the
 whole run's products.  These tests count main-process calls and the task
 ranges so a per-chain or serial loop regresses loudly, and hang one call
@@ -271,134 +270,6 @@ def test_ensure_lp_writes_a_hung_draw_off_as_nan_and_counts_it(caplog):
     np.testing.assert_array_equal(lp[mask], (-0.5 * x * x)[mask])
     assert idata.sample_stats["lp"].attrs["n_eval_timeout"] == 1
     assert "lp: 1 of 200 draw(s) exceeded eval_timeout=1s" in caplog.text
-
-
-def _toy_branch():
-    """test_branch_draws' toy: d = x + 1 (primary) or x - 1 (alternative),
-    both branches competing at every x."""
-    import pymc as pm
-
-    from exozippy.system import System
-
-    system = System.__new__(System)
-    system._branch_alternatives = []
-    with pm.Model() as model:
-        x = pm.Normal("x", 0.0, 0.1)
-        d = pm.Deterministic("d", x + 1.0)
-        pm.Deterministic("g", 2.0 * d)
-        pm.Normal("y", mu=d, sigma=1.0, observed=np.array([0.0]))
-        system.register_branch_alternative("toy", {d: d - 2.0})
-        system._add_branch_mixtures(model)
-    xs = np.random.default_rng(3).normal(0.0, 0.1, size=(4, 50))
-    idata = az.from_dict(
-        {"posterior": {"x": xs, "d": xs + 1.0, "g": 2.0 * (xs + 1.0)}}
-    )
-    idata.posterior.attrs["random_seed"] = 1234
-    return system, model, idata
-
-
-@requires_fork
-def test_branch_weights_pooled_equal_serial_with_no_main_process_eval(
-    monkeypatch,
-):
-    """
-    Given the toy branch model,
-    When resolve_branch_draws runs on 4 workers and on 1,
-    Then the drawn combinations and the regenerated Deterministics are
-      identical, and the pooled run never evaluates in the main process.
-    """
-    from exozippy import branches
-
-    real = branches._compile_evaluator
-
-    def _counting(system, model):
-        fn, names, dets = real(system, model)
-
-        def _f(*args):
-            if os.getpid() == MAIN_PID:
-                _MAIN_CALLS.append(1)
-            return fn(*args)
-
-        return _f, names, dets
-
-    monkeypatch.setattr(branches, "_compile_evaluator", _counting)
-
-    system, model, idata_a = _toy_branch()
-    _s, _m, idata_b = _toy_branch()
-    branches.resolve_branch_draws(system, model, idata_a, cores=1)
-    n_serial = len(_MAIN_CALLS)
-    _MAIN_CALLS.clear()
-    branches.resolve_branch_draws(
-        system, model, idata_b, cores=4, eval_timeout=30.0
-    )
-
-    assert n_serial == 200
-    assert _MAIN_CALLS == []
-    np.testing.assert_array_equal(
-        idata_a.sample_stats["branch_combination"].values,
-        idata_b.sample_stats["branch_combination"].values,
-    )
-    np.testing.assert_array_equal(
-        idata_a.posterior["d"].values, idata_b.posterior["d"].values
-    )
-    assert (
-        idata_b.sample_stats["branch_combination"].attrs["n_eval_timeout"] == 0
-    )
-
-
-@requires_fork
-def test_a_hung_branch_draw_is_unresolved_and_the_rest_unchanged(
-    monkeypatch, caplog
-):
-    """
-    Given one draw whose branch evaluation hangs past eval_timeout,
-    When resolve_branch_draws runs,
-    Then that draw is UNRESOLVED (combination -1, as-built Deterministics,
-      out of the probabilities), counted on the trace, in a WARNING and in
-      the summary lines, and every other draw's combination is exactly the
-      one a clean run draws.
-    """
-    from exozippy import branches
-
-    system, model, clean = _toy_branch()
-    branches.resolve_branch_draws(system, model, clean, cores=1)
-
-    system, model, idata = _toy_branch()
-    hang_x = float(idata.posterior["x"].values[2, 11])
-    d_before = float(idata.posterior["d"].values[2, 11])
-    real = branches._compile_evaluator
-
-    def _hanging(system, model):
-        fn, names, dets = real(system, model)
-
-        def _f(*args):
-            if float(np.asarray(args[0]).ravel()[0]) == hang_x:
-                time.sleep(60.0)
-            return fn(*args)
-
-        return _f, names, dets
-
-    monkeypatch.setattr(branches, "_compile_evaluator", _hanging)
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        branches.resolve_branch_draws(
-            system, model, idata, cores=4, eval_timeout=1.0
-        )
-
-    z = idata.sample_stats["branch_combination"].values
-    z_clean = clean.sample_stats["branch_combination"].values
-    assert z[2, 11] == -1
-    mask = np.ones_like(z, dtype=bool)
-    mask[2, 11] = False
-    np.testing.assert_array_equal(z[mask], z_clean[mask])
-    assert float(idata.posterior["d"].values[2, 11]) == d_before
-    attrs = idata.sample_stats["branch_combination"].attrs
-    assert attrs["n_eval_timeout"] == 1
-    assert "1 of 200 draw(s) exceeded eval_timeout=1s" in caplog.text
-    assert any(
-        "1 draw(s) UNRESOLVED" in ln
-        for ln in branches.branch_summary_lines(idata)
-    )
 
 
 class _EvModel(_Model):

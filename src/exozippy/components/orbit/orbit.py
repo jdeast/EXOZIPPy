@@ -457,9 +457,9 @@ class Orbit(Component):
 
         For V_c/V_e there is a second, sharper reason, and it is why this is
         not merely polite: pinning `secosw`/`sesinw` at zero IS a circular
-        orbit, and a circular orbit is exactly where the V_c/V_e inversion is
-        SINGULAR (V_c/V_e = 1 at omega = 0 is the double root, where the two
-        branches merge and de/d(V_c/V_e) is infinite).  The parameterization
+        orbit, and a circular orbit is a single POINT of the V_c/V_e
+        coordinate (V_c/V_e = 1, vcvephi = 90 deg), where omega is undefined
+        and the uniform-in-e prior's 1/e diverges.  The parameterization
         cannot express the fit that config asks for.
 
         An explicit `fitvcve: true` still wins -- the user asked -- and
@@ -4116,8 +4116,8 @@ class Orbit(Component):
         p_ratio = geom["p"][take]
         ar = geom["ar"][take]
 
-        # MINUS the derivative -- see the docstring, and vcve_log_jacobian's,
-        # for why the sign is the whole content of this term.
+        # MINUS the derivative -- see the docstring for why the sign is the
+        # whole content of this term.
         pm.Potential(
             f"{self.prefix}.chord_jacobian",
             -pt.sum(
@@ -4294,7 +4294,7 @@ class Orbit(Component):
     def _unclipped_ecc(self):
         """The unclipped eccentricity of every orbit.
 
-        What a soft bound must see: `calc_ecc` (and `calc_ecc_from_vcve`) clip
+        What a soft bound must see: `calc_ecc` (and `calc_ecc_from_vcvephi`) clip
         at MAX_ECC, and a flat penalty has no gradient for NUTS to follow.
         Per orbit, because the coordinate the eccentricity is built from is per
         orbit: `secosw^2 + sesinw^2` on a sqrt(e)cos/sin orbit, the unclipped

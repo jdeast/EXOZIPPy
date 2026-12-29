@@ -113,35 +113,6 @@ ECC_FLOOR = 1e-30
 CHORD_RADICAND_FLOOR = 1e-30
 
 
-# Floor on the V_c/V_e discriminant `1 - x^2 cos^2 omega` (review 1.8.10) --
-# the third member of the family above, and the 1.8.5 bug one function over
-# again.  `_vcve_quadratic` floored it at 0.0, so `d e / d vcve` and
-# `d e / d omega` were NaN wherever `vcve > 1/|cos omega|` -- a large part of
-# vcve's sampled support [0, 141.4] -- and at the double root itself
-# (discriminant exactly 0, e.g. vcve = 1 at omega = 0).  fitvcve is ON by
-# default for a transit-only orbit, and both mixture branches share the root,
-# so the `vcve_real_root` soft bound had no finite total gradient to act
-# through.  1e-30 for the same reason as the chord's: sqrt gives 1e-15, so a
-# root moves by at most ~1e-15 / A, which is below every log floor
-# `vcve_log_jacobian` applies, and pt.maximum returns any real discriminant
-# bit-for-bit.
-VCVE_DISCRIMINANT_FLOOR = 1e-30
-
-# Softening of the V_c/V_e fold factor |e + sin omega| (review 1.8.14).  The
-# exact uniform-in-e prior has an INFINITE (integrable) density in V_c/V_e on
-# the fold, where d(V_c/V_e)/de = 0 -- a coordinate singularity of V_c/V_e
-# itself, not a bug -- and prior-only NUTS chains fell into it and stayed:
-# with the exact factor and with a 1e-3 softening, 2-3 of 4 numpyro chains
-# confined to |d| < 0.05 at a single omega, r_hat 2-3.  The softened factor
-# (see vcve_branch_log_jacobian) is MASS-CONSERVING, so the marginals stay
-# flat in e and uniform in omega; what it costs is a local wiggle in the
-# e-density within a few softenings of e = -sin omega (0 on the fold itself,
-# a +9% shoulder at |e + sin omega| ~ 1.5 x this).  2e-2 measured: 3 seeds of
-# 4 x (1000 + 2000) prior-only numpyro chains with r_hat <= 1.04, where 1e-2
-# gave 1.2 on one seed.
-VCVE_FOLD_SOFTENING = 2e-2
-
-
 #: Field-by-field meaning documented in `state_vector_terms`.
 StateVectorTerms = namedtuple(
     "StateVectorTerms",
@@ -284,149 +255,14 @@ def calc_omega(secosw, sesinw):
 #
 #   V_c/V_e = sqrt(1 - e^2) / (1 + e sin omega)                        (eq 4)
 #
-# Inverting for e gives a QUADRATIC (eq 5; EXOFASTv2's vcve2e.pro):
-#
-#   A e^2 + B e + C = 0,  A = 1 + x^2 sin^2 w,  B = 2 x^2 sin w,  C = x^2 - 1
-#   B^2 - 4AC = 4 (1 - x^2 cos^2 w)          (so the half-discriminant is neat)
-#   e_hi, e_lo = (-B +/- sqrt(B^2 - 4AC)) / (2A),  and e_hi > e_lo since A > 0
-#
-# Both roots can be physical at once, and the paper picks one with a discrete
-# sign parameter S.  That is fine for DE-MC and useless to a gradient sampler:
-# S is piecewise constant (no gradient) and the logp jumps across S = 1.  Here
-# BOTH roots are built and the likelihood is marginalized over them
-# (System._add_vcve_branch_mixture), so nothing discrete enters the sampler.
-# The functions below therefore come in pairs, and each is shielded so that
-# every (vcve, omega) -- including combinations where NO real root exists --
-# yields a finite value with a finite gradient.
+# Inverting eq 4 for e at fixed omega gives a quadratic with two roots, which
+# meet at FOLDS where d(V_c/V_e)/de = 0; the paper selects a root with a
+# discrete sign.  That coordinate is not sampled here (review 2.3.40): NUTS
+# collapsed its step size on the integrable density spike at the folds.  The
+# orbit samples V_c/V_e and the angle around its ellipse instead (the next
+# block), which covers the eccentricity disk one-to-one.  `calc_vcve` below is
+# the forward relation, used to REPORT V_c/V_e on every other orbit.
 # ----------------------------------------------------------------------
-
-
-def _vcve_quadratic(vcve, omega):
-    """``(A, B, sqrt(B^2 - 4AC))`` for the eccentricity quadratic.
-
-    The discriminant is returned WHOLE, not halved: ``B^2 - 4AC`` simplifies to
-    ``4 (1 - x^2 cos^2 w)``, so the square root is ``2 sqrt(1 - x^2 cos^2 w)``
-    and the roots are ``(-B +/- that) / 2A``.  Dropping the factor of 2 gives
-    eccentricities that look plausible and are wrong -- caught here by
-    round-tripping the inversion against the forward relation, which is why
-    ``tests/test_vcve.py`` does that over a grid rather than trusting the
-    algebra.
-
-    THE FORBIDDEN REGION IS THE MIRROR IMAGE (review 1.8.14).  Where no real
-    root exists (``d = 1 - x^2 cos^2 w < 0``) the square root is taken of
-    ``|d|``, so the two "roots" there are the reflection ``d -> -d`` of the
-    real pair: they split apart from ``-B/2A`` exactly as the real ones do,
-    instead of coinciding at it.  Bit-identical wherever ``d > 0`` (``|d| ==
-    d``).  It exists for the prior, not the likelihood: the ``vcve_real_root``
-    soft bound is symmetric about ``d = 0`` (``-log 2`` there), so it removes
-    mass from the real side of the fold and leaks the same amount onto the
-    forbidden side -- and the leak compensates the deficit, keeping the prior
-    uniform in omega, only if the forbidden side carries the mirror of the
-    real side's per-branch weights, root-existence weight included.  With
-    the roots coinciding instead, the lower branch's forbidden mirror was
-    never killed where its real twin went negative, which put a +/-2% omega
-    excess/deficit at |omega| < 5 deg (measured).  Both roots are still
-    forbidden there; the soft bound is what says so.
-
-    The square root's argument is floored at ``VCVE_DISCRIMINANT_FLOOR`` (the
-    HARD shield), so at the double root the value is finite and so is the
-    gradient.  Both halves of the house rule apply (calc_theta_E,
-    calc_jitter, calc_cosi_from_chord): the floor goes on the RADICAND rather
-    than the result, and it is STRICTLY POSITIVE.  ``sqrt'(0)`` is infinite,
-    so clamping after the root -- or flooring the radicand at exactly 0.0,
-    which is what this line did until review 1.8.10 -- multiplies that
-    infinity by ``pt.maximum``'s zero gradient and gives NaN, the exact
-    failure the shields exist to prevent.  ``pt.abs``'s own gradient at 0 is
-    0, and the floor routes it to a constant there anyway.  The soft shield
-    that keeps the sampler out of the region lives in
-    ``Orbit._add_vcve_terms``, on the unfloored quantity, where it has a
-    gradient to offer.
-    """
-    x2 = pt.sqr(vcve)
-    sinw, cosw = pt.sin(omega), pt.cos(omega)
-    a = 1.0 + x2 * pt.sqr(sinw)
-    b = 2.0 * x2 * sinw
-    root = 2.0 * pt.sqrt(
-        pt.maximum(pt.abs(1.0 - x2 * pt.sqr(cosw)), VCVE_DISCRIMINANT_FLOOR)
-    )
-    return a, b, root
-
-
-def vcve_discriminant(vcve, omega):
-    """``1 - (V_c/V_e)^2 cos^2 omega``: negative where no real e exists.
-
-    Unfloored on purpose -- this is what a soft bound must see, for the same
-    reason ``ecc_from_sqrte`` is unclipped: the shielded root above is flat
-    across the whole imaginary region and a flat penalty has no gradient for
-    NUTS to follow back out.
-    """
-    return 1.0 - pt.sqr(vcve) * pt.sqr(pt.cos(omega))
-
-
-@register_physics
-def calc_ecc_from_vcve(vcve, omega):
-    """The UPPER root of the V_c/V_e quadratic -- the primary branch.
-
-    Upper, not lower, and the reason is worth keeping.  The product of the
-    roots is ``C/A = (x^2 - 1)/A``, so for ``x = V_c/V_e < 1`` the two roots
-    have OPPOSITE signs and the physical one is always the upper: a "prefer the
-    lower eccentricity" primary would sit clipped at zero over that whole
-    region, with no gradient and a forward model pinned circular.  (EXOFASTv2
-    does prefer the lower root, but only among the roots that are physical --
-    vcve2e.pro tests ``eneg ge 0 and eneg lt 1`` first.  A fixed choice cannot
-    reproduce that test without a switch, and the switch is what the mixture
-    exists to remove.)  Where BOTH roots are physical -- ``x > 1`` with
-    ``sin omega < 0`` -- this is the higher-eccentricity solution and the
-    mixture carries the other one's likelihood, so the choice decides only
-    how the graph is built: the REPORT draws each draw's root from the
-    mixture (exozippy/branches.py, JDE 2026-10-01).
-    """
-    a, b, root = _vcve_quadratic(vcve, omega)
-    return pt.clip((-b + root) / (2.0 * a), 0.0, MAX_ECC)
-
-
-@register_physics
-def calc_ecc_from_vcve_lo(vcve, omega):
-    """The LOWER root of the V_c/V_e quadratic -- the alternate branch.
-
-    Not reachable through a manifest ``expr_key``: nothing samples it and
-    nothing derives from it.  ``Orbit`` builds it directly for the branch
-    mixture, and registering it keeps the two roots' code in one place.
-    """
-    a, b, root = _vcve_quadratic(vcve, omega)
-    return pt.clip((-b - root) / (2.0 * a), 0.0, MAX_ECC)
-
-
-def ecc_from_vcve_unclipped(vcve, omega, upper=True):
-    """A V_c/V_e root without the [0, MAX_ECC] clip.
-
-    What ``Orbit._add_eccentricity_bound`` needs (see ``ecc_from_sqrte``, same
-    argument): the clipped root is flat past the collision limit, so a barrier
-    applied to it has nothing to push against.  The same node feeds the
-    root-EXISTENCE bound at the other end (``Orbit._add_vcve_terms``): a
-    negative root clips to ``e = 0`` and would otherwise keep its full branch
-    weight there (review 1.8.14).  Defaults to the upper root because that is
-    the primary branch.  Where no real root exists it is the mirror root (see
-    ``_vcve_quadratic``), and the ``vcve_real_root`` soft bound covers that
-    region.
-    """
-    a, b, root = _vcve_quadratic(vcve, omega)
-    return (-b + root) / (2.0 * a) if upper else (-b - root) / (2.0 * a)
-
-
-@register_physics
-def calc_omega_from_xy(xomega, yomega):
-    """omega from a direction vector, exactly as bigomega and alpha are.
-
-    The paper samples ``L cos omega``/``L sin omega`` inside the unit disk and
-    marginalizes over the magnitude ``L``; with the root chosen by
-    marginalization rather than by ``|L|`` (which is what EXOFASTv2's fallback
-    did), the magnitude carries no information at all, so this is the plain
-    direction-vector trick already used for the ascending node and the
-    microlensing trajectory angle: a free positive scale absorbed by the
-    N(0, 1) priors, leaving a uniform marginal on the angle.
-    """
-    return pt.arctan2(yomega, xomega)
 
 
 @register_physics
@@ -535,123 +371,6 @@ def vcvephi_log_prior(vcve, vcvephi):
         + 2.0 * pt.log(pt.maximum(1.0 + pt.sin(vcvephi), 1e-300))
         - 2.5 * pt.log1p(v2)
         - pt.log(ecc_from_vcvephi_unclipped(vcve, vcvephi))
-    )
-
-
-def vcve_log_jacobian(ecc, omega):
-    """``log|d(V_c/V_e)/de|`` at fixed omega.  Consumers SUBTRACT this.
-
-    Differentiating eq 4::
-
-        d(V_c/V_e)/de = -(e + sin w) / (sqrt(1 - e^2) (1 + e sin w)^2)
-
-    and the log of its magnitude is the expression below.
-
-    WHICH DIRECTION.  This function returns the derivative itself, because that
-    is the quantity a finite difference can check; the prior correction is its
-    NEGATIVE, and the distinction is the whole point of the term.  V_c/V_e is
-    the SAMPLED coordinate and is uniform over its bounds, so the induced
-    density on the derived eccentricity is ``p(e) = p(v) |dv/de| ~ |dv/de|`` --
-    which grows without limit as e -> 1, and is exactly the "non-physical prior
-    that strongly biases e toward high eccentricities" of the paper's section 3.
-    Flattening it means dividing by that factor, i.e. ADDING
-    ``log|de/d(V_c/V_e)| = -log|d(V_c/V_e)/de|`` to the log posterior.  Adding
-    the derivative instead would DOUBLE the bias rather than remove it, and it
-    is not a difference any check of the derivative's magnitude can see -- so
-    the direction is pinned by measuring the implied prior on e for flatness
-    (tests/test_vcve.py).  EXOFASTv2 applies a Jacobian for this same
-    transformation; its sign convention is not restated here because it could
-    not be checked from this tree.
-
-    Every argument of a log is floored.  The interesting one is |e + sin w|,
-    which vanishes on a real curve through the parameter space (e = -sin w):
-    there the map v(e) is stationary -- it is the fold where the two roots of
-    the inversion meet -- so a narrow band of V_c/V_e covers a wide range of e
-    and the correction genuinely diverges.  On the REAL side of the fold it is
-    an integrable divergence (|e + sin w| ~ sqrt(d), d the discriminant), so
-    the floor is a cap on a real feature.
-
-    THIS FORM IS NOT WHAT THE MODEL APPLIES (review 1.8.14).  Evaluated on a
-    root the inversion SHIELDED -- clipped to e = 0 where it is negative, or
-    taken where no real root exists -- this function is not the Jacobian of
-    anything, and it put ~98% of the prior's mass on non-physical orbits:
-    -log|sin w| on a negative root clipped to zero (divergent at omega = 0,
-    180 deg), and -log|d| (NON-integrable) on the forbidden side of the fold,
-    where the old shielded roots met at -B/2A with e + sin w = sin w d / A.
-    Both were capped only by the 1e-12 floor, ~27 nats deep, and NUTS chains
-    froze on them.  `vcve_branch_log_jacobian` is the same quantity per
-    branch, written from the discriminant so it is exact where a real root
-    exists and integrable where none does.  This one is kept as the
-    reference a finite difference checks, and as the (e, omega) statement of
-    the formula.  Not registered as physics: it is a prior term, not a
-    parameter's value.
-    """
-    sinw = pt.sin(omega)
-    return (
-        pt.log(pt.maximum(pt.abs(ecc + sinw), 1e-12))
-        - 0.5 * pt.log(pt.maximum(1.0 - pt.sqr(ecc), 1e-12))
-        - 2.0 * pt.log(pt.maximum(1.0 + ecc * sinw, 1e-12))
-    )
-
-
-def vcve_branch_log_jacobian(vcve, omega, upper=True):
-    """``log|d(V_c/V_e)/de|`` on ONE branch, from (V_c/V_e, omega).  SUBTRACT it.
-
-    The quantity `vcve_log_jacobian` states in (e, omega), evaluated at the
-    branch's UNCLIPPED root (``ecc_from_vcve_unclipped``), with the fold factor
-    written from the discriminant ``d = 1 - x^2 cos^2 w``.  For a root
-    ``e = (-x^2 s +/- sqrt(d)) / A`` (``s = sin w``, ``A = 1 + x^2 s^2``),
-
-        e + s = (s A - x^2 s +/- sqrt(d)) / A = (s d +/- sqrt(d)) / A
-
-    exactly, since ``s A - x^2 s = s (1 - x^2 c^2)``.  Two reasons not to form
-    ``e + s`` by subtraction:
-
-    * it cancels catastrophically at the fold, which is where the term is
-      large; the discriminant form has no cancellation;
-    * where ``d < 0`` it takes the MIRROR roots' value (``sqrt(|d|)``, see
-      `_vcve_quadratic`), ``|+/- sqrt(|d|) + s d| / A``, which is integrable
-      (``|d|^(-1/2)`` like the real side) where the old coincident roots gave
-      ``|s d| / A`` -- a NON-integrable ``-log|d|``, capped only by the 1e-12
-      floor (review 1.8.14).
-
-    THE FOLD IS SOFTENED, mass-conservingly.  ``log|u|`` (``u = e + s``) is
-    replaced by ``1.5 log(u^2 + eps^2) - log(u^2 + 2 eps^2)``, eps =
-    ``VCVE_FOLD_SOFTENING``: the same thing for ``|u| >> eps`` (the error is
-    ``eps^2 / 2u^2``) and finite on the fold, where the exact form makes the
-    density in V_c/V_e infinite and NUTS chains sink into it (see the
-    constant).  Subtracting it multiplies the e-density by
-    ``f(u) = |u| (u^2 + 2 eps^2) / (u^2 + eps^2)^(3/2)``, which is 0 at
-    ``u = 0``, peaks at +9% near ``|u| = 1.5 eps`` and tends to 1, with
-    ``integral (f - 1) du = 0`` exactly -- the 2 is what makes it so -- so the
-    dip is paid back within a few eps and the e and omega marginals are not
-    biased.  A finite density in V_c/V_e at the fold REQUIRES the e-density
-    to vanish there (it is ``|dv/de| ~ |u|`` times it); this is the
-    softening that does it without moving mass anywhere else.
-
-    The other two factors are evaluated at the same unclipped root, so on a
-    negative root (which clips to e = 0) this is the Jacobian the map actually
-    has there, not ``-log|sin w|``; whether such a root counts at all is the
-    existence bound's business (``Orbit._add_vcve_terms``), not this one's.
-    With ``eps = 0`` it is identical to `vcve_log_jacobian` (to ~1e-15,
-    measured; not bit-identical, it is a different expression) wherever a
-    real root lies in [0, MAX_ECC]; with the shipped eps it differs from it
-    by ``eps^2 / 2u^2`` (2e-4 nats at ``|e + sin w| = 1``).
-    """
-    x2 = pt.sqr(vcve)
-    sinw = pt.sin(omega)
-    a = 1.0 + x2 * pt.sqr(sinw)
-    disc = vcve_discriminant(vcve, omega)
-    rt = pt.sqrt(pt.maximum(pt.abs(disc), VCVE_DISCRIMINANT_FLOOR))
-    signed = rt if upper else -rt
-    u2 = pt.sqr((signed + sinw * disc) / a)  # (e + sin w)^2, exactly
-    eps2 = VCVE_FOLD_SOFTENING**2
-    ecc = (-x2 * sinw + signed) / a
-    return (
-        1.5 * pt.log(u2 + eps2)
-        - pt.log(u2 + 2.0 * eps2)
-        - 0.5 * pt.log(pt.maximum(1.0 - pt.sqr(ecc), 1e-12))
-        - 2.0 * pt.log(pt.maximum(1.0 + ecc * sinw, 1e-12))
     )
 
 
@@ -1197,9 +916,8 @@ def chord_kappa(ar, ecc, esinw):
 def chord_radicand(chord, p):
     """``(1 + p)^2 - chord^2``, UNFLOORED: negative where no geometry exists.
 
-    `b^2` in disguise.  Kept unfloored for the same reason
-    `vcve_discriminant` is: this is what the soft bound must see, since the
-    floored version is flat across the entire forbidden region.  A chord
+    `b^2` in disguise.  Kept unfloored because this is what the soft bound
+    must see, since the floored version is flat across the entire forbidden region.  A chord
     longer than the stellar diameter plus the planet is not a grazing transit
     or a miss -- it is no transit at all, and the barrier's job is to say so
     with a gradient rather than with a wall.
@@ -1215,9 +933,8 @@ def calc_cosi_from_chord(chord, p, ar, ecc, esinw, chord_sign):
     floored at `CHORD_RADICAND_FLOOR` -- the HARD shield -- so a chord past
     `1 + p` gives b = 1e-15 (a central transit, to fifteen digits) rather than
     NaN, and the soft bound supplies the restoring force.  Flooring the
-    RADICAND and not the result is the house rule (calc_theta_E, calc_jitter,
-    _vcve_quadratic -- which floored at 0.0 too until review 1.8.10), and the
-    floor must be STRICTLY POSITIVE: `sqrt'(0)` is
+    RADICAND and not the result is the house rule (calc_theta_E, calc_jitter),
+    and the floor must be STRICTLY POSITIVE: `sqrt'(0)` is
     infinite, and `pt.maximum`'s zero gradient on the clamped side turns that
     into `0 * inf = NaN`.  This line floored at 0.0 until 2026-08-27 and did
     exactly that across ~46% of the chord's support -- see
@@ -1258,8 +975,7 @@ def calc_chord_from_cosi(cosi, p, ar, ecc, esinw):
 def chord_log_jacobian(chord, p, ar, ecc, esinw):
     """``log|d(chord)/d(cos i)|`` at fixed everything else.  SUBTRACT this.
 
-    Same contract, and the same trap, as `vcve_log_jacobian`: the function
-    returns the honest derivative because that is what a finite difference can
+    The function returns the honest derivative because that is what a finite difference can
     check, and the PRIOR correction is its negative.  The chord is the sampled
     coordinate and is uniform over its bounds, so the density it induces on
     the derived cos i is `p(cos i) = |d(chord)/d(cos i)|`; flattening that back

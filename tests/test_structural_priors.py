@@ -1,6 +1,6 @@
 """Structural priors (review 2.2.21, JDE 2026-09-30).
 
-The direction latents' N(0, 1) priors (orbit xomega/yomega and
+The direction latents' N(0, 1) priors (orbit xvcvephi/yvcvephi and
 xbigomega/ybigomega, lens xalpha/yalpha) make their angles uniform, and
 mann's ks_offset N(0, 1) IS the Ks-uncertainty prior; a user mu/sigma on
 them is refused at ConfigManager construction, while an initval stays open
@@ -30,8 +30,8 @@ _MANN_CFG = {
 @pytest.mark.parametrize(
     "key, field, cfg, physical",
     [
-        ("orbit.b.xomega", "mu", _ORBIT_CFG, "orbit.<name>.omega"),
-        ("orbit.b.yomega", "sigma", _ORBIT_CFG, "orbit.<name>.omega"),
+        ("orbit.b.xvcvephi", "mu", _ORBIT_CFG, "orbit.<name>.ecc"),
+        ("orbit.b.yvcvephi", "sigma", _ORBIT_CFG, "orbit.<name>.ecc"),
         ("orbit.b.xbigomega", "sigma", _ORBIT_CFG, "orbit.<name>.bigomega"),
         ("orbit.ybigomega", "mu", _ORBIT_CFG, "orbit.<name>.bigomega"),
         ("lens.Companion.xalpha", "mu", _LENS_CFG, "lens.<name>.alpha"),
@@ -67,11 +67,11 @@ def test_structural_prior_refuses_a_linked_mu():
     Then it is refused too -- extract_links removes the string from the
     entry, so the check must read the links.
     """
-    with pytest.raises(ValueError, match="(?s)Structural prior.*xomega: mu"):
+    with pytest.raises(ValueError, match="(?s)Structural prior.*xvcvephi: mu"):
         ConfigManager(
             {
-                "orbit.b.xomega": {"mu": "orbit.b.yomega + 1"},
-                "orbit.b.yomega": {"initval": 1.0},
+                "orbit.b.xvcvephi": {"mu": "orbit.b.yvcvephi + 1"},
+                "orbit.b.yvcvephi": {"initval": 1.0},
             },
             system_config=copy.deepcopy(_ORBIT_CFG),
         )
@@ -85,7 +85,7 @@ def test_direction_latents_still_accept_an_initval_and_bounds():
     bounds stay open too.
     """
     ConfigManager(
-        {"orbit.b.xomega": {"initval": 0.3, "lower": -50.0}},
+        {"orbit.b.xvcvephi": {"initval": 0.3, "lower": -50.0}},
         system_config=copy.deepcopy(_ORBIT_CFG),
     )
     ConfigManager(
@@ -115,8 +115,6 @@ def test_the_flags_are_declared_in_defaults_yaml_not_in_code():
                 found[f"{comp}.{param}"] = closed
     direction = ("mu", "sigma")
     assert found == {
-        "orbit.xomega": direction,
-        "orbit.yomega": direction,
         "orbit.xvcvephi": direction,
         "orbit.yvcvephi": direction,
         "orbit.xbigomega": direction,

@@ -652,7 +652,7 @@ def validate_sigma_has_center(user_params, links=None, source=None):
 # defaults.yaml-only declaration that a parameter's prior is STRUCTURAL --
 # part of the parameterization, not a statement a user may replace (review
 # 2.2.21, JDE 2026-09-30).  `structural_prior: true` closes these fields to
-# the params file.  The N(0, 1) on a direction latent (orbit xomega/yomega and
+# the params file.  The N(0, 1) on a direction latent (orbit xvcvephi/yvcvephi and
 # xbigomega/ybigomega, lens xalpha/yalpha) is what makes the angle
 # arctan2(y, x) uniform; on mann's non-centered ks_offset it IS the
 # Ks-uncertainty prior.  Re-centering or re-widening it changes the meaning of
