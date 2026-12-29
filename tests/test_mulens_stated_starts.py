@@ -107,3 +107,45 @@ def test_hjd_photometry_needs_only_the_sources_position(tmp_path):
 
     # Assert
     np.testing.assert_array_equal(times[0], times[1])
+
+
+def test_the_source_flux_seed_reads_the_distances_unit_and_prior(tmp_path):
+    """
+    Given a source distance stated as 7000 pc, as 7 kpc and as a prior center,
+    When the source star is seeded from its flux through the zeropoint,
+    Then all three give one start; 7 kpc was read as 7 pc and gave none.
+    """
+    # Arrange
+    sed = tmp_path / "e.sed.yaml"
+    sed.write_text("model: NextGen\nfilters: []\n")
+    extra = {
+        "sed": {"file": str(sed)},
+        "band": [
+            {"name": "I", "filter": "Generic/Cousins.I", "ld_law": "linear"}
+        ],
+    }
+    spellings = (
+        {"initval": 7000.0},
+        {"initval": 7.0, "unit": "kpc"},
+        {"mu": 7000.0, "sigma": 500.0},
+    )
+
+    # Act
+    logmass = []
+    for distance in spellings:
+        system = _event(
+            tmp_path,
+            {
+                "star.S.distance": distance,
+                "mulensinstrument.I.zeropoint": {"mu": 21.0, "sigma": 0.05},
+            },
+            extra=extra,
+            band="I",
+        )
+        system.prepare()
+        logmass.append(system.config_manager.hints["star.1.logmass"])
+
+    # Assert
+    assert logmass[0] != pytest.approx(-0.5, abs=1e-3)
+    assert logmass[1] == pytest.approx(logmass[0], abs=1e-6)
+    assert logmass[2] == pytest.approx(logmass[0], abs=1e-6)

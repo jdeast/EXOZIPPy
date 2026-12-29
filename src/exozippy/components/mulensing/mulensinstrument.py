@@ -2444,11 +2444,15 @@ class MulensInstrument(Instrument):
         src = int(system.source.star_map[0])
         src_name = system.star.names[src]
 
-        d_pc = self._user_or_default(
-            [f"star.{src}.distance", f"star.{src_name}.distance"],
-            "initval",
-            None,
-        )
+        cm = self.config_manager
+
+        def stated(param):
+            # In internal units (pc, mag), whatever `unit:` the user wrote.
+            path = f"star.{src}.{param}"
+            val = user_start_value(cm.user_params, path)
+            return None if val is None else cm.to_internal(path, val)
+
+        d_pc = stated("distance")
         if d_pc is None:
             d_pc = self.config_manager.hints.get(f"star.{src}.distance")
         if d_pc is None:
@@ -2457,9 +2461,9 @@ class MulensInstrument(Instrument):
                 f"source-flux seeding: no distance start for star "
                 f"'{src_name}'; assuming a bulge source at {d_pc:.0f} pc."
             )
-        av = self._user_or_default(
-            [f"star.{src}.av", f"star.{src_name}.av"], "initval", 0.0
-        )
+        av = stated("av")
+        if av is None:
+            av = 0.0
 
         masses = []
         for i, name in enumerate(self.names):
