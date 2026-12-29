@@ -1456,14 +1456,16 @@ class MulensInstrument(Instrument):
         an invented 30 d and a negative one was abs()'d, so the NNLS flux
         split described a different event (review 2.6.30(b)); callers now
         take their "no geometry" branch instead, and a non-positive t_E is a
-        seed bug, named here.
+        seed bug, named here.  The floor is the model's own ``T_E_FLOOR``: a
+        1 d one made the peak finder unable to fit, and the flux split
+        misread, every event shorter than a day (free-floating planets).
         """
         if tE is None or not float(tE) > 0.0:
             raise ValueError(
                 f"flux bootstrap: t_E = {tE!r} is not a positive timescale; "
                 f"the caller must skip the PSPL columns when t_E is unknown."
             )
-        tE_safe = max(float(tE), 1.0)
+        tE_safe = max(float(tE), T_E_FLOOR)
         tau = (t - float(t0)) / tE_safe
         tau_p = tau - delta_n * float(pi_E_N) - delta_e * float(pi_E_E)
         u_p = (
