@@ -2606,6 +2606,16 @@ class ConfigManager:
             # user writes and what the next fit must re-read to mean the same
             # thing (orbit.tc_sampled -> tc).  See run.md.
             "restart_as": base.get("restart_as"),
+            # Component-declared, defaults.yaml only: this parameter is one
+            # of the (x, y) pair an angle names in its `direction_latents:`
+            # block, so the whitening gives it its N(0, 1) prior's width
+            # instead of a probed one (whitening.md).  Derived from the
+            # angle's declaration, so the pair is spelled in one place.
+            "direction_latent": any(
+                param_name in spec["direction_latents"]["pair"]
+                for spec in comp_defaults.values()
+                if isinstance(spec, dict) and "direction_latents" in spec
+            ),
         }
 
         # The sub-key vocabulary is declared once at module scope (see
