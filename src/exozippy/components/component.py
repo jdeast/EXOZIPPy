@@ -1162,9 +1162,31 @@ class Component(ABC):
             if not hasattr(self, "_built_for_model"):
                 self._built_for_model = {}
             self._built_for_model[param_name] = weakref.ref(model)
+        self._wire_periodic_sibling(model, param_obj, param_name, system)
         node = param_obj.build_pymc()
         self._inherit_inactivity(param_obj, entry, selections, n_elements)
         return node
+
+    def _wire_periodic_sibling(self, model, param_obj, param_name, system):
+        """Give a `periodic: {param: ...}` parameter its period's node.
+
+        Only where something is stated about the parameter: its period is
+        then part of what that prior or bound means.
+        """
+        sibling = (param_obj.periodic or {}).get("param")
+        links = param_obj.element_links or {}
+        stated = (
+            any(
+                v is not None and np.any(np.isfinite(np.asarray(v, float)))
+                for v in (param_obj.sigma, param_obj.lower, param_obj.upper)
+            )
+            or "mu" in links
+        )
+        if sibling is None or not stated:
+            return
+        if not self._parameter_is_current(self, sibling, model):
+            self.add_parameter(model, sibling, system)
+        param_obj.periodic_node = getattr(self, sibling).value
 
     def _inherit_inactivity(self, param_obj, entry, selections, n_elements):
         """A derived element built from an INACTIVE local dependency is
