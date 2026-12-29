@@ -9,7 +9,7 @@ with real data, and none of them pins cos i.
 |---|---|---|---|
 | `hd80606.yaml` | TESS S21 transit + all public RVs | MIST + SED | best practice: sqrt(e)cos/sin(omega), cos i, linear mass |
 | `hd80606_rvonly.yaml` | all public RVs | MIST + SED | the `fitmsini` default: (m sin i, cos i) sampled, cos i free |
-| `hd80606_transitonly.yaml` | TESS S21 transit | MIST + SED | the transit-only defaults: V_c/V_e + transit chord, log_q + Chen |
+| `hd80606_transitonly.yaml` | TESS S21 transit | MIST + SED | the transit-only defaults: V_c/V_e + its ellipse angle, transit chord; planet mass pinned |
 
 `hd80606.params.yaml` (shared by the first two) holds published start
 values: the star from Rosenthal et al. (2021), the orbit and planet from
@@ -38,11 +38,12 @@ the mid-time, the depth, T14 = 11.44 h and T23 = 5.63 h. From those alone:
   written as `inc` = 89.66 deg at the eccentricity below.
 - `ecc` = 0.51, `omega` = -90 deg: at b = 0.83 a circular orbit about a
   star of the spectroscopic density (a/R* = 93 at the period prior) would
-  transit for 6.5 h, so V_c/V_e ~ 11.44/6.5 = 1.75. A transit that slow
-  rules out omega near +90 deg (no real root); the smallest eccentricity
-  that gives it transits at apastron, omega = -90 deg, e = (v^2 - 1)/(v^2 +
-  1) = 0.51. The published e = 0.93 is the other side of the V_c/V_e ridge,
-  which the transit alone cannot choose between.
+  transit for 6.5 h, so V_c/V_e ~ 11.44/6.5 = 1.75. No orbit with omega
+  near +90 deg (transiting near periastron) is that slow; the smallest
+  eccentricity that gives it transits at apastron, omega = -90 deg, e =
+  (v^2 - 1)/(v^2 + 1) = 0.51. The published e = 0.93 lies elsewhere on the
+  same V_c/V_e ellipse in (e cos omega, e sin omega), which the transit
+  alone cannot choose between.
 
 ## The data
 
@@ -102,13 +103,13 @@ column, so a linear baseline is fit with the transit.
 ## Start logps
 
 `model.compile_logp()(model.initial_point())` after `prepare()` and
-`build_model()`, i.e. before the seed polish, on radish (Linux x86_64):
+`build_model()`, i.e. before the seed polish, on Linux x86_64 (2026-12-29):
 
 | config | start logp | free RVs | mass coordinate | e / inclination coordinates |
 |---|---|---|---|---|
-| `hd80606.yaml` | -132978.06645524 | 26 | linear | sqrt(e)cos/sin(omega), cos i |
-| `hd80606_rvonly.yaml` | -125231.13057992 | 21 | msini | sqrt(e)cos/sin(omega), cos i |
-| `hd80606_transitonly.yaml` | -7861.49272575 | 25 | log_q (+ Chen) | V_c/V_e, chord |
+| `hd80606.yaml` | -132370.14207174 | 26 | linear | sqrt(e)cos/sin(omega), cos i |
+| `hd80606_rvonly.yaml` | -125289.96818765 | 21 | msini | sqrt(e)cos/sin(omega), cos i |
+| `hd80606_transitonly.yaml` | -5956.36377666 | 24 | pinned | V_c/V_e + ellipse angle, chord |
 
 Almost all of the first two is the RVs (-125060 and -125014 nats): each
 instrument's `gamma` starts at the MEAN of its RVs, and with e ~ 0.93 and
@@ -141,12 +142,28 @@ not the model:
   (star.eep; every orbit and planet parameter > 1000), tree depth 8.4-9.0.
   That run's numbers are in the table below.
 
-**`hd80606_transitonly.yaml`** -- does not converge at 4 x (1000 + 1000):
-every chain saturates the tree depth (10) at step sizes of 1e-4 to 6e-4, max
-Rhat 2.2. V_c/V_e is recovered (1.80 +0.05/-0.07, against 1.795 from Pearson
-et al. 2022), but e and omega slide along the V_c/V_e ridge (e 0.66 +0.11/-0.10,
-consistent only with e >~ 0.53, which is all a single duration can say), and
-the Chen mass (1-90 M_J per chain) and the MIST age do not mix.
+**`hd80606_transitonly.yaml`** (2026-12-29, 4 x (1000 + 1000), seed 12345)
+-- converges in 6 minutes of sampling: max Rhat 1.006, min ESS 979 (star.eep,
+just under the 1000 the summary asks for; every orbit and planet parameter is
+above 1000), mean tree depth 7.8 at a step size of 0.019, and 52 divergences
+(1.3%) spread through the posterior rather than piled in one corner. The
+sampled pair is V_c/V_e and the angle around its ellipse (`orbit.md`); the
+earlier pair, V_c/V_e and omega, has two eccentricities per value and did not
+converge in 2 h (tree depth 10 at step sizes ~4e-4, Rhat 1.6 on V_c/V_e).
+
+V_c/V_e = 1.77 +0.13/-0.12, against 1.795 from Pearson et al. (2022), and
+the impact parameter (0.83 +0.02/-0.03) and p (0.1015 +/- 0.002) are what the
+transit measures. The eccentricity is e = 0.64 +0.23/-0.12 and omega = -92
++33/-29 deg, against the published 0.932 and -58.9 deg: the published orbit
+sits just outside the 68% interval in e (upper end 0.87) and at its edge in
+omega (upper end -59 deg), so the fit is biased low by about 1.3 sigma. That
+is the prior volume, not a bug. One duration fixes V_c/V_e, and every (e, omega) on that
+ellipse fits the light curve equally well, so the posterior along the
+ellipse is the prior there: uniform in e and omega, which puts most of its
+weight on the long, low-e stretch around apastron (omega near -90 deg) and
+little near e = 0.93, where the ellipse is short. The transit alone sets a
+floor, e >= 0.51, and cannot say more; the RVs (`hd80606.yaml`) do. A prior
+that favored the published orbit would hide exactly this.
 
 ## Against the literature
 
