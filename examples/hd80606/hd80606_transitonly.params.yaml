@@ -50,6 +50,8 @@ orbit.b.inc:
 
 planet.b.mass:
   initval: 4.1641
+  sigma: 0
+  citation: Pearson:2022
 
 planet.b.p:
   initval: 0.1009
