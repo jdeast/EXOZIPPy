@@ -268,8 +268,10 @@ def test_pinned_tc_with_explicit_fittt_raises(monkeypatch, tmp_path):
 def _start(system, names):
     model = system.build_model()
     start = system.get_raw_start(model)
+    # replace_rvs_by_values: compiled straight from the model's nodes, a
+    # derived value would be a DRAW from the prior, fresh on every call.
     fn = model.compile_fn(
-        [model[n] for n in names],
+        model.replace_rvs_by_values([model[n] for n in names]),
         inputs=model.value_vars,
         on_unused_input="ignore",
     )
@@ -298,4 +300,10 @@ def test_tt_sits_the_offset_from_the_derived_tc(monkeypatch):
     )
     expected = physics.tt_minus_tc(ecc, omega, cosi, period, xp=np)
     assert tts - tcs == pytest.approx(expected, abs=1e-9)
+    assert tt - tc == pytest.approx(expected, abs=1e-9)
+    # ... and the start is the params file's seed: the tc seed survives
+    # being re-expressed as a sampled tt.
+    assert tc == pytest.approx(2454218.75893002, abs=1e-6)
+    assert cosi == pytest.approx(0.06348728, abs=1e-8)
+    assert ecc == pytest.approx(0.14033024**2 + 0.09205694**2, abs=1e-8)
     assert tt - tc == pytest.approx(expected, abs=1e-9)
