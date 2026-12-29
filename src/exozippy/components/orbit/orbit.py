@@ -236,9 +236,8 @@ class Orbit(Component):
     # the previous model's chord geometry or unclipped V_c/V_e root.  Being
     # None at stage 7 on an orbit that needs one is a bookkeeping bug and
     # raises (review 2.8.6).
-    per_build_caches = ("_chord_geometry", "_vcve_unclipped_nodes")
+    per_build_caches = ("_chord_geometry",)
     _chord_geometry = None
-    _vcve_unclipped_nodes = None
 
     def __init__(self, config, config_manager):
         # 1. Initialize the base Component
@@ -264,7 +263,7 @@ class Orbit(Component):
         "i180",
         "global_search",
         "fitbigomega",
-        "fitomega",
+        "fitvcvephi",
     )
 
     def _parse_types(self):
@@ -367,10 +366,16 @@ class Orbit(Component):
         },
         "vcve": {
             "vcve": None,
-            "xomega": None,
-            "yomega": None,
-            "ecc": {"expr_key": "from_vcve", "force_node": True},
-            "omega": {"expr_key": "from_xy", "force_node": True},
+            # The angle around the V_c/V_e ellipse, through its direction
+            # latents: with vcve a smooth bijection onto the eccentricity
+            # disk, so e and omega are plain functions of it -- no second
+            # root, no fold, no forbidden region (physics.py, "V_c/V_e and
+            # the angle around its ellipse").
+            "xvcvephi": None,
+            "yvcvephi": None,
+            "vcvephi": {"expr_key": "default", "force_node": True},
+            "ecc": {"expr_key": "from_vcvephi", "force_node": True},
+            "omega": {"expr_key": "from_vcvephi", "force_node": True},
             # tp must come from (e, omega) here: this orbit does not sample the
             # sqrt(e) pair, it REPORTS it, and a reported element is consumed by
             # nothing -- reading it would read its pre-patch placeholder.
@@ -1008,16 +1013,16 @@ class Orbit(Component):
                 ),
             },
             {
-                "key": "fitomega",
+                "key": "fitvcvephi",
                 "kind": "option",
                 "accepts": [True, False],
                 "required": False,
                 "doc": (
-                    "Under fitvcve only (the one parameterization that samples "
-                    "omega through direction latents xomega/yomega): sample "
-                    "omega directly on a full-turn window centered on its "
-                    "start.  Default: automatic, exactly as fitbigomega; true "
-                    "forces it, false keeps the latents."
+                    "Under fitvcve only: sample the angle around the V_c/V_e "
+                    "ellipse directly on a full-turn window centered on its "
+                    "start, instead of through its direction latents "
+                    "xvcvephi/yvcvephi.  Default: automatic, exactly as "
+                    "fitbigomega; true forces it, false keeps the latents."
                 ),
             },
             {
@@ -2054,7 +2059,7 @@ class Orbit(Component):
         # the period: built at the SAMPLED epoch, moved after sampling to the
         # one the posterior prefers (defaults.yaml `optimal_epoch:`).
         self.manifest["t0"] = "default"
-        for key in ("vcve", "xomega", "yomega"):
+        for key in ("vcve", "xvcvephi", "yvcvephi", "vcvephi"):
             if key in ecc_entries:
                 self.manifest[key] = ecc_entries[key]
         if "chord" in inc_entries:
@@ -4155,155 +4160,41 @@ class Orbit(Component):
         return [i for i, m in enumerate(self.ecc_modes) if m == "vcve"]
 
     def _add_vcve_terms(self, system):
-        """The terms a V_c/V_e orbit owes: Jacobian, root existence, shield.
+        """The prior term a V_c/V_e orbit owes: uniform in e and omega.
 
-        THE JACOBIAN keeps the prior uniform in eccentricity.  A uniform step
-        in V_c/V_e "imposes a non-physical prior that strongly biases e toward
-        high eccentricities" (Eastman 2024, section 3), so the likelihood
-        carries `log|de/d(V_c/V_e)|` -- MINUS what
-        `physics.vcve_branch_log_jacobian` returns; see the sign comment below,
-        which is the difference between removing that bias and doubling it.
-        Applied per orbit and per BRANCH: the lower root substitutes its own
-        entry of the Jacobian vector, so each root carries its own weight, and
-        that is exactly right, because the Jacobian differs between the two
-        roots.
+        The orbit samples V_c/V_e and the angle ``vcvephi`` around its
+        ellipse in the (e cos omega, e sin omega) plane, both uniform over
+        their support (physics.py, "V_c/V_e and the angle around its
+        ellipse").  That pair maps smoothly and one-to-one onto the
+        eccentricity disk, so a single Jacobian term,
+        ``physics.vcvephi_log_prior``, turns it into the prior uniform in e
+        and in omega -- the one Eastman (2024) section 3 asks for.
 
-        THE EXISTENCE WEIGHT (review 1.8.14) is a soft lower bound at 0 on
-        each branch's unclipped root.  The mixture sums the branches' weights,
-        so a branch with no physical orbit behind it must weigh ~0 -- not the
-        0.5/|dv/de| it kept on its clipped e = 0, which with the Jacobian and
-        the shield below was a prior 1.4% physical, 35.7% at e = 0 and 62.9%
-        on the forbidden side of the fold (NUTS chains froze on both).  With
-        it, the implied prior over the whole (V_c/V_e, omega) plane is flat in
-        e and uniform in omega to the quadrature's resolution
-        (tests/test_vcve.py, "the implied prior over the whole plane").
-
-        THE SHIELD is the soft half of the pair that keeps an imaginary
-        eccentricity from being a wall.  `_vcve_quadratic` floors the
-        discriminant at the strictly positive `VCVE_DISCRIMINANT_FLOOR` (the
-        hard half: a floor of exactly 0.0 left the value finite but the
-        gradient NaN across the whole region, review 1.8.10), which leaves
-        that whole region flat -- so the penalty here is applied to the
-        UNFLOORED discriminant, where it has a gradient pointing back into the
-        region where a real eccentricity exists.  Same argument, and the same
-        `soft_lower_bound` helper, as the eccentricity bound above.  It is
-        still load-bearing next to the existence weight: with sin(omega) < 0
-        the forbidden side's (mirror) roots are POSITIVE, so only this term
-        says no orbit is there.  Being a log-sigmoid it is -log 2 at d = 0, so
-        it takes mass off the real side of the fold and leaks the same amount
-        onto the forbidden side (1.3% of the prior, measured); the mirror
-        continuation in `_vcve_quadratic` is what makes the two cancel, so
-        omega stays uniform.
-
-        The chord half's own independent Jacobian (`|d(chord)/d(cos i)|`) lands
-        with the chord half; the paper's eq 6 is the joint determinant of the
-        two, and JDE's design applies them independently so either half can be
-        switched on alone.
+        Nothing else is needed, and the absence is the point.  Sampling
+        (V_c/V_e, omega) instead had two roots of a quadratic to marginalize
+        over, a forbidden region with no real root, and FOLDS where the roots
+        meet, at which ``|de/d(V_c/V_e)|`` diverges: an integrable spike in
+        the density that NUTS cannot step across (examples/hd80606
+        transit-only: every draw at max tree depth, step size 1e-4).  On the
+        ellipse those folds are ordinary points.
         """
         idx = self._vcve_indices()
         if not idx:
             return
-        # ECC_MODE_TABLE puts all three in every `vcve` orbit's manifest and
-        # stage 6 builds every manifest entry, so a miss is a bookkeeping bug.
-        # It used to RETURN, dropping the Jacobian (e biased high -- the
-        # paper's own finding), the root mixture and both shields with no
-        # error (review 2.8.6).
-        self._require_built(("vcve", "ecc", "omega"), idx, "fitvcve")
+        # ECC_MODE_TABLE puts all four in every `vcve` orbit's manifest and
+        # stage 6 builds every manifest entry, so a miss is a bookkeeping bug
+        # (review 2.8.6: an early return here once dropped the Jacobian).
+        self._require_built(
+            ("vcve", "vcvephi", "ecc", "omega"), idx, "fitvcve"
+        )
 
         take = np.asarray(idx, dtype="int32")
-        omega = self.omega.value[take]
-        vcve = self.vcve.value[take]
-        # The unclipped root vector `_add_eccentricity_bound` built and the
-        # collision bound reads (build_likelihood runs that first).  One node
-        # for every V_c/V_e orbit; a missing entry is a bookkeeping bug.
-        unclipped = self._vcve_unclipped_nodes
-        missing = [i for i in idx if i not in (unclipped or {})]
-        if missing:
-            raise RuntimeError(
-                f"[orbit] {self.prefix}: no unclipped V_c/V_e root node for "
-                f"orbit(s) {[self.names[i] for i in missing]}; "
-                "_add_eccentricity_bound must build it before _add_vcve_terms."
-            )
-        e_unclipped = unclipped[idx[0]]
-
-        # MINUS the derivative, and the sign is the term.  V_c/V_e is the
-        # sampled coordinate, so the eccentricity it derives inherits the
-        # density p(e) ~ |d(V_c/V_e)/de|, which diverges as e -> 1 -- the bias
-        # the paper reports.  Flattening it means adding log|de/d(V_c/V_e)|,
-        # i.e. subtracting what vcve_branch_log_jacobian returns.  Adding it
-        # would double the bias, and no check of the derivative's MAGNITUDE can
-        # tell the two apart, so the direction is pinned by measuring the
-        # implied prior on e for flatness (tests/test_vcve.py).
-        #
-        # Built from (vcve, omega) per branch, NOT from the clipped `ecc` node
-        # (review 1.8.14): on a root the inversion shielded, |e + sin w| of
-        # the clipped value is not the map's derivative, and the two places
-        # that happens -- a negative root clipped to 0, and the forbidden side
-        # of the fold -- carried ~98% of the prior's mass.  `jac` is the
-        # UPPER branch's vector; the lower branch substitutes its own entry
-        # below, exactly as it substitutes its `ecc`.
-        jac = physics.vcve_branch_log_jacobian(vcve, omega, upper=True)
-        pm.Potential(f"{self.prefix}.vcve_jacobian", -pt.sum(jac))
-        # The root-EXISTENCE weight (review 1.8.14): a branch whose root is
-        # negative has no orbit behind it -- `calc_ecc_from_vcve*` clip it to
-        # e = 0, where it used to keep its full weight 0.5/|dv/de| and pile
-        # 36% of the prior onto e = 0 (divergent at omega = 0, 180 deg).  The
-        # soft bound on the UNCLIPPED root is that weight with a gradient,
-        # and reading the same node the collision bound reads is what makes
-        # the mixture substitute it per branch.  scale = 0.88 for the
-        # collision bound's own reason: 500 nats per unit e, so the two ends
-        # of the eccentricity range are equally sharp.  Where no real root
-        # exists the root is the mirror one (physics._vcve_quadratic), so this
-        # also kills the mirror of a negative root -- which is what keeps the
-        # real-root shield's leak and its deficit equal, i.e. omega uniform.
         pm.Potential(
-            f"{self.prefix}.vcve_root_exists",
-            pt.sum(soft_lower_bound(e_unclipped[take], 0.0, scale=0.88)),
-        )
-        # Declare the OTHER root, so the likelihood is marginalized over both
-        # instead of one being chosen (System.register_branch_alternative).  One
-        # declaration per V_c/V_e orbit: two orbits are four combinations, which
-        # is why the mixture warns past two.  Substituting the clipped `ecc`
-        # node, the unclipped one the collision and existence bounds read, and
-        # the Jacobian vector is what makes all three a per-branch weight
-        # rather than a term evaluated only at the primary root.
-        for j, i in enumerate(idx):
-            replacements = {
-                self.ecc.value: pt.set_subtensor(
-                    self.ecc.value[i],
-                    physics.calc_ecc_from_vcve_lo(
-                        self.vcve.value[i], self.omega.value[i]
-                    ),
-                ),
-                e_unclipped: pt.set_subtensor(
-                    e_unclipped[i],
-                    physics.ecc_from_vcve_unclipped(
-                        self.vcve.value[i],
-                        self.omega.value[i],
-                        upper=False,
-                    ),
-                ),
-                jac: pt.set_subtensor(
-                    jac[j],
-                    physics.vcve_branch_log_jacobian(
-                        self.vcve.value[i], self.omega.value[i], upper=False
-                    ),
-                ),
-            }
-            system.register_branch_alternative(
-                f"{self.prefix}.{self.names[i]}: lower V_c/V_e root",
-                replacements,
-            )
-        # scale = 1.0 because the discriminant 1 - (V_c/V_e)^2 cos^2 omega is
-        # dimensionless and at most 1 by construction, so the default 1%
-        # softness is a 0.01-wide transition: ~440 nats per unit, the same
-        # order of steepness as the collision bound's 500 (see
-        # _add_eccentricity_bound), and 4.4 nats one transition width past the
-        # fold.
-        pm.Potential(
-            f"{self.prefix}.vcve_real_root",
-            soft_lower_bound(
-                physics.vcve_discriminant(vcve, omega), 0.0, scale=1.0
+            f"{self.prefix}.vcve_jacobian",
+            pt.sum(
+                physics.vcvephi_log_prior(
+                    self.vcve.value[take], self.vcvephi.value[take]
+                )
             ),
         )
 
@@ -4313,8 +4204,8 @@ class Orbit(Component):
         # component-added priors").
         names = [self.names[i] for i in idx]
         self.vcve.add_prior_contribution(
-            latex=r"$\propto |\partial e / \partial (V_c/V_e)|$",
-            text="uniform in e (Jacobian applied)",
+            latex=r"uniform in $e$ and $\omega_*$ (Jacobian applied)",
+            text="uniform in e and omega (Jacobian applied)",
             elements=idx,
             supersedes_bounds=True,
             support_phrase="whose V_c/V_e support is",
@@ -4324,11 +4215,11 @@ class Orbit(Component):
             collector.add(
                 "The eccentricity and argument of periastron of "
                 f"{join_names(names)} were parametrized by "
-                r"$V_c/V_e$ and the direction of $\omega_*$ "
-                r"\citep{Eastman:2024}, with the likelihood marginalized over "
-                r"both roots of the $V_c/V_e$ inversion and multiplied by "
-                r"$|\partial e / \partial (V_c/V_e)|$ so that the prior on the "
-                r"eccentricity remains uniform.",
+                r"$V_c/V_e$ \citep{Eastman:2024} and the angle around the "
+                r"ellipse that each value of $V_c/V_e$ traces in the "
+                r"$(e\cos\omega_*, e\sin\omega_*)$ plane, a smooth "
+                r"one-to-one map onto the eccentricity disk, with the Jacobian "
+                r"applied so that the prior is uniform in $e$ and $\omega_*$.",
                 section="orbits",
                 key="orbit.vcve",
             )
@@ -4412,8 +4303,8 @@ class Orbit(Component):
         each of them samples.
 
         Never None (review 2.8.6).  Both modes of ECC_MODE_TABLE name
-        secosw/sesinw AND vcve/omega -- sampled, derived or reported -- so all
-        four are built by stage 7 on every orbit, an all-circular system
+        secosw/sesinw AND vcve/vcvephi -- sampled, derived or reported -- so
+        all four are built by stage 7 on every orbit, an all-circular system
         included (a circular orbit PINS the sqrt(e) pair; it is still built).
         This used to return None with a DEBUG line when a node was missing,
         and `_add_eccentricity_bound` then added no collision bound at all.
@@ -4435,10 +4326,11 @@ class Orbit(Component):
             hk = physics.ecc_from_sqrte(self.secosw.value, self.sesinw.value)
             if not vc_idx:
                 return hk
-        self._require_built(("vcve", "omega"), vc_idx, "fitvcve")
-        vc = physics.ecc_from_vcve_unclipped(self.vcve.value, self.omega.value)
+        self._require_built(("vcve", "vcvephi"), vc_idx, "fitvcve")
+        vc = physics.ecc_from_vcvephi_unclipped(
+            self.vcve.value, self.vcvephi.value
+        )
         if not hk_idx:
-            self._vcve_unclipped_nodes = {i: vc for i in vc_idx}
             return vc
         # The elements this REPLACES are exactly the ones whose secosw/sesinw
         # are reported, i.e. whose `hk` entries are phase-1 placeholders at this
@@ -4450,9 +4342,7 @@ class Orbit(Component):
         # multiplies it by zero and 0*NaN poisons the whole vector's gradient
         # (see Parameter._patch_elements).
         idx = np.asarray(vc_idx, dtype="int32")
-        mixed = pt.set_subtensor(hk[idx], vc[idx])
-        self._vcve_unclipped_nodes = {i: mixed for i in vc_idx}
-        return mixed
+        return pt.set_subtensor(hk[idx], vc[idx])
 
     def _require_built(self, params, orbits, needed_by):
         """Raise unless every one of `params` is a Parameter at stage 7.

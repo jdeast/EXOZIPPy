@@ -445,6 +445,99 @@ def calc_vcve(ecc, omega):
     )
 
 
+# ----------------------------------------------------------------------
+# V_c/V_e and the angle around its ellipse (the UNFOLDED coordinate)
+#
+# Squaring eq 4, V_c/V_e (1 + e sin w) = sqrt(1 - e^2), in the plane of
+# (x, y) = (e cos w, e sin w) gives, with v = V_c/V_e,
+#
+#     x^2 (1 + v^2) + (1 + v^2)^2 (y + v^2 / (1 + v^2))^2 = 1
+#
+# an ELLIPSE centered at (0, -v^2/(1 + v^2)) with semi-axes 1/sqrt(1 + v^2)
+# and 1/(1 + v^2), inside the unit disk and touching it only at e = 1,
+# omega = -90 deg.  So every level set of V_c/V_e is a closed curve, and the
+# angle phi around it,
+#
+#     x = cos(phi) / sqrt(1 + v^2),   y = (sin(phi) - v^2) / (1 + v^2)
+#
+# makes (v, phi) ONE smooth bijection onto the open eccentricity disk (minus
+# that one corner).  There are no folds, no second root, no forbidden region
+# and nothing to marginalize: the two roots of the (v, omega) inversion are
+# the two halves of the ellipse, and the folds where they met are ordinary
+# points on it.  phi is sampled through direction latents, like every other
+# angle with no seam.
+#
+# The Jacobian is |d(x, y)/d(v, phi)| = v (1 + sin phi)^2 / (1 + v^2)^(5/2),
+# nonzero everywhere in the open disk.  A prior uniform in e and in omega is
+# 1/e in (x, y), so the prior term in (v, phi) is
+#
+#     log v + 2 log(1 + sin phi) - (5/2) log(1 + v^2) - log e
+#
+# (`vcvephi_log_prior`).  Its one singular point is the 1/e of the uniform-e
+# prior itself, at the origin -- reached only at v = 1 exactly, a circular
+# orbit -- which is integrable in 2-D.
+# ----------------------------------------------------------------------
+
+
+def _vcve_ellipse_xy(vcve, vcvephi):
+    """``(e cos omega, e sin omega)`` at the angle ``vcvephi`` around the
+    V_c/V_e ellipse (see the block comment above)."""
+    v2 = pt.sqr(vcve)
+    return (
+        pt.cos(vcvephi) / pt.sqrt(1.0 + v2),
+        (pt.sin(vcvephi) - v2) / (1.0 + v2),
+    )
+
+
+@register_physics
+def calc_vcvephi_from_xy(xvcvephi, yvcvephi):
+    """The ellipse angle from its direction latents."""
+    return pt.arctan2(yvcvephi, xvcvephi)
+
+
+def ecc_from_vcvephi_unclipped(vcve, vcvephi):
+    """e at (V_c/V_e, phi), unclipped -- what the collision bound reads.
+
+    The radicand is floored at the strictly positive ``ECC_FLOOR`` (house
+    rule: floor the radicand, never at zero), so the origin -- a circular
+    orbit, reachable only at V_c/V_e = 1 -- has a finite value and gradient.
+    """
+    x, y = _vcve_ellipse_xy(vcve, vcvephi)
+    return pt.sqrt(pt.maximum(pt.sqr(x) + pt.sqr(y), ECC_FLOOR))
+
+
+@register_physics
+def calc_ecc_from_vcvephi(vcve, vcvephi):
+    """e at (V_c/V_e, phi), clipped to [0, MAX_ECC] for the forward model."""
+    return pt.clip(ecc_from_vcvephi_unclipped(vcve, vcvephi), 0.0, MAX_ECC)
+
+
+@register_physics
+def calc_omega_from_vcvephi(vcve, vcvephi):
+    """omega at (V_c/V_e, phi): the polar angle of the ellipse point."""
+    x, y = _vcve_ellipse_xy(vcve, vcvephi)
+    return pt.arctan2(y, x)
+
+
+def vcvephi_log_prior(vcve, vcvephi):
+    """log of the density in (V_c/V_e, phi) that is uniform in e and omega.
+
+    ``log|d(x, y)/d(v, phi)| - log e`` (block comment above).  ADDED to the
+    log posterior: the sampled coordinates are uniform over their bounds,
+    and this reweights them to the uniform-(e, omega) prior.  Every log
+    argument is floored strictly positive: ``1 + sin phi`` vanishes only at
+    the e = 1 corner, which the collision bound keeps the sampler away from,
+    and e only at the circular origin.
+    """
+    v2 = pt.sqr(vcve)
+    return (
+        pt.log(pt.maximum(vcve, 1e-300))
+        + 2.0 * pt.log(pt.maximum(1.0 + pt.sin(vcvephi), 1e-300))
+        - 2.5 * pt.log1p(v2)
+        - pt.log(ecc_from_vcvephi_unclipped(vcve, vcvephi))
+    )
+
+
 def vcve_log_jacobian(ecc, omega):
     """``log|d(V_c/V_e)/de|`` at fixed omega.  Consumers SUBTRACT this.
 

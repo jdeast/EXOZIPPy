@@ -383,6 +383,12 @@ orbit:
       from_vcve:
         func_name: "calc_ecc_from_vcve"
         deps: ["vcve", "omega"]
+      # Under fitvcve: e is the radius of the point at angle vcvephi around
+      # the V_c/V_e ellipse (physics.py, "V_c/V_e and the angle around its
+      # ellipse").  One smooth map, no roots to choose between.
+      from_vcvephi:
+        func_name: "calc_ecc_from_vcvephi"
+        deps: ["vcve", "vcvephi"]
   omega:
     unit: "deg"
     internal_unit: "rad"
@@ -409,6 +415,52 @@ orbit:
       from_xy:
         func_name: "calc_omega_from_xy"
         deps: ["xomega", "yomega"]
+      # Under fitvcve: the polar angle of the V_c/V_e ellipse point.
+      from_vcvephi:
+        func_name: "calc_omega_from_vcvephi"
+        deps: ["vcve", "vcvephi"]
+  # The angle around the V_c/V_e ellipse, sampled under `fitvcve: true`
+  # through its direction latents (physics.py, "V_c/V_e and the angle around
+  # its ellipse").  With V_c/V_e it maps smoothly onto the whole
+  # eccentricity disk; phi = +90 deg is the low-eccentricity end of the
+  # ellipse (omega = -90 deg for V_c/V_e > 1), phi = -90 deg the e = 1 corner.
+  xvcvephi:
+    lower: -100.0
+    upper: 100.0
+    initval: 0.0
+    init_scale: 0.01
+    mu: 0.0
+    sigma: 1.0
+    unit: ""
+    internal_unit: ""
+    latex: "\\phi_x"
+    description: "x of the V_c/V_e ellipse angle direction"
+    structural_prior: true
+    structural_remedy: "constrain the physical orbit.<name>.ecc or omega instead"
+  yvcvephi:
+    lower: -100.0
+    upper: 100.0
+    initval: 1.0
+    init_scale: 0.01
+    mu: 0.0
+    sigma: 1.0
+    unit: ""
+    internal_unit: ""
+    latex: "\\phi_y"
+    description: "y of the V_c/V_e ellipse angle direction"
+    structural_prior: true
+    structural_remedy: "constrain the physical orbit.<name>.ecc or omega instead"
+  vcvephi:
+    unit: "deg"
+    internal_unit: "rad"
+    latex: "\\phi_{V}"
+    description: "Angle around the $V_c/V_e$ ellipse"
+    periodic: {value: 360.0, unit: "deg"}
+    direction_latents: {pair: [xvcvephi, yvcvephi], expression: default}
+    expressions:
+      default:
+        func_name: "calc_vcvephi_from_xy"
+        deps: ["xvcvephi", "yvcvephi"]
   xbigomega:
     lower: -100.0
     upper: 100.0

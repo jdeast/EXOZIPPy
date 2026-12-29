@@ -117,6 +117,8 @@ def test_the_flags_are_declared_in_defaults_yaml_not_in_code():
     assert found == {
         "orbit.xomega": direction,
         "orbit.yomega": direction,
+        "orbit.xvcvephi": direction,
+        "orbit.yvcvephi": direction,
         "orbit.xbigomega": direction,
         "orbit.ybigomega": direction,
         "lens.xalpha": direction,

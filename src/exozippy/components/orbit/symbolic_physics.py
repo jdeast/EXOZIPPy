@@ -25,6 +25,9 @@ bigomega, xbigomega, ybigomega = sp.symbols(
     "bigomega xbigomega ybigomega", real=True
 )
 vcve, xomega, yomega = sp.symbols("vcve xomega yomega", real=True)
+vcvephi, xvcvephi, yvcvephi = sp.symbols(
+    "vcvephi xvcvephi yvcvephi", real=True
+)
 
 comp_key = "orbit"
 
@@ -80,6 +83,9 @@ def get_symbol_map(config, system_config):
         "vcve": "vcve",
         "xomega": "xomega",
         "yomega": "yomega",
+        "vcvephi": "vcvephi",
+        "xvcvephi": "xvcvephi",
+        "yvcvephi": "yvcvephi",
         # Kepler's-third-law symbols.  These MUST be mapped: an unmapped
         # symbol instantiates as one bare symbol shared by every orbit,
         # letting the relaxation engine equate different orbits' physics
@@ -124,6 +130,39 @@ RELATIONS = [
     sp.Eq(vcve * (1 + ecc * sp.sin(omega)), sp.sqrt(1 - ecc**2)),
     sp.Eq(xomega, sp.cos(omega)),
     sp.Eq(yomega, sp.sin(omega)),
+    # The angle around the V_c/V_e ellipse (physics.py, "V_c/V_e and the
+    # angle around its ellipse"): seeded from a user's ecc/omega and the
+    # V_c/V_e they imply, by inverting x = cos(phi)/sqrt(1 + v^2),
+    # y = (sin(phi) - v^2)/(1 + v^2); and its direction latents from it.
+    sp.Eq(
+        vcvephi,
+        sp.atan2(
+            ecc * sp.sin(omega) * (1 + vcve**2) + vcve**2,
+            ecc * sp.cos(omega) * sp.sqrt(1 + vcve**2),
+        ),
+    ),
+    # ...and the forward direction, (V_c/V_e, phi) -> (ecc, omega), which is
+    # what lets a user's ecc/omega -- DERIVED on a V_c/V_e orbit -- be
+    # honored: the engine keeps a user value on a derived element only by
+    # solving back through relations that derive it from the sampled ones
+    # (config.md, "Precedence").  Without these two it filled ecc/omega from
+    # the reported sqrt(e) pair's defaults (e = 0.0002) and dropped the seed.
+    sp.Eq(
+        ecc,
+        sp.sqrt(
+            sp.cos(vcvephi) ** 2 / (1 + vcve**2)
+            + (sp.sin(vcvephi) - vcve**2) ** 2 / (1 + vcve**2) ** 2
+        ),
+    ),
+    sp.Eq(
+        omega,
+        sp.atan2(
+            (sp.sin(vcvephi) - vcve**2) / (1 + vcve**2),
+            sp.cos(vcvephi) / sp.sqrt(1 + vcve**2),
+        ),
+    ),
+    sp.Eq(xvcvephi, sp.cos(vcvephi)),
+    sp.Eq(yvcvephi, sp.sin(vcvephi)),
     # (m_total has no closed-form relation here -- it is the sum of the
     # orbit's member-body masses, whose count varies per orbit; the custom
     # solver registered below computes it during relaxation.)

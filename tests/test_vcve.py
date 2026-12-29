@@ -683,30 +683,41 @@ def test_a_vcve_orbit_samples_the_new_coordinates_and_reports_the_old(
     """
     Given a transit fit with fitvcve: true,
     When the model is built,
-    Then V_c/V_e and the omega direction are sampled, ecc/omega are derived from
-      them, the sqrt(e) pair is REPORTED, and the logp is finite at the start.
+    Then V_c/V_e and the direction of the ellipse angle vcvephi are sampled,
+      ecc/omega are derived from them, the sqrt(e) pair is REPORTED, and the
+      logp is finite at the start.
 
-    The GRADIENT of this particular model is deliberately not compiled here.
-    Compiling dlogp of a transit model whose likelihood the mixture has
-    duplicated is, cold, the single most expensive thing in this file -- and
-    both backends' gradients through exactly these graphs are checked anyway:
-    the JAX one by the numpyro leg below, which samples THIS model, and the C
-    one by the two-orbit mixed test above, which is the same mixture over a
-    cheaper likelihood.
+    The gradient is not compiled here: the numpyro leg below samples THIS
+    model, which checks the JAX gradient through exactly these graphs.
     """
     system, model, start = vcve_transit_fit
 
     raw = {v.name for v in model.free_RVs}
-    assert {"orbit.vcve_raw", "orbit.xomega_raw", "orbit.yomega_raw"} <= raw
+    assert {
+        "orbit.vcve_raw",
+        "orbit.xvcvephi_raw",
+        "orbit.yvcvephi_raw",
+    } <= raw
     assert not {"orbit.secosw_raw", "orbit.sesinw_raw"} & raw
+    assert not {"orbit.xomega_raw", "orbit.yomega_raw"} & raw
     assert system.orbit.secosw.is_reported.tolist() == [True]
     assert system.orbit.sesinw.is_reported.tolist() == [True]
     assert system.orbit.ecc.is_derived.tolist() == [True]
 
+    # One prior term, and none of the old root machinery: the ellipse
+    # coordinate covers the plane one-to-one, so there is no second root to
+    # marginalize and no region without a root to wall off (review 2.3.40).
     names = {p.name for p in model.potentials}
     assert "orbit.vcve_jacobian" in names
-    assert "orbit.vcve_real_root" in names
-    assert "branch_mixture" in names
+    assert (
+        not {
+            "orbit.vcve_real_root",
+            "orbit.vcve_root_exists",
+            "branch_mixture",
+        }
+        & names
+    )
+    assert not system._branch_alternatives
 
     assert np.isfinite(model.compile_logp()(start))
 
@@ -775,34 +786,20 @@ _TWO_ORBIT_PARAMS = {
 
 
 @pytest.mark.parametrize(
-    "modes,n_comb,evaluate",
-    [
-        ([True, False], 2, True),
-        ([True, True], 4, False),
-    ],
+    "modes,evaluate", [([True, False], True), ([True, True], False)]
 )
-def test_each_vcve_orbit_adds_one_branch(rv_data, modes, n_comb, evaluate):
+def test_each_vcve_orbit_follows_its_own_switch(rv_data, modes, evaluate):
     """
     Given a two-orbit system with one or both orbits in V_c/V_e mode,
     When the model is built,
-    Then one branch is declared per V_c/V_e orbit (so the mixture covers 2^k
-      combinations), each orbit's element roles follow its own switch, and the
-      mixed model's logp and gradient are finite at the start.
+    Then each orbit's element roles follow its own switch, no branch is
+      declared, and the mixed model's logp and gradient are finite at the
+      start.
 
-    The mixed case is the per-element-roles claim in its real setting: one orbit
-    samples the sqrt(e) pair while the other reports it, from one manifest and
-    one vector -- and it is where a consumer reading a reported element's
-    pre-patch placeholder would show up, since the two orbits disagree.  That
-    one is evaluated.
-
-    The both-vcve case is BUILT and NOT evaluated, deliberately: what it adds is
-    that two branches naming the same node coexist, which is a property of the
-    declaration, while the arithmetic of combining them is measured exactly (and
-    cheaply) by test_two_branches_on_one_node_cover_all_four_combinations.
-    Compiling it costs more than the whole rest of this file -- the mixture
-    replicates the entire likelihood per combination, so this model's graph is
-    four copies of it -- and buys a NaN check the single-orbit test, the shield
-    tests and the numpyro leg already make.
+    The mixed case is the per-element-roles claim in its real setting: one
+    orbit samples the sqrt(e) pair while the other reports it, from one
+    manifest and one vector.  That one is evaluated; the both-vcve case only
+    has to build.
     """
     system = System(
         _two_orbit_config(rv_data, modes),
@@ -814,11 +811,9 @@ def test_each_vcve_orbit_adds_one_branch(rv_data, modes, n_comb, evaluate):
     assert system.orbit.secosw.is_reported.tolist() == modes
     assert system.orbit.ecc.is_derived.tolist() == [True, True]
     assert system.orbit.vcve.is_sampled.tolist() == modes
-
-    # One branch per V_c/V_e orbit; the mixture potential is present either way.
-    assert len(system._branch_alternatives) == sum(modes)
-    assert 2 ** sum(modes) == n_comb
-    assert "branch_mixture" in {p.name for p in model.potentials}
+    assert system.orbit.xvcvephi.is_sampled.tolist() == modes
+    assert not system._branch_alternatives
+    assert "branch_mixture" not in {p.name for p in model.potentials}
 
     if evaluate:
         start = system.get_raw_start(model)
@@ -859,79 +854,85 @@ def test_the_reported_pair_matches_the_derived_eccentricity(vcve_transit_fit):
     assert sesinw == pytest.approx(np.sqrt(ecc) * np.sin(omega), abs=1e-9)
 
 
-def test_the_jacobian_potential_carries_the_reciprocal_sign(vcve_transit_fit):
+def _ellipse_from_e_omega(ecc, omega):
+    """(V_c/V_e, phi) of an (e, omega), in numpy: the reference for the port.
+
+    The V_c/V_e level set through (x, y) = e (cos w, sin w) is the ellipse
+    x = cos(phi) / sqrt(1 + v^2), y = (sin(phi) - v^2) / (1 + v^2).
+    """
+    v = vcve_forward(ecc, omega)
+    x, y = ecc * np.cos(omega), ecc * np.sin(omega)
+    phi = np.arctan2(y * (1.0 + v**2) + v**2, x * np.sqrt(1.0 + v**2))
+    return v, phi
+
+
+def test_the_jacobian_potential_is_the_ellipse_prior(vcve_transit_fit):
     """
     Given a built V_c/V_e model,
-    When the Jacobian potential is evaluated at the start,
-    Then it equals MINUS log|d(V_c/V_e)/de| at that (e, omega).
+    When the prior potential and the derived (e, omega) are evaluated at the
+      start,
+    Then (e, omega) are the ellipse map of the sampled (V_c/V_e, phi), and the
+      potential is log v + 2 log(1 + sin phi) - 2.5 log(1 + v^2) - log e,
+      written here in numpy independently of physics.py.
 
-    The statistical direction is pinned by
-    test_subtracting_the_jacobian_flattens_the_implied_prior_on_e; this pins the
-    CALL SITE against it, since a stray sign there would leave the physics
-    correct and the fit's prior doubled -- and a doubled prior on eccentricity
-    is visible only as slightly-too-eccentric answers, which is precisely the
-    failure the parameterization exists to fix.
+    The flatness test below pins that this density is the right one; this pins
+    the CALL SITE against it, since a stray sign there would leave the physics
+    correct and the fit's prior squared.
     """
     system, model, start = vcve_transit_fit
 
     (potential,) = [
         p for p in model.potentials if p.name == "orbit.vcve_jacobian"
     ]
+    orb = system.orbit
     fn = model.compile_fn(
         model.replace_rvs_by_values(
-            [potential, system.orbit.ecc.value, system.orbit.omega.value]
+            [
+                potential,
+                orb.vcve.value,
+                orb.vcvephi.value,
+                orb.ecc.value,
+                orb.omega.value,
+            ]
         ),
         inputs=model.value_vars,
         point_fn=True,
         on_unused_input="ignore",
     )
-    term, ecc, omega = (float(np.atleast_1d(v)[0]) for v in fn(start))
-    expected = -float(
-        _f(
-            physics.vcve_log_jacobian(pt.as_tensor_variable(ecc), omega),
-        )[0]
-    )
+    term, v, phi, ecc, omega = (float(np.atleast_1d(z)[0]) for z in fn(start))
 
-    # The model applies the fold-softened branch form (review 1.8.14), which
-    # differs from the exact (e, omega) form by eps^2 / 2u^2, u = e + sin w;
-    # a stray sign would be off by twice the term itself.
-    u = ecc + np.sin(omega)
-    eps = physics.VCVE_FOLD_SOFTENING
-    # A flipped sign moves the term by 2|expected|; the tolerance must be far
-    # smaller than that for this to pin anything.
-    assert 2.0 * abs(expected) > 10.0 * eps**2 / u**2
-    assert term == pytest.approx(expected, abs=eps**2 / u**2)
+    x = np.cos(phi) / np.sqrt(1.0 + v**2)
+    y = (np.sin(phi) - v**2) / (1.0 + v**2)
+    assert ecc == pytest.approx(np.hypot(x, y), rel=1e-10)
+    assert omega == pytest.approx(np.arctan2(y, x), abs=1e-10)
+    expected = (
+        np.log(v)
+        + 2.0 * np.log(1.0 + np.sin(phi))
+        - 2.5 * np.log1p(v**2)
+        - np.log(ecc)
+    )
+    assert term == pytest.approx(expected, abs=1e-10)
 
 
 def _compiled_vcve_prior(system, model):
-    """The model's own V_c/V_e prior terms, per branch, as f(x[], omega[]).
+    """The model's own V_c/V_e prior terms as f(v[], phi[]).
 
-    Every potential that shapes the implied prior on (e, omega) -- the
-    Jacobian, the root-existence weight, the real-root shield and the
-    collision bound -- read from the BUILT model, with the lower branch made
-    by the model's own declared branch substitution (exactly what
-    System._add_branch_mixtures applies), everything else held at the raw
-    start.  Returns per point (lp_upper, lp_lower, e_upper, e_lower).
+    The two potentials that shape the implied prior on (e, omega) -- the
+    ellipse Jacobian and the collision bound -- read from the BUILT model
+    with the sampled (V_c/V_e, phi) replaced by inputs and everything else
+    held at the raw start.  Returns per point (lp, e, omega).
     """
     from pytensor.graph.replace import graph_replace, vectorize_graph
 
-    terms = {
-        "orbit.vcve_jacobian",
-        "orbit.vcve_root_exists",
-        "orbit.vcve_real_root",
-        "orbit.e_collision_bound",
-    }
+    terms = {"orbit.vcve_jacobian", "orbit.e_collision_bound"}
     pots = [p for p in model.potentials if p.name in terms]
     assert {p.name for p in pots} == terms
     orb = system.orbit
-    lp_hi = pt.add(*[pt.sum(p) for p in pots])
-    e_hi = orb.ecc.value[0]
-    (branch,) = system._branch_alternatives
-    lp_lo, e_lo = graph_replace([lp_hi, e_hi], branch["replacements"])
-    v_in, w_in = pt.dvector("v_in"), pt.dvector("w_in")
+    lp = pt.add(*[pt.sum(p) for p in pots])
+    v_in, w_in = pt.dvector("v_in"), pt.dvector("phi_in")
     outs = graph_replace(
-        [lp_hi, lp_lo, e_hi, e_lo],
-        {orb.vcve.value: v_in, orb.omega.value: w_in},
+        [lp, orb.ecc.value[0], orb.omega.value[0]],
+        {orb.vcve.value: v_in, orb.vcvephi.value: w_in},
     )
     outs = model.replace_rvs_by_values(outs)
     start = system.get_raw_start(model)
@@ -950,122 +951,65 @@ def _compiled_vcve_prior(system, model):
         on_unused_input="ignore",
     )
 
-    def f(x, w):
-        x = np.asarray(x, dtype=float).reshape(-1, 1)
-        w = np.broadcast_to(np.asarray(w, dtype=float), x.shape)
-        return [np.asarray(o, dtype=float).ravel() for o in fn(x, w)]
+    def f(v, phi):
+        v = np.asarray(v, dtype=float).reshape(-1, 1)
+        phi = np.asarray(phi, dtype=float).reshape(-1, 1)
+        return [np.asarray(o, dtype=float).ravel() for o in fn(v, phi)]
 
     return f
 
 
-def _implied_prior_over_the_plane(f, vmax, n_omega=180, n_e=800, n_t=400):
-    """Quadrature of the mixed prior over the whole (V_c/V_e, omega) plane.
+def _assert_flat_in_e_and_omega(f):
+    """The implied density in (e, omega) is constant, pointwise.
 
-    V_c/V_e is uniform on [0, vmax] and omega uniform (the direction-vector
-    trick), so the prior mass of a point on branch k is
-    ``0.5 exp(lp_k) dx``.  Each region is integrated in its natural
-    coordinate so the integrable singularities are resolved:
-
-    * where a real root exists, by that root ``e`` itself on (-1, 1) -- each
-      e is one (x, branch) pair, x = eq 4 and the branch upper iff
-      e > -sin omega -- with ``dx = |dx/de| de`` from the forward relation in
-      numpy, independent of the code under test.  Negative e is a root the
-      model clips to zero: region "e < 0";
-    * past the fold (no real root), by ``x = x_fold sqrt(1 + t^2)``, which
-      absorbs the |d|^(-1/2) of the mirrored Jacobian: region "forbidden".
-
-    Returns (omega, reported e, mass, region) with region 0 physical,
-    1 negative root, 2 forbidden.
+    V_c/V_e and phi are sampled uniformly, so the density the model implies
+    on (e, omega) is exp(lp) |d(v, phi)/d(e, omega)|.  The Jacobian is taken
+    by central finite differences of the numpy map above -- independent of
+    the closed form the model uses -- over a grid of e up to 0.5 (below
+    every collision bound here) and omega all the way round, including the
+    fold directions omega ~ -90 deg that froze NUTS in the old coordinate.
+    Pointwise flatness is stronger than the histogram test it replaces: no
+    bin can hide a spike, and there is no second root or rootless region
+    whose mass has to be accounted for.
     """
-    omegas = np.linspace(-np.pi, np.pi, n_omega, endpoint=False)
-    omegas += np.pi / n_omega
-    edges = np.linspace(-1.0, 1.0, n_e + 1)
-    e_mid, de = 0.5 * (edges[1:] + edges[:-1]), edges[1] - edges[0]
-    t_mid = (np.arange(n_t) + 0.5) / n_t
-    rows = []
-    for w in omegas:
-        s = np.sin(w)
-        x = vcve_forward(e_mid, w)
-        ok = x <= vmax
-        dxde = np.abs(
-            (e_mid + s) / (np.sqrt(1.0 - e_mid**2) * (1.0 + e_mid * s) ** 2)
+    e = np.linspace(0.02, 0.5, 25)
+    w = np.linspace(-np.pi, np.pi, 72, endpoint=False) + 0.01
+    E, W = (z.ravel() for z in np.meshgrid(e, w))
+    h = 1e-6
+    dv_de, dphi_de = (
+        (a - b) / (2 * h)
+        for a, b in zip(
+            _ellipse_from_e_omega(E + h, W), _ellipse_from_e_omega(E - h, W)
         )
-        lp_hi, lp_lo, e_hi, e_lo = f(x[ok], w)
-        upper = (e_mid > -s)[ok]
-        mass = 0.5 * np.exp(np.where(upper, lp_hi, lp_lo)) * dxde[ok] * de
-        rows.append(
-            (
-                np.full(mass.size, w),
-                np.where(upper, e_hi, e_lo),
-                mass,
-                (e_mid[ok] < 0).astype(int),
-            )
+    )
+    dv_dw, dphi_dw = (
+        (a - b) / (2 * h)
+        for a, b in zip(
+            _ellipse_from_e_omega(E, W + h), _ellipse_from_e_omega(E, W - h)
         )
-        x_fold = 1.0 / abs(np.cos(w))
-        if x_fold < vmax:
-            t_max = min(np.sqrt((vmax / x_fold) ** 2 - 1.0), 1.0)
-            t = t_mid * t_max
-            xx = x_fold * np.sqrt(1.0 + t**2)
-            dx = x_fold * t / np.sqrt(1.0 + t**2) * (t_max / n_t)
-            lp_hi, lp_lo, e_hi, e_lo = f(xx, w)
-            for lp, e in ((lp_hi, e_hi), (lp_lo, e_lo)):
-                rows.append(
-                    (
-                        np.full(xx.size, w),
-                        e,
-                        0.5 * np.exp(lp) * dx,
-                        np.full(xx.size, 2),
-                    )
-                )
-    return [np.concatenate(z) for z in zip(*rows)]
+    )
+    log_jac = np.log(np.abs(dv_de * dphi_dw - dv_dw * dphi_de))
+
+    v, phi = _ellipse_from_e_omega(E, W)
+    lp, e_model, w_model = f(v, phi)
+    np.testing.assert_allclose(e_model, E, rtol=1e-8)
+    np.testing.assert_allclose(
+        np.angle(np.exp(1j * (w_model - W))), 0.0, atol=1e-8
+    )
+    log_density = lp + log_jac
+    assert np.ptp(log_density) < 1e-4, np.ptp(log_density)
 
 
-def test_the_implied_prior_over_the_whole_plane_is_flat_in_e_and_omega(
-    vcve_transit_fit,
-):
+def test_the_implied_prior_is_flat_in_e_and_omega(vcve_transit_fit):
     """
     Given a built V_c/V_e model,
-    When its compiled prior terms (Jacobian, root existence, real-root shield,
-      collision bound, mixed over both branches) are integrated over the WHOLE
-      (V_c/V_e, omega) plane,
-    Then the implied prior is flat in e and uniform in omega, and almost no
-      mass sits on a clipped e = 0 root or where no real root exists.
-
-    That is the reparameterization's whole purpose (Eastman 2024: a prior
-    uniform in e and omega), and review 1.8.14 found it held only on the one
-    slice the test above checks -- one omega, the upper root, the real region.
-    Over the plane the prior was 1.4% physical, 35.7% on negative roots
-    clipped to e = 0 (weight 0.5/|sin omega|, divergent at omega = 0, 180
-    deg) and 62.9% on the forbidden side of the fold (a non-integrable
-    -log|d|), both capped ~27 nats deep by a log floor; NUTS chains froze on
-    them.  Before the fix this test fails every assertion below.
-
-    Tolerances: 2% per 0.05 bin in e and per 10 deg bin in omega, against a
-    measured 0.1% and 0.4% (the residual is the soft bounds' O(softness)
-    redistribution at e = 0); the forbidden share is the real-root shield's
-    leak (1.3% measured; P(e = 0) 0.17%), which the mirror continuation makes cancel its own
-    deficit on the real side, so it is a softness, not a bias.
+    When its compiled prior terms (the ellipse Jacobian and the collision
+      bound) are mapped back to (e, omega),
+    Then the implied prior is flat in e and uniform in omega -- the
+      reparameterization's whole purpose (Eastman 2024).
     """
     system, model, _start = vcve_transit_fit
-    f = _compiled_vcve_prior(system, model)
-    omega, ecc, mass, region = _implied_prior_over_the_plane(f, vmax=141.5)
-    total = mass.sum()
-
-    assert mass[ecc <= 0.0].sum() / total < 0.005  # P(e = 0)
-    assert mass[region == 2].sum() / total < 0.02  # P(no real root)
-    assert mass[region == 0].sum() / total > 0.97  # physical
-
-    # Flat in e, up to just below the collision bound (whatever this
-    # planet's is; it is omega-independent, so it cuts e, not omega).
-    e_hist, _ = np.histogram(ecc, np.linspace(0.0, 0.5, 11), weights=mass)
-    e_hist /= e_hist.mean()
-    assert np.abs(e_hist - 1.0).max() < 0.02, np.round(e_hist, 4)
-
-    w_hist, _ = np.histogram(
-        omega, np.linspace(-np.pi, np.pi, 37), weights=mass
-    )
-    w_hist /= w_hist.mean()
-    assert np.abs(w_hist - 1.0).max() < 0.02, np.round(w_hist, 4)
+    _assert_flat_in_e_and_omega(_compiled_vcve_prior(system, model))
 
 
 @pytest.fixture(scope="module")
@@ -1087,109 +1031,21 @@ def vcve_prior_only_fit():
     return system, model
 
 
-def test_a_prior_only_vcve_orbit_builds_and_marginalizes_its_prior(
-    vcve_prior_only_fit,
-):
-    """
-    Given a fitvcve orbit with no data,
-    When the model is built,
-    Then it builds, and its branch mixture is exactly the two-root
-      marginalization of the V_c/V_e prior terms, at the start and away from it.
-
-    Review 2.8.15: this raised "Some replacements were not used:
-    {orbit.ecc: ...}", because only a likelihood reads the clipped `ecc` the
-    branch replaces.  There is no reason for a prior-only orbit to be
-    unbuildable -- sampling one is how the implied prior is checked.
-    """
-    from pytensor.graph.replace import graph_replace
-
-    system, model = vcve_prior_only_fit
-    (mixture,) = [p for p in model.potentials if p.name == "branch_mixture"]
-    names = {
-        "orbit.vcve_jacobian",
-        "orbit.vcve_root_exists",
-        "orbit.vcve_real_root",
-        "orbit.e_collision_bound",
-    }
-    lp_hi = pt.add(*[pt.sum(p) for p in model.potentials if p.name in names])
-    (branch,) = system._branch_alternatives
-    replacements = {
-        k: v
-        for k, v in branch["replacements"].items()
-        if k is not system.orbit.ecc.value
-    }
-    lp_lo = graph_replace(lp_hi, replacements)
-    outs = model.replace_rvs_by_values([mixture, lp_hi, lp_lo])
-    compiled = pytensor.function(
-        model.value_vars, outs, on_unused_input="ignore"
-    )
-
-    def fn(point):
-        return compiled(*[point[v.name] for v in model.value_vars])
-
-    start = system.get_raw_start(model)
-    moved = ("orbit.vcve", "orbit.xomega", "orbit.yomega")
-    rng = np.random.default_rng(3)
-    for k in range(4):
-        point = dict(start)
-        for name in point:
-            if k and name.startswith(moved):
-                step = rng.normal(0.0, 0.5, np.shape(point[name]))
-                point[name] = point[name] + step
-        got, hi, lo = (float(np.asarray(v)) for v in fn(point))
-        expected = np.logaddexp(hi + np.log(0.5), lo + np.log(0.5)) - hi
-        assert np.isfinite(got)
-        assert got == pytest.approx(expected, rel=1e-12, abs=1e-12)
-
-
 def test_a_prior_only_vcve_orbit_implies_the_flat_prior(vcve_prior_only_fit):
     """
     Given a fitvcve orbit with no data,
-    When its prior terms, mixed over both roots, are integrated over the
-      (V_c/V_e, omega) plane,
-    Then the implied prior is flat in e and uniform in omega -- the same
-      fitvcve prior the data-bearing model carries (the test above it).
+    When the model is built and its prior terms are mapped back to (e, omega),
+    Then it builds, its logp is finite at the start, and the implied prior is
+      flat in e and uniform in omega -- the same prior the data-bearing model
+      carries.
+
+    Review 2.8.15: the old root mixture made a prior-only orbit unbuildable,
+    and sampling one is how an implied prior is checked.
     """
     system, model = vcve_prior_only_fit
-    f = _compiled_vcve_prior(system, model)
-    omega, ecc, mass, region = _implied_prior_over_the_plane(f, vmax=141.5)
-    total = mass.sum()
-    assert mass[ecc <= 0.0].sum() / total < 0.005
-    assert mass[region == 0].sum() / total > 0.97
-
-    e_hist, _ = np.histogram(ecc, np.linspace(0.0, 0.5, 11), weights=mass)
-    e_hist /= e_hist.mean()
-    assert np.abs(e_hist - 1.0).max() < 0.02, np.round(e_hist, 4)
-    w_hist, _ = np.histogram(
-        omega, np.linspace(-np.pi, np.pi, 37), weights=mass
-    )
-    w_hist /= w_hist.mean()
-    assert np.abs(w_hist - 1.0).max() < 0.02, np.round(w_hist, 4)
-
-
-def test_a_data_bearing_vcve_orbit_substitutes_every_declared_node(
-    vcve_transit_fit,
-):
-    """
-    Given a fitvcve orbit WITH data,
-    When the mixture's term sum is inspected,
-    Then every node the branch replaces is read by it -- so the 2.8.15 filter
-      (drop only unread nodes) passes the declared replacements unchanged,
-      and the data-bearing mixture is the graph it was before.
-    """
-    from pytensor.graph.traversal import ancestors
-
-    system, model, _start = vcve_transit_fit
-    terms = [
-        pm.logp(rv, model.rvs_to_values[rv]).sum() for rv in model.observed_RVs
-    ]
-    terms += [
-        pt.sum(p) for p in model.potentials if p.name != "branch_mixture"
-    ]
-    present = set(ancestors([pt.add(*terms)]))
-    (branch,) = system._branch_alternatives
-    assert system.orbit.ecc.value in branch["replacements"]
-    assert all(key in present for key in branch["replacements"])
+    start = system.get_raw_start(model)
+    assert np.isfinite(model.compile_logp()(start))
+    _assert_flat_in_e_and_omega(_compiled_vcve_prior(system, model))
 
 
 @pytest.mark.parametrize(
@@ -1335,8 +1191,7 @@ def test_an_ecc_omega_seed_reaches_vcve(transit_lc):
     Then V_c/V_e starts at the value that (e, omega) implies.
 
     This is what makes one params file drive either parameterization -- the
-    reason the symbolic bridge exists at all, and the reason V_c/V_e carries
-    rank 5 (so it absorbs the relation rather than rewriting ecc/omega).
+    reason the symbolic bridge (both directions) exists at all.
     """
     params = dict(_TRANSIT_PARAMS)
     params["orbit.0.ecc"] = {"initval": 0.3}
@@ -1351,6 +1206,11 @@ def test_an_ecc_omega_seed_reaches_vcve(transit_lc):
     assert float(np.atleast_1d(resolved["initval"])[0]) == pytest.approx(
         expected, rel=1e-6
     )
+    # ...and the ellipse angle at the value that puts (e, omega) on it.
+    _v, phi = _ellipse_from_e_omega(0.3, np.radians(40.0))
+    resolved = system.config_manager.resolve("orbit", "vcvephi", shape=(1,))
+    got = np.radians(float(np.atleast_1d(resolved["initval"])[0]))
+    assert np.angle(np.exp(1j * (got - phi))) == pytest.approx(0.0, abs=1e-6)
 
 
 def test_a_vcve_transit_fit_samples_under_numpyro(vcve_transit_fit):
@@ -1359,11 +1219,9 @@ def test_a_vcve_transit_fit_samples_under_numpyro(vcve_transit_fit):
     When a short chain is sampled with nuts_sampler="numpyro",
     Then every draw is finite.
 
-    The standing house rule, and this feature has more reason to obey it than
-    most: the branch mixture is a logsumexp over two graphs that share their
-    inputs, the roots come out of a floored sqrt, and the Jacobian is a sum of
-    floored logs -- three separate places a JAX backward pass could produce the
-    NaN a C-backend gradient check would not show.
+    The standing house rule: the ellipse map and its prior are built from
+    floored logs and a floored sqrt, each a place a JAX backward pass could
+    produce a NaN that a C-backend gradient check would not show.
     """
     _system, model, _start = vcve_transit_fit
 
@@ -1411,90 +1269,6 @@ def test_either_half_can_be_turned_on_alone(transit_lc):
     geom_only.prepare()
     assert geom_only.orbit.ecc_modes == ["hk"]
     assert geom_only.orbit.inc_modes == ["chord"]
-
-
-def test_each_draw_reports_the_branch_it_was_assigned(vcve_transit_fit):
-    """
-    Given posterior-shaped draws of a built V_c/V_e model,
-    When the report draws each draw's branch (exozippy/branches.py),
-    Then `orbit.ecc` is that draw's assigned root -- upper or lower, never an
-      average -- every Deterministic built from it (the reported sqrt(e) pair)
-      agrees with it within the draw, and the plotters read `orbit.ecc` from
-      the point rather than recomputing the primary root.
-
-    Review 1.8.14 / JDE 2026-10-01: the trace's Deterministics are all the
-    UPPER root, which on examples/gj1214 put the reported eccentricity's 84th
-    percentile at 0.9999 while the mixture's own was 0.017.
-    """
-    import arviz as az
-
-    from exozippy.branches import resolve_branch_draws
-
-    system, model, start = vcve_transit_fit
-    rng = np.random.default_rng(5)
-    n_chains, n_draws = 2, 60
-    raw = {}
-    # The raw spread per coordinate that reproduces the PHYSICAL spread
-    # these draws were written at.  A raw unit is one preliminary init_scale,
-    # and those changed with the KS engine (review 3.14.22): vcve's is its
-    # declared 0.1 rather than 0.0034 propagated from the sqrt(e) defaults
-    # (which it no longer absorbs), and the omega direction's whitening scale
-    # is its declared 0.01 rather than the sigma-1 prior width.
-    raw_sigma = {
-        "orbit.vcve_raw": 0.0335,
-        "orbit.xomega_raw": 100.0,
-        "orbit.yomega_raw": 100.0,
-    }
-    for rv in model.free_RVs:
-        base = np.asarray(start[model.rvs_to_values[rv].name], dtype=float)
-        vals = np.broadcast_to(base, (n_chains, n_draws) + base.shape).copy()
-        if rv.name in raw_sigma:
-            vals += rng.normal(0.0, raw_sigma[rv.name], size=vals.shape)
-        raw[rv.name] = vals
-    idata = az.from_dict({"posterior": raw})
-    dets = pm.compute_deterministics(
-        idata.posterior.to_dataset(),
-        model=model,
-        merge_dataset=True,
-        progressbar=False,
-    )
-    idata = az.from_dict(
-        {"posterior": {k: dets[k].values for k in dets.data_vars}}
-    )
-    idata.posterior.attrs["random_seed"] = 3
-
-    regenerated = resolve_branch_draws(system, model, idata, cores=1)
-
-    post = idata.posterior
-    assert {"orbit.ecc", "orbit.secosw", "orbit.sesinw"} <= regenerated
-    x = post["orbit.vcve"].values[..., 0]
-    w = post["orbit.omega"].values[..., 0]
-    ecc = post["orbit.ecc"].values[..., 0]
-    z = idata.sample_stats["branch_combination"].values
-    hi = _f(physics.calc_ecc_from_vcve(pt.as_tensor_variable(x), w)).reshape(
-        x.shape
-    )
-    lo = _f(
-        physics.calc_ecc_from_vcve_lo(pt.as_tensor_variable(x), w)
-    ).reshape(x.shape)
-    # Both roots are exercised (15 of 120 draws take the lower one here), and
-    # a lower root that is negative by more than a few widths of the
-    # existence bound (0.0088 in e) never is: past that its weight is ~0.
-    assert 0 < np.sum(z == 1) < z.size
-    lo_unclipped = _f(
-        physics.ecc_from_vcve_unclipped(
-            pt.as_tensor_variable(x), w, upper=False
-        )
-    ).reshape(x.shape)
-    assert np.all(lo_unclipped[z == 1] > -0.03)
-    np.testing.assert_allclose(ecc, np.where(z == 1, lo, hi), atol=1e-12)
-    np.testing.assert_allclose(
-        post["orbit.secosw"].values[..., 0],
-        np.sqrt(np.maximum(ecc, physics.ECC_FLOOR)) * np.cos(w),
-        atol=1e-6,
-    )
-    assert "orbit.ecc" in system.plot_branch_labels
-    assert "orbit.ecc" in {p.label for p in system.plot_params}
 
 
 @pytest.mark.parametrize("flag", ["fitthermal", "fitreflect"])
