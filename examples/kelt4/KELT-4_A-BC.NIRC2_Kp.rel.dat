@@ -1,0 +1,29 @@
+# Relative astrometry of the KELT-4 B+C photocenter IN THE NIRC2 Kp BAND with
+# respect to KELT-4A (PA East of North).  Wired into kelt4.yaml as
+# astrometryinstrument 'ABC_Kp' (mode: rel, orbit: A-BC, sep_unit: mas,
+# band: Kp): the model is the companion group (B+C) relative to the primary
+# group (A+b), with the nested BC photocenter weighted by the SED's Kp fluxes.
+#
+# Columns: time[BJD_TDB]  sep[mas]  err_sep[mas]  pa[deg]  err_pa[deg]
+#
+# Our own reduction of the raw Keck/NIRC2 narrow-camera frames in the Keck
+# Observatory Archive: 2012-05-07 Kp, 5 frames (N2.20120507.24218-24282),
+# PI Crepp, one pointing.
+# Uncertainty: no dither on this night, so the per-pointing systematic
+# measured from the 2015 dithers (2.3 mas, 0.043 deg rms) is applied in full,
+# plus the plate-scale (0.002 mas/px) and north-angle (0.009 deg) errors.
+# Eastman et al. 2016 give 1573.2 +/- 1.8 mas, 28.887 +/- 0.070 deg for this
+# epoch (then filed with the V-band rows); this reduction differs by 10.6 mas
+# and 0.44 deg.  Their point is A->B, not the photocenter: our A->B is
+# 1573.3 mas at 28.51 deg, their separation, with their PA 0.38 deg larger.
+# Gaia DR4's relative proper motion agrees with this reduction (README.md).
+# Use one or the other, never both (same photons).
+#
+# Method (same fit as KELT-4_B-C.rel.dat, which documents the distortion
+# solution, plate scale, north angle and time conversion): B and C are fit as
+# two scaled, shifted copies of A's own image in the same frame; the
+# photocenter is the flux-weighted mean of the fitted B and C positions,
+# using the fitted fluxes in this band.
+#
+# time[BJD_TDB]   sep       err_sep  pa       err_pa
+2456054.78267     1562.58   2.50     29.323   0.050   # 2012.3478 NIRC2 Kp, 5 frames, one pointing

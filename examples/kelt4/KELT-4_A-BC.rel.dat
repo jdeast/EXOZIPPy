@@ -27,10 +27,16 @@
 #   1991.530   10.042  12.992  --     --      --      --      --      --
 #   2012.3464  --      --      --     --      9.193   10.94   8.972   10.35
 #
+# The 2012 Keck/NIRC2 epoch that used to close this table (source 5,
+# 1.5732" +/- 0.0018, 28.887 +/- 0.070 deg) is NOT a V-band photocenter: the
+# AO frames resolve B and C, and the B+C photocenter is band dependent.  The
+# NIRC2 epochs now live in KELT-4_A-BC.NIRC2_Kp.rel.dat and
+# KELT-4_A-BC.NIRC2_Ks.rel.dat (re-reduced from the raw frames, with their
+# own band:), so this file holds only the V-band-like historical epochs.
+#
 # epoch      time[BJD_TDB]  sep     err_sep  pa      err_pa   source
 2441402.007      1.430   0.05    38.900   2.00   # 1972.230  source 1 (*)
 2441408.947      1.570   0.05    34.000   2.00   # 1972.249  source 1 (*)
 2446953.808      1.380   0.05    35.000   2.00   # 1987.430  source 2 (*)
 2448349.062      1.553   0.043   31.000   2.00   # 1991.250  source 3 (sep err published; pa err *)
 2448451.333      1.560   0.05    33.100   2.00   # 1991.530  source 4 (*)
-2456054.523      1.5732  0.0018  28.887   0.070  # 2012.3464 source 5
