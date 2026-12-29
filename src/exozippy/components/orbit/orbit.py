@@ -3095,8 +3095,13 @@ class Orbit(Component):
         True where astrometry constrains the orbit and nothing radial does.
         `(bigomega, omega_*) -> (bigomega + 180, omega_* + 180)` with the
         matching shift of `tc` is a reflection through the sky plane, so it
-        produces identical astrometry of every kind; only an RV says which
-        node is ascending.
+        produces identical astrometry of every kind.  An RV says which node
+        is ascending, and so does a TRANSIT: the transit model blocks light
+        only where the planet is in front of the star (`Z > 0`, transit.py),
+        and the occultation and thermal terms gate on the same sign, so the
+        reflected orbit (planet behind the star at the observed transit)
+        does not fit the light curve.  EXOFASTv2 counts RVs or transits the
+        same way (Eastman et al. 2019, Section 6).
 
         PER ORBIT, which is what the shared `amplitude_constrained_orbits`
         predicate makes cheap: it already answers "which orbits does an RV
@@ -3130,6 +3135,18 @@ class Orbit(Component):
         if rv is not None:
             for s_idx in set(rv.star_ndx):
                 radial.update(o for o, _ in self.star_membership(s_idx))
+        # Every transit light curve models every planet (`_transit_only`
+        # makes the same assumption), so with transit data in the system an
+        # orbit holding a planet has its node identified by the light curve.
+        # A planet the light curve never sees in transit or occultation
+        # (b > 1 + p at every observed epoch) is reflection-invariant again;
+        # that is a property of the posterior, not of the topology, so it is
+        # counted here like EXOFASTv2 counts it, and its Omega posterior
+        # stays two-labelled rather than folded.
+        if in_topology(system, "transit") is not None:
+            radial.update(
+                i for i in range(self.n_elements) if self._companion_planets(i)
+            )
         # An orbit driving a lens's keplerian geometry is NOT node
         # degenerate: the sky rotation sense of the binary axis in the
         # magnification is exactly what the reflection flips (C5.1; Skowron
