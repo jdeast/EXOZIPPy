@@ -2893,6 +2893,17 @@ class ConfigManager:
                             # canonical single start derive from seed 0.
                             if isinstance(v_ov, (list, tuple)):
                                 v_ov = v_ov[0]
+                            if v_ov is None:
+                                # YAML `null`.  On the prior fields it is a
+                                # statement -- no prior and no pin, whatever
+                                # the layers below say; a null start or
+                                # bound states nothing.
+                                if (
+                                    key in ("mu", "sigma")
+                                    and resolved[key] is not None
+                                ):
+                                    resolved[key][i] = np.nan
+                                continue
                             apply_value(key, resolved[key], i, v_ov)
                             # apply_value keeps the TIGHTER of the two bounds,
                             # so the user's entry may simply not apply.  EITHER
