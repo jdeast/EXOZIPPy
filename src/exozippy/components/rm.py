@@ -102,6 +102,11 @@ def bessj0(x):
 # ==========================================================================
 # Quadrature helpers (constant coefficients -> differentiable).
 # ==========================================================================
+# Where the Fourier integrals of rm_delta_v_core are cut: the value the
+# intrinsic line's own factor exp(-2 pi^2 beta^2 sigma^2) has fallen to.
+SIGMA_CUT = 1e-5
+
+
 def _gl_nodes_weights(n_gl=64):
     nodes, weights = np.polynomial.legendre.leggauss(n_gl)
     return (0.5 * (nodes + 1.0)).astype("float64"), (0.5 * weights).astype(
@@ -152,8 +157,7 @@ def rm_delta_v_core(
     vbeta=4000.0,
     vgamma=1000.0,
     n_sigma=201,
-    n_gl=64,
-    sigma_floor_kms=0.1,
+    n_gl=128,
 ):
     """Differentiable Hirano+2011 RM anomaly [m/s].
 
@@ -166,20 +170,23 @@ def rm_delta_v_core(
     n_sigma, n_gl : quadrature resolution (static; baked at graph-build time).
 
     The sigma grid COUNT is static (shape must be static in a symbolic graph),
-    but its RANGE tracks the sampled vsini + zeta -- preserving allesfast's
-    adaptive sigma_max: sigma = sigma_max * u with a constant grid u in (0, 1].
+    but its RANGE tracks the sampled vbeta: sigma = sigma_max * u with a
+    constant grid u in (0, 1].
     """
     vsini_kms = vsini / 1e3
     zeta_kms = vzeta / 1e3
     beta_kms = vbeta / 1e3
     gamma_kms = vgamma / 1e3
 
-    # Adaptive sigma grid (allesfast): the integration RANGE tracks the sampled
-    # vsini+zeta (sigma_max = 5/(vsini+zeta+floor), ~5 broadening correlation
-    # lengths) while the node COUNT stays static -- so the fixed n_sigma nodes
-    # keep the same relative resolution at any vsini (a grid frozen to a constant
-    # under-resolves once the sampled vsini exceeds the frozen reference).
-    sigma_max = 5.0 / (vsini_kms + zeta_kms + sigma_floor_kms)  # scalar tensor
+    # Both integrals carry exp(-2 pi^2 beta^2 sigma^2), the transform of the
+    # intrinsic (thermal + microturbulent + instrumental) line, so they end
+    # where that factor reaches SIGMA_CUT -- and only there: the rotational
+    # and macroturbulent factors need not have decayed.  (The range used to
+    # be 5/(vsini + zeta), which for a rapid rotator stops while the kernel is
+    # still oscillating: 13 m/s, 1.3 % of the anomaly, at vsini = 86 km/s and
+    # beta = 4 km/s, and 9 % at 180 and 3 km/s.)  vbeta > 0 always, through
+    # the spectrograph's resolution (hirano_beta).
+    sigma_max = np.sqrt(-0.5 * np.log(SIGMA_CUT)) / (np.pi * beta_kms)
     u = np.linspace(1e-8, 1.0, n_sigma).astype("float64")
     sigma = sigma_max * pt.as_tensor_variable(u)  # (n_sigma,)
 
