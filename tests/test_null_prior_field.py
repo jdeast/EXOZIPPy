@@ -62,3 +62,43 @@ def test_a_null_sigma_frees_the_jitter_pinned_on_a_short_file(tmp_path):
 
     # Assert
     assert sampled == [False, True]
+
+
+def test_bounds_free_the_pinned_errscale(tmp_path):
+    """
+    Given an SED with fewer rows than free parameters, whose errscale is
+      pinned with the advice to give it "a prior or bounds",
+    When the params file gives bounds,
+    Then errscale is sampled inside them and the draft prose does not claim
+      it was fixed at 1.
+    """
+    from exozippy.outputs.prose import get_collector
+
+    # Arrange
+    sed = tmp_path / "e.sed.yaml"
+    sed.write_text(
+        "model: NextGen\nfilters:\n"
+        "  - {name: 2MASS/2MASS.J, mag: 8.0, err: 0.02}\n"
+    )
+    config = {
+        "star": [{"name": "A", "mist": False}],
+        "sed": {"file": str(sed)},
+    }
+
+    # Act
+    sampled = []
+    prose_pinned = []
+    for params in ({}, {"sed.errscale": {"lower": 0.5, "upper": 5.0}}):
+        system = System(config, params)
+        system.prepare()
+        system.build_model()
+        sampled.append(bool(system.sed.errscale.element_is_sampled(0)))
+        prose_pinned.append(
+            "sed.errscale_pinned"
+            in {e.key for e in get_collector(system).sentences()}
+        )
+
+    # Assert
+    assert sampled == [False, True]
+    assert prose_pinned == [True, False]
+    assert float(np.ravel(system.sed.errscale.upper)[0]) == 5.0
