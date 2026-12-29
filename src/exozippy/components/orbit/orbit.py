@@ -1055,6 +1055,17 @@ class Orbit(Component):
         """All (comp_type, index) bodies of orbit i (both groups)."""
         return self.primary_bodies[i] + self.companion_bodies[i]
 
+    def _moves_rigidly(self, t, o):
+        """True when orbit ``t`` holds every body of orbit ``o`` inside one
+        of its two groups, so that ``t`` moves all of ``o`` together and
+        ``o``'s relative separation does not see ``t``.  An outer orbit
+        whose groups split ``o``'s bodies, or that holds only some of them,
+        moves one side of ``o`` and not the other: False."""
+        inner = set(self.bodies(o))
+        return inner <= set(self.primary_bodies[t]) or inner <= set(
+            self.companion_bodies[t]
+        )
+
     def star_membership(self, star_idx):
         """
         KEPLERIAN orbits containing star star_idx, as [(orbit_index, role),
@@ -2356,7 +2367,14 @@ class Orbit(Component):
         astrometry.
 
         A relative dataset (``rel``, ``lensrel``) touching a star on a
-        Taylor orbit is refused: relative Taylor terms are not implemented.
+        Taylor orbit it does not name is refused: relative Taylor terms are
+        not implemented -- except where that Taylor orbit carries every body
+        of the rel dataset's orbit inside ONE of its groups.  The Taylor
+        state moves a group rigidly, so the difference of two of its
+        members does not see it, and ``_rel_model`` (which reads only the
+        named orbit and the orbits nested in its groups) is already exact:
+        the B-C pair of a hierarchical triple whose outer orbit is a
+        constant_velocity A-(B+C) line (``_moves_rigidly``).
         """
 
         def name(o):
@@ -2378,9 +2396,12 @@ class Orbit(Component):
                 group = self.primary_bodies[o] + self.companion_bodies[o]
                 stars = {idx for t, idx in group if t == "star"}
                 for t in consumers:
-                    if t != o and stars & {
-                        idx for ty, idx in self.bodies(t) if ty == "star"
-                    }:
+                    if (
+                        t != o
+                        and stars
+                        & {idx for ty, idx in self.bodies(t) if ty == "star"}
+                        and not self._moves_rigidly(t, o)
+                    ):
                         refused.add(t)
                 continue
             elif mode == "lensrel":
@@ -2429,7 +2450,9 @@ class Orbit(Component):
                 f"a Cartesian one (constant_velocity, constant_acceleration, "
                 f"constant_jerk; review 8.8.14) -- uniform_rotation is the "
                 f"lens's polar frame.  Give the orbit type: keplerian or a "
-                f"Cartesian Taylor type."
+                f"Cartesian Taylor type, or (for a rel dataset of another "
+                f"orbit) put every body of that orbit inside one group of "
+                f"the Taylor orbit, which then moves the pair together."
             )
 
     def _refuse_static_readers(self, system):
