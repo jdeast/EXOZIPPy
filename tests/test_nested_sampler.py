@@ -1,8 +1,8 @@
 """`method: nested` -- the unit-cube bridge and the dynesty backend.
 
 The bridge recovers each sampled element's logit transform NUMERICALLY from
-the model's own compiled raw -> physical graph (probes at raw = 0, +/-1,
-+/-40, one element at a time) and verifies it by round-trip before sampling.
+the model's own compiled raw -> physical graph (probed out to where it
+saturates, one element at a time) and verifies it by round-trip before sampling.
 These tests build models with exozippy's raw-variable structure by hand --
 a `<name>_raw` standard Normal plus a sigmoid Deterministic `<name>` --
 which is exactly the contract the bridge codes against, with likelihoods
@@ -240,3 +240,78 @@ def test_bridge_classifies_and_samples_a_normal_prior_element():
     g_post = np.asarray(idata.posterior["g"]).ravel()
     assert g_post.mean() == pytest.approx(8.2, abs=0.1)
     assert g_post.std() == pytest.approx(np.sqrt(0.8), abs=0.1)
+
+
+def _whitened_model(scale, logl_fn):
+    """A uniform prior on [0, 10] as a real build writes it: the logit
+    scale is the whitening's, and the raw density is q(1-q)/sqrt(2 pi)."""
+    with pm.Model() as model:
+        raw = pm.Normal("x_raw", 0.0, 1.0)
+        q = pm.math.sigmoid(0.5 + scale * raw)
+        x = pm.Deterministic("x", 10.0 * q)
+        pm.Potential("flat", pt.log(q) + pt.log(1 - q) + 0.5 * raw**2)
+        pm.Potential("loglike", logl_fn(x))
+    return model
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.05, 1e-3, 1e-6])
+def test_bridge_reaches_the_whole_support_at_any_whitening_scale(scale):
+    """
+    Given a bounded element whitened to a small logit scale, as every real
+      build whitens it to its posterior width,
+    When the bridge probes it,
+    Then it is a logit element and the unit cube covers its support; probed
+      at raw = +/-40 only, it passed for a raw-Normal one and the search
+      stayed within 7 raw units of the start.
+    """
+    # Arrange
+    model = _whitened_model(scale, lambda x: 0.0 * x)
+
+    # Act
+    b = UnitCubeBridge(model)
+    b.verify()
+
+    # Assert
+    assert b.is_logit.all()
+    np.testing.assert_allclose(b.s, scale, rtol=1e-6)
+    np.testing.assert_allclose(b.c, 0.5, atol=1e-6)
+    for u in (0.001, 0.4, 0.999):
+        x = b._phys_at(b.raw_from_u(np.array([u])))[0]
+        assert x == pytest.approx(10.0 * u, rel=1e-6)
+
+
+def test_logz_carries_the_systems_prior_normalization():
+    """
+    Given a model built like a System's, whose prior is short of
+      evidence_log_norm = ln(scale) + ln(sqrt(2 pi)),
+    When nested sampling runs with that system,
+    Then logZ is the analytic log(1/10) whatever the whitening scale.
+    """
+    pytest.importorskip("dynesty")  # optional backend; CI may not ship it
+
+    # Arrange
+    scale = 1e-3
+
+    class _System:
+        active_components = {}
+
+        def evidence_log_norm(self):
+            return np.log(scale) + 0.5 * np.log(2 * np.pi)
+
+    model = _whitened_model(
+        scale,
+        lambda x: (
+            -0.5 * ((x - 3.0) / 0.5) ** 2 - np.log(0.5 * np.sqrt(2 * np.pi))
+        ),
+    )
+
+    # Act
+    idata = nested_sample(
+        model, _System(), nlive=200, dlogz=0.1, cores=1, seed=3
+    )
+
+    # Assert
+    logz = idata.posterior.attrs["nested_logz"]
+    assert logz == pytest.approx(np.log(0.1), abs=0.2)
+    x = np.asarray(idata.posterior["x"]).ravel()
+    assert x.mean() == pytest.approx(3.0, abs=0.05)
