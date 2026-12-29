@@ -369,7 +369,7 @@ orbit:
     unit: ""
     internal_unit: ""
     latex: "\\phi_x"
-    description: "x of the V_c/V_e ellipse angle direction"
+    description: "x of the $V_c/V_e$ ellipse angle direction"
     # The N(0, 1) above is STRUCTURAL (review 2.2.21): with its partner's it
     # makes the angle arctan2(y, x) uniform, so a user mu/sigma is refused.
     structural_prior: true
@@ -384,7 +384,7 @@ orbit:
     unit: ""
     internal_unit: ""
     latex: "\\phi_y"
-    description: "y of the V_c/V_e ellipse angle direction"
+    description: "y of the $V_c/V_e$ ellipse angle direction"
     # The N(0, 1) above is STRUCTURAL (review 2.2.21): with its partner's it
     # makes the angle arctan2(y, x) uniform, so a user mu/sigma is refused.
     structural_prior: true
