@@ -87,3 +87,23 @@ def test_a_t_0_prior_center_anchors_the_parallax_frame(tmp_path):
 
     # Assert
     assert system.mulensevent.t0_par[0] == pytest.approx(T0 + 0.1, abs=1e-9)
+
+
+def test_hjd_photometry_needs_only_the_sources_position(tmp_path):
+    """
+    Given HJD_UTC photometry and ra/dec stated for the source alone (star 1),
+    When the event is prepared,
+    Then the times are converted along the source's line of sight, exactly as
+      with both positions stated.
+    """
+    # Arrange / Act
+    times = []
+    for stars in (("S",), ("L", "S")):
+        system = _event(
+            tmp_path, {}, stars=stars, time_frame="hjd", time_scale="utc"
+        )
+        system.prepare()
+        times.append(np.asarray(system.mulensinstrument.time))
+
+    # Assert
+    np.testing.assert_array_equal(times[0], times[1])

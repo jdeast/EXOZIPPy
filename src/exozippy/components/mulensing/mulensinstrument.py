@@ -1025,6 +1025,16 @@ class MulensInstrument(Instrument):
             rank=30,
         )
 
+    def _time_coord(self, i, label):
+        """The event's own line of sight, not star 0's: a params file may
+        state the source's position alone (``_resolve_source_radec_rad``
+        reads the source, else the lens), and star 0 is usually the lens."""
+        import astropy.units as u
+        from astropy.coordinates import SkyCoord
+
+        ra_rad, dec_rad = self._source_radec_rad
+        return SkyCoord(ra=ra_rad * u.rad, dec=dec_rad * u.rad)
+
     def _resolve_source_radec_rad(self, system):
         """Source star's sky position in radians.
 
