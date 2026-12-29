@@ -42,9 +42,11 @@ class _RoundsSystem:
     apply_polished_starts = System.apply_polished_starts
     recenter_whitening_anchor = System.recenter_whitening_anchor
     _seed_initvals_for = System._seed_initvals_for
+    _exact_logits_for = System._exact_logits_for
 
     def __init__(self, params):
         self._params = params
+        self._polished_seed_logits = {}
 
         class _CM:
             seed_resolved = None
@@ -118,6 +120,65 @@ def test_a_seed_that_does_not_round_trip_raises():
     # ACT + ASSERT
     with pytest.raises(RuntimeError, match="seed 0 did not round-trip"):
         polish_rounds(_Dropping(params), model, cores=1, rewhiten=True)
+
+
+def _two_seed_system():
+    """The toy model with a second seed (x = 5.0) from the engine."""
+    model, params = _model()
+    system = _RoundsSystem(params)
+    system.config_manager.seed_resolved = [{}, {"toy.0.x": 5.0}]
+    return model, params, system
+
+
+def test_a_polished_seed_inside_q_floor_round_trips_exactly():
+    """
+    Given a second seed polished to lq = -20 on x in [0, 10] (q ~ 2e-9,
+      inside the q_floor of 1e-7 that nudges an engine start off a wall),
+    When apply_polished_starts adopts it and get_raw_starts re-derives it,
+    Then it comes back at the same raw point and the same lp.  Before the
+      fix it came back at q_floor, ~3.9 nats higher in the logit Jacobian
+      (KMT-2019-BLG-0253 failed its round-4 boundary this way).
+    """
+    # ARRANGE
+    model, params, system = _two_seed_system()
+    starts, idx = system.get_raw_starts(model)
+    assert idx == [0, 1]
+    tf = params[0]._raw_transform
+    assert tf["q_floors"][0] > np.exp(-20.0)
+    polished = copy.deepcopy(starts)
+    polished[1]["toy.x_raw"] = np.array(
+        [(-20.0 - tf["logit_q_inits"][0]) / tf["init_scale_logits"][0]]
+    )
+    logp = model.compile_logp(jacobian=True)
+
+    # ACT
+    system.apply_polished_starts(polished, idx)
+    rederived, _ = system.get_raw_starts(model)
+
+    # ASSERT
+    np.testing.assert_allclose(
+        rederived[1]["toy.x_raw"], polished[1]["toy.x_raw"], rtol=1e-12
+    )
+    assert abs(float(logp(rederived[1])) - float(logp(polished[1]))) < 1e-8
+
+
+def test_a_rewritten_polished_seed_raises():
+    """
+    Given a polished second seed whose seed_resolved value something other
+      than apply_polished_starts has since rewritten,
+    When get_raw_starts re-derives it,
+    Then it raises naming the seed and the parameter, rather than starting
+      from either value.
+    """
+    # ARRANGE
+    model, _params, system = _two_seed_system()
+    starts, idx = system.get_raw_starts(model)
+    system.apply_polished_starts(copy.deepcopy(starts), idx)
+    system.config_manager.seed_resolved[1]["toy.0.x"] = 6.0
+
+    # ACT + ASSERT
+    with pytest.raises(RuntimeError, match=r"seed 1 toy\.x\[0\]"):
+        system.get_raw_starts(model)
 
 
 def test_a_barrier_moved_by_rewhitening_is_warned_by_name(caplog):

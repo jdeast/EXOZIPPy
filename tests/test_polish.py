@@ -237,6 +237,8 @@ class _StubSystem:
 
         self.config_manager = _CM()
         self.config_manager.seed_resolved = seed_resolved
+        # System.__init__'s polished-seed logit bookkeeping (#671).
+        self._polished_seed_logits = {}
 
     def get_all_parameters(self):
         return self._params
@@ -2077,6 +2079,7 @@ class _RoundsSystem:
     apply_polished_starts = System.apply_polished_starts
     recenter_whitening_anchor = System.recenter_whitening_anchor
     _seed_initvals_for = System._seed_initvals_for
+    _exact_logits_for = System._exact_logits_for
 
     def __init__(self, params, seed_resolved=None):
         self._params = params
@@ -2086,6 +2089,8 @@ class _RoundsSystem:
 
         self.config_manager = _CM()
         self.config_manager.seed_resolved = seed_resolved
+        # System.__init__'s polished-seed logit bookkeeping (#671).
+        self._polished_seed_logits = {}
 
     def get_all_parameters(self):
         return self._params
