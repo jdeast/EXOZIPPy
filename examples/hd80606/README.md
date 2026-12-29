@@ -11,14 +11,38 @@ with real data, and none of them pins cos i.
 | `hd80606_rvonly.yaml` | all public RVs | MIST + SED | the `fitmsini` default: (m sin i, cos i) sampled, cos i free |
 | `hd80606_transitonly.yaml` | TESS S21 transit | MIST + SED | the transit-only defaults: V_c/V_e + transit chord, log_q + Chen |
 
-`hd80606.params.yaml` (shared by the first two) and
-`hd80606_transitonly.params.yaml` hold published start values: the star from
-Rosenthal et al. (2021), the orbit and planet from Pearson et al. (2022). The
-only priors are the [Fe/H] (Rosenthal et al. 2021), the Gaia DR3 parallax, the
-Schlegel et al. (1998) extinction ceiling and, in the transit-only file, the
-period (Pearson et al. 2022): a single transit cannot measure a period, and
-with the period and the stellar density known the duration measures V_c/V_e
-(the photo-eccentric effect).
+`hd80606.params.yaml` (shared by the first two) holds published start
+values: the star from Rosenthal et al. (2021), the orbit and planet from
+Pearson et al. (2022). `hd80606_transitonly.params.yaml` takes the same star,
+but its orbit starts where an analyst holding only the TESS light curve would
+put it (below), not at the published answer. The only priors are the [Fe/H]
+(Rosenthal et al. 2021), the Gaia DR3 parallax, the Schlegel et al. (1998)
+extinction ceiling and, in the transit-only file, the period (Pearson et al.
+2022): a single transit cannot measure a period, and with the period and the
+stellar density known the duration measures V_c/V_e (the photo-eccentric
+effect). The transit-only file also pins the planet mass at Pearson et al.'s
+4.1641 M_J (`fitlogq: false`): the transit barely depends on it (it enters
+a/R* only through M_P/M_* ~ 0.004), and left to the Chen & Kipping (2017)
+relation, flat at ~1 R_J, it does not mix.
+
+### The transit-only start
+
+A trapezoid fit to the TESS transit (linear baseline, 2-min cadences) gives
+the mid-time, the depth, T14 = 11.44 h and T23 = 5.63 h. From those alone:
+
+- `tt` = 2458888.0663: the trapezoid's mid-time, which is the time of
+  minimum projected separation, the coordinate a transit fit samples
+  (`fittt`), not the conjunction.
+- `p` = 0.096: the square root of the depth (9240 ppm).
+- b = 0.83 from T23/T14 = 0.49 (Seager & Mallen-Ornelas 2003, eq. 7),
+  written as `inc` = 89.66 deg at the eccentricity below.
+- `ecc` = 0.51, `omega` = -90 deg: at b = 0.83 a circular orbit about a
+  star of the spectroscopic density (a/R* = 93 at the period prior) would
+  transit for 6.5 h, so V_c/V_e ~ 11.44/6.5 = 1.75. A transit that slow
+  rules out omega near +90 deg (no real root); the smallest eccentricity
+  that gives it transits at apastron, omega = -90 deg, e = (v^2 - 1)/(v^2 +
+  1) = 0.51. The published e = 0.93 is the other side of the V_c/V_e ridge,
+  which the transit alone cannot choose between.
 
 ## The data
 
