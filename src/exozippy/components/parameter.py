@@ -727,7 +727,35 @@ class PosteriorSummary:
         return FormattedSummary(med_s, em_s, ep_s)
 
     def latex_value(self, sigfigs: int = 2) -> str:
+        """The value cell of the table, for math mode.
+
+        `format` with no 'e': '3.2e-07' typesets as an italic e plus a
+        spaced binary minus 7.  A result that is tiny as a whole (a flux in
+        cgs) goes over one power of ten; a small error on an ordinary value
+        (a period) is written out.
+        """
         med_s, em_s, ep_s = self.format(sigfigs=sigfigs)
+        size = max(abs(self.median), abs(self.err_minus), abs(self.err_plus))
+        has_e = any("e" in s for s in (med_s, em_s, ep_s))
+        if size > 0 and (
+            (has_e and size < 1e-4) or ("e" in med_s and size >= 1e6)
+        ):
+            exp = math.floor(math.log10(size))
+            scaled = PosteriorSummary(
+                *(
+                    v / 10.0**exp
+                    for v in (self.median, self.err_minus, self.err_plus)
+                )
+            ).latex_value(sigfigs=sigfigs)
+            equiv = scaled.startswith("\\equiv ")
+            body = scaled.removeprefix("\\equiv ")
+            if equiv:
+                return rf"\equiv {body}\times10^{{{exp}}}"
+            return rf"({body})\times10^{{{exp}}}"
+        med_s, em_s, ep_s = (
+            np.format_float_positional(float(v), trim="-") if "e" in v else v
+            for v in (med_s, em_s, ep_s)
+        )
         if em_s == ep_s == "0":
             # Zero spread = effectively fixed; render like the fixed path
             # rather than 'x \pm 0'.
@@ -4717,7 +4745,7 @@ class Parameter:
                 return r"\nodata"
             if not np.isfinite(v):
                 return r"\nodata"
-            return rf"\equiv {v:.6g}"
+            return PosteriorSummary(v, 0.0, 0.0).latex_value()
 
         # FIXED PARAMETER PATH
         if self.posterior is None:
