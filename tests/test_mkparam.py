@@ -1263,3 +1263,94 @@ def test_a_structural_prior_parameter_round_trips_its_initval(tmp_path):
     assert result["mann.Host.ks_offset"]["initval"] == pytest.approx(0.37)
     assert "mu" not in result["mann.Host.ks_offset"]
     ConfigManager(result, system_config=config)
+
+
+def _restart(tmp_path, existing, draws, config):
+    """Write `existing`, run mkparam on a one-draw trace, read the result."""
+    import yaml
+
+    (tmp_path / "in.params.yaml").write_text(yaml.dump(existing))
+    trace = _make_idata(draws, tmpdir=tmp_path)
+    out = write_param_file(
+        {
+            "prefix": "fitresults/model",
+            "parameter_file": "in.params.yaml",
+            **config,
+        },
+        base_dir=tmp_path,
+        trace_path=trace,
+        output_path=tmp_path / "out.yaml",
+    )
+    return yaml.safe_load(out.read_text())
+
+
+def test_a_user_unit_survives_the_restart(tmp_path):
+    """
+    Given a sampled distance whose entry (prior included) is in kpc,
+    When mkparam runs on a trace, whose draws are in that unit too,
+    Then the entry keeps the unit and resolves to the same prior: without it
+      0.5 +/- 0.01 kpc restarted as 0.5 +/- 0.01 pc.
+    """
+    from exozippy.config import ConfigManager
+
+    config = {"star": [{"name": "A"}]}
+    existing = {"star.A.distance": {"mu": 0.5, "sigma": 0.01, "unit": "kpc"}}
+
+    result = _restart(tmp_path, existing, {"star.distance": 0.512}, config)
+
+    entry = result["star.A.distance"]
+    assert entry == {
+        "initval": 0.512,
+        "mu": 0.5,
+        "sigma": 0.01,
+        "unit": "kpc",
+    }
+    factors = [
+        ConfigManager(p, system_config=config).get_conversion_factor(
+            "star", "distance", full_path="star.0.distance"
+        )
+        for p in (copy.deepcopy(existing), result)
+    ]
+    assert factors[0] == factors[1] == pytest.approx(1000.0)
+
+
+def test_a_latent_angle_is_written_in_its_entrys_unit(tmp_path):
+    """
+    Given bigomega with a prior in radians,
+    When its latent pair is written back as the angle,
+    Then the start is in radians as well.
+    """
+    result = _restart(
+        tmp_path,
+        {"orbit.b.bigomega": {"mu": 1.0, "sigma": 0.1, "unit": "rad"}},
+        {
+            "orbit.xbigomega": np.cos(1.2),
+            "orbit.ybigomega": np.sin(1.2),
+        },
+        {"orbit": [{"name": "b"}]},
+    )
+
+    entry = result["orbit.b.bigomega"]
+    assert entry["unit"] == "rad"
+    assert entry["initval"] == pytest.approx(1.2)
+
+
+def test_small_start_values_keep_their_significant_digits(tmp_path):
+    """
+    Given a photometric jitter variance of -9.3e-9 (100 ppm errors, whose
+      lower bound is -0.95 * 1e-8) and a BJD,
+    When mkparam runs,
+    Then both are written to full precision: 8 decimals turned the first into
+      -1e-8, below its bound, and the restarted fit raised.
+    """
+    result = _restart(
+        tmp_path,
+        {},
+        {"transit.jitter_variance": -9.3e-9, "orbit.tc": 2458000.12345678},
+        {"transit": [{"name": "T"}], "orbit": [{"name": "b"}]},
+    )
+
+    assert result["transit.T.jitter_variance"]["initval"] == pytest.approx(
+        -9.3e-9, rel=1e-12
+    )
+    assert result["orbit.b.tc"]["initval"] == 2458000.12345678
