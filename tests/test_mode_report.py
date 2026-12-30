@@ -1022,13 +1022,16 @@ def test_ladder_round_trips_quoted_separately_from_mode_changes():
 
 
 class _PipelineStubSystem(_StubSystem):
-    """_StubSystem plus the one extra hook build_mode_reports calls."""
+    """_StubSystem plus the hooks build_mode_reports calls."""
 
     def __init__(self):
         self.distributed = 0
 
     def distribute_posterior(self, idata):
         self.distributed += 1
+
+    def posterior_warnings(self):
+        return []
 
 
 def _all_lp_nan_idata(rng):
