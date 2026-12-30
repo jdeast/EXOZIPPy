@@ -331,7 +331,11 @@ def test_the_seeded_tc_window_is_the_seeded_period(tmp_path):
     The stage-1a placement exists for exactly this: a seed pushed at stage 2
     would race the orbit component, and a window built around the
     defaults.yaml 2460000 would make the searched epoch unreachable (and
-    fatal, per Parameter.build_pymc)."""
+    fatal, per Parameter.build_pymc).
+
+    A transit fit samples the time of minimum projected separation by
+    default (`fittt`), so the window sits on `tt`, around the searched tc;
+    the derived tc carries none."""
     # Arrange
     config = transit_config(tmp_path)
 
@@ -341,7 +345,8 @@ def test_the_seeded_tc_window_is_the_seeded_period(tmp_path):
     # Assert
     tc = initval(system, "orbit", "tc")
     period = initval(system, "orbit", "period")
-    window = system.orbit.manifest["tc"]
+    assert np.isneginf(np.atleast_1d(system.orbit.manifest["tc"]["lower"])[0])
+    window = system.orbit.manifest["tt"]
     assert float(np.atleast_1d(window["lower"])[0]) == pytest.approx(
         tc - 0.5 * period
     )

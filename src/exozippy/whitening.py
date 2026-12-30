@@ -38,6 +38,12 @@ The probe originated in the PTDE sampler's chain-initialization
 dynamic range, since a preliminary scale can be off by many orders of
 magnitude while PTDE re-probes an already-whitened model where every scale
 is ~1.
+
+Direction latents (the ``(x, y)`` pair behind ``omega``, ``bigomega`` and
+``alpha``, declared ``direction_latents:`` in defaults.yaml) are NOT whitened
+from the probe: their scale is set so one raw unit is one unit of the latent,
+the width of its N(0, 1) prior (whitening.md, "Direction latents take their
+prior's width").
 """
 
 import json
@@ -900,6 +906,34 @@ def _param_for_raw(lookup, key):
     return lookup.get(name)
 
 
+def _unit_prior_multiplier(par, raw):
+    """The multiplier that makes one raw unit one unit of the latent itself.
+
+    A direction latent is a logit element on [-100, 100] with a structural
+    N(0, 1); at the start ``val = lower + span*sigmoid(lq)`` with
+    ``lq = anchor + scale*raw``, so ``dval/draw = span*q*(1 - q)*scale``.
+    Returned in units of the CURRENT scale, the form ``set_whitening``
+    takes.
+    """
+    tf = par._raw_transform
+    idx = tf["sampled_idx"]
+    raw = np.asarray(raw, dtype=float).reshape(-1)
+    scale = par._whiten_state["sv_scale_logits"].get_value()
+    anchor = par._whiten_state["sv_logit_q_inits"].get_value()
+    mult = np.empty(len(idx))
+    for j, i in enumerate(idx):
+        if not tf["use_logit"][i]:
+            raise ValueError(
+                f"Whitening: direction latent '{par.label}' element {i} is "
+                f"not on the logit branch; its width cannot be set to its "
+                f"prior's."
+            )
+        q = 1.0 / (1.0 + np.exp(-(anchor[i] + scale[i] * raw[j])))
+        span = tf["uppers"][i] - tf["lowers"][i]
+        mult[j] = 1.0 / (span * q * (1.0 - q) * scale[i])
+    return mult
+
+
 def _logit_raw_mask(par):
     """Per raw-vector element: is it on the logit path?  (Raw order is the
     parameter's sampled_idx order.)"""
@@ -1114,6 +1148,7 @@ def apply_measured_whitening(
         )
 
     lookup = {p.label: p for p in system.get_all_parameters()}
+    prior_width = set()  # raw names set to their prior's width, not probed
     multipliers = {
         k: np.asarray(v, dtype=float).copy() for k, v in scales.items()
     }
@@ -1139,6 +1174,22 @@ def apply_measured_whitening(
         flat_mult = _flat_logit_is_clipped(
             flat_mult, _logit_raw_mask(par) & ~timed
         )
+        if par.direction_latent:
+            # A direction latent's width is its prior's, never the probe's
+            # (module docstring, "Direction latents"): one raw unit is one
+            # latent unit at the start, whatever the probe measured.  The
+            # probe's 1-sigma step, in the NEW raw units, is kept for the
+            # barrier measurement, which needs a posterior sigma along every
+            # sampled direction (measure_barrier_scales).
+            prior_mult = _unit_prior_multiplier(par, raw_start[key])
+            probed = np.where(timed, np.nan, flat_mult)
+            par._barrier_step = np.where(
+                np.isfinite(probed) & (probed > 0),
+                probed / prior_mult,
+                1.0,
+            )
+            flat_mult = prior_mult
+            prior_width.add(key)
         multipliers[key] = np.where(timed, 1.0, flat_mult).reshape(
             multipliers[key].shape
         )
@@ -1165,6 +1216,10 @@ def apply_measured_whitening(
         key: np.asarray(m, dtype=float).copy()
         for key, m in multipliers.items()
     }
+    # Set, not measured: nothing to escalate (an arbitrary prior-width
+    # multiplier would otherwise read as clipped and be re-probed).
+    for key in prior_width:
+        latest[key][...] = 1.0
     round_i = 0
     while True:
         clipped = _clipped_elements(latest, applied)
@@ -1281,10 +1336,17 @@ def measure_barrier_scales(system, model, raw_start):
     base = [np.asarray(b, dtype=float) for b in fn(raw_start)]
     var = [np.zeros_like(b) for b in base]
     n_steps = 0
+    lookup = {p.label: p for p in system.get_all_parameters()}
     for key, val in raw_start.items():
+        # One raw unit is one posterior sigma on every whitened element; a
+        # direction latent is whitened to its PRIOR's width instead, so it
+        # steps by the probe's sigma, recorded by apply_measured_whitening
+        # (whitening.md, "Direction latents take their prior's width").
+        par = _param_for_raw(lookup, key)
+        steps = None if par is None else par._barrier_step
         for i in range(np.asarray(val).size):
             step_pt = {k: v.copy() for k, v in raw_start.items()}
-            step_pt[key].flat[i] += 1.0
+            step_pt[key].flat[i] += 1.0 if steps is None else steps[i]
             resp = fn(step_pt)
             for m, (b, r) in enumerate(zip(base, resp)):
                 var[m] += (np.asarray(r, dtype=float) - b) ** 2
