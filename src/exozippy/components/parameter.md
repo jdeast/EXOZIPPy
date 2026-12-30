@@ -198,8 +198,10 @@ that cut was summarized in two pieces, the median in the empty middle and the
 interval spanning the whole range -- and nothing flagged it, because a median
 near zero with a +/- 180 interval is a plausible number for a poorly
 constrained omega. The model is exactly invariant to the cut (every consumer
-sees the angle through sin/cos and the epoch through `n (t - tp)` mod 2 pi), so
-it is purely a reporting artifact. JDE, 2026-09-25: *"when deterministic
+sees the angle through sin/cos and the epoch through `n (t - tp)` mod 2 pi, and
+a Gaussian prior, soft link or two-sided bound on the parameter itself is taken
+modulo its period, `Parameter._periodic_residual`), so it is purely a reporting
+artifact. JDE, 2026-09-25: *"when deterministic
 periodic parameters (tp, omega, ts, etc) are derived, we need to make sure
 artificial boundaries don't split them and skew the reported 68% CI. In
 exofastv2, we center any periodic parameter at its mode before reporting."*

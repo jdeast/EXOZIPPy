@@ -1269,6 +1269,10 @@ class Parameter:
     # draws (a mode split by the cut needs its own recentering).  Dropped by
     # the `posterior` setter with the other draw-derived caches.
     _recenter_period: Any = field(default=None, init=False)
+    # The model node of the sibling a `periodic: {param: ...}` names, set by
+    # Component.add_parameter before build_pymc: a Gaussian prior or a
+    # two-sided bound on a recurring epoch is taken modulo that period.
+    periodic_node: Any = field(default=None, init=False)
     # Per element (or one bool for all): this element's UPPER bound is a
     # modelling cap rather than a physical or validity limit -- the hogg
     # mixture's out_scale (10x the median error) and out_frac (0.5) -- so a
@@ -3181,7 +3185,9 @@ class Parameter:
             penalty = (
                 -0.5
                 * (
-                    (val_flat - pt.as_tensor_variable(prior_mus))
+                    self._periodic_residual(
+                        val_flat - pt.as_tensor_variable(prior_mus)
+                    )
                     / pt.as_tensor_variable(np.where(sigmas > 0, sigmas, 1.0))
                 )
                 ** 2
@@ -3205,7 +3211,9 @@ class Parameter:
             mu_t = spec["fn"](val_flat)
             pm.Potential(
                 f"link_mu.{self.label}.{i}",
-                -0.5 * ((val_flat[i] - mu_t) / sig_i) ** 2,
+                -0.5
+                * (self._periodic_residual(val_flat[i] - mu_t, i) / sig_i)
+                ** 2,
             )
 
         # A3. TRUNCATION NORMALIZATION for a DYNAMIC (linked) bound combined
@@ -3408,7 +3416,9 @@ class Parameter:
             if np.any(low_now):
                 mask = pt.as_tensor_variable(low_now)
                 penalty = soft_lower_bound(
-                    val_flat, pt.as_tensor_variable(safe_lowers), sv_barrier
+                    self._periodic_in_window(val_flat, lowers, uppers),
+                    pt.as_tensor_variable(safe_lowers),
+                    sv_barrier,
                 )
                 pm.Potential(
                     f"low_bound.{self.label}",
@@ -3418,7 +3428,9 @@ class Parameter:
             if np.any(up_now):
                 mask = pt.as_tensor_variable(up_now)
                 penalty = soft_upper_bound(
-                    val_flat, pt.as_tensor_variable(safe_uppers), sv_barrier
+                    self._periodic_in_window(val_flat, lowers, uppers),
+                    pt.as_tensor_variable(safe_uppers),
+                    sv_barrier,
                 )
                 pm.Potential(
                     f"up_bound.{self.label}",
@@ -3480,6 +3492,57 @@ class Parameter:
             )
 
         return self.value
+
+    def _period_internal(self, index=None):
+        """The period of a `periodic:` quantity in INTERNAL units, or None.
+
+        A constant period is converted from the unit it is declared in; a
+        sibling period (`periodic: {param: ...}`) is that parameter's model
+        node, `periodic_node`, which Component.add_parameter supplies.
+        """
+        spec = self.periodic
+        if spec is None:
+            return None
+        if "param" in spec:
+            node = self.periodic_node
+            return node if node is None or index is None else node[index]
+        value = float(spec["value"])
+        if spec["unit"]:
+            value = float(
+                u.Quantity(value, u.Unit(spec["unit"]))
+                .to(self.internal_unit)
+                .value
+            )
+        return value
+
+    def _periodic_residual(self, resid, index=None):
+        """`resid` less whole periods, in [-P/2, P/2]; unchanged if aperiodic.
+
+        A prior center on an angle or a recurring epoch names every
+        equivalent value: omega = 200 deg IS -160 deg, which is what arctan2
+        returns.  EXOFASTv2 does the same (exofast_chi2v2.pro).
+        """
+        period = self._period_internal(index)
+        if period is None:
+            return resid
+        return resid - period * pt.round(resid / period, mode="half_to_even")
+
+    def _periodic_in_window(self, val, lowers, uppers, index=None):
+        """`val`, each two-sided-bounded periodic element represented by its
+        equivalent nearest the center of [lower, upper].
+
+        A one-sided bound on a cyclic quantity has no such center and is left
+        a statement about the reported branch.
+        """
+        both = np.isfinite(lowers) & np.isfinite(uppers)
+        if self._period_internal() is None or not np.any(both):
+            return val
+        sub = np.flatnonzero(both)
+        sub_t = pt.as_tensor_variable(sub)
+        per_idx = sub_t if index is None else index[sub_t]
+        center = 0.5 * (lowers[sub] + uppers[sub])
+        near = center + self._periodic_residual(val[sub_t] - center, per_idx)
+        return pt.set_subtensor(val[sub_t], near)
 
     def finalize_deferred(self, specs=None):
         """Patch REPORTED elements and create this parameter's Deterministic.
@@ -3597,6 +3660,7 @@ class Parameter:
         prior_mask = state.get("prior_mask")
         if prior_mask is not None and np.any(prior_mask):
             idx = np.flatnonzero(prior_mask)
+            idx_t = pt.as_tensor_variable(idx)
             sigmas = state["sigmas"][idx]
             centres = state["prior_mus"][idx]
             pm.Potential(
@@ -3604,9 +3668,9 @@ class Parameter:
                 pm.math.sum(
                     -0.5
                     * (
-                        (
-                            val_flat[pt.as_tensor_variable(idx)]
-                            - pt.as_tensor_variable(centres)
+                        self._periodic_residual(
+                            val_flat[idx_t] - pt.as_tensor_variable(centres),
+                            idx_t,
                         )
                         / pt.as_tensor_variable(
                             np.where(sigmas > 0, sigmas, 1.0)
@@ -3627,13 +3691,19 @@ class Parameter:
             if mask is None or not np.any(mask):
                 continue
             idx = np.flatnonzero(mask)
+            idx_t = pt.as_tensor_variable(idx)
             pm.Potential(
                 f"{name}.{self.label}.late",
                 pm.math.sum(
                     helper(
-                        val_flat[pt.as_tensor_variable(idx)],
+                        self._periodic_in_window(
+                            val_flat[idx_t],
+                            state["lowers"][idx],
+                            state["uppers"][idx],
+                            idx_t,
+                        ),
                         pt.as_tensor_variable(state[bound_key][idx]),
-                        sv_barrier[pt.as_tensor_variable(idx)],
+                        sv_barrier[idx_t],
                     )
                 ),
             )
