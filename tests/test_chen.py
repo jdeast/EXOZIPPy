@@ -29,21 +29,23 @@ def _call(fn, mpearth):
     return float(fn(mp).eval({mp: float(mpearth)}))
 
 
-# Double-precision reference values computed from the massradius_chen.pro
-# formulas (branch thresholds 2.04 / 131.58079 / 26644.8321 Mearth;
+# Double-precision reference values from the massradius_chen.pro formulas
+# with Chen & Kipping (2017) Table 1's Terran normalization 10**0.00346
+# (EXOFASTv2 used 1.0; every value below is 1.0079988x its old one)
+# (branch thresholds 2.04 / 131.58079 / 26644.8321 Mearth;
 # exponents 0.279 / 0.589 / -0.044 / 0.881; fractional scatters 0.0403 /
 # 0.1460 / 0.0737 / 0.0443).
 _IDL_REFERENCE = [
     # (mpearth, rpearth, rperr)
-    (0.5, 0.8241620849532405, 0.03321373202361559),
-    (1.0, 1.0, 0.0403),
-    (2.04, 1.2200758102842784, 0.04916905515445642),
-    (10.0, 3.1118212923756734, 0.4543259086868483),
-    (131.58079, 14.197733646754438, 2.072869112426148),
-    (317.828, 13.657368863291406, 1.0065480852245767),
-    (1000.0, 12.985644042161486, 0.9570419659073015),
-    (26644.8321, 11.239229062719382, 0.8283311819224184),
-    (50000.0, 19.568793662362484, 0.866897559242658),
+    (0.5, 0.8307543637692193, 0.03347940085989953),
+    (1.0, 1.0079987649715199, 0.040622350228352255),
+    (2.04, 1.229834909938179, 0.04956234687050862),
+    (10.0, 3.1367120195267577, 0.45795995485090657),
+    (131.58079, 14.311297981323067, 2.0894495052731674),
+    (317.828, 13.766610946958227, 1.0145992267908215),
+    (1000.0, 13.089513156858553, 0.9646971196604753),
+    (26644.8321, 11.32912901445315, 0.834956808365197),
+    (50000.0, 19.725319843643888, 0.8738316690734242),
 ]
 
 
@@ -55,7 +57,7 @@ def test_relation_matches_exofastv2(mpearth, rpearth, rperr):
     """
     Given a mass in Earth masses,
     When the radius and scatter are predicted,
-    Then they match massradius_chen.pro to double precision.
+    Then they match the reference values to double precision.
     """
     assert _call(physics.calc_chen_radius, mpearth) == pytest.approx(
         rpearth, rel=1e-12
@@ -93,7 +95,8 @@ def test_relation_is_differentiable(mpearth):
 
 
 def test_published_constants():
-    """Pin the constants against massradius_chen.pro."""
+    """Pin the constants against Chen & Kipping (2017) Table 1."""
+    assert physics._CHEN_N1 == 10**0.00346
     assert physics.CHEN_MASS_BREAKS == (2.04, 131.58079, 26644.8321)
     assert physics.CHEN_EXPONENTS == (0.279, 0.589, -0.044, 0.881)
     assert physics.CHEN_RP_FRAC == (0.0403, 0.1460, 0.0737, 0.0443)
