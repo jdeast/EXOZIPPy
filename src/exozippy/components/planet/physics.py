@@ -635,19 +635,22 @@ CHEN_RP_FRAC = (0.0403, 0.1460, 0.0737, 0.0443)
 
 _CHEN_T1, _CHEN_T2, _CHEN_T3 = CHEN_MASS_BREAKS
 _CHEN_S1, _CHEN_S2, _CHEN_S3, _CHEN_S4 = CHEN_EXPONENTS
-_CHEN_N1 = 1.0
-_CHEN_N2 = _CHEN_T1 ** (_CHEN_S1 - _CHEN_S2)
+# Table 1's C = 0.00346 (log10 Rearth at 1 Mearth), so the Terran
+# normalization is 10**C = 1.008, not the former 1.0 (0.8%, about
+# 0.2 sigma of the Terran scatter; every chained segment moves with it).
+_CHEN_N1 = 10**0.00346
+_CHEN_N2 = _CHEN_N1 * _CHEN_T1 ** (_CHEN_S1 - _CHEN_S2)
 _CHEN_N3 = _CHEN_N2 * _CHEN_T2 ** (_CHEN_S2 - _CHEN_S3)
 _CHEN_N4 = _CHEN_N3 * _CHEN_T3 ** (_CHEN_S3 - _CHEN_S4)
 
 # The radius above which the relation stops naming one mass (review 2.8.18).
-# Below the Jovian segment's smallest radius, R(T3) = 11.24 Rearth (1.003
+# Below the Jovian segment's smallest radius, R(T3) = 11.33 Rearth (1.011
 # RJ), R(M) rises monotonically and a radius picks one mass.  At and above it
 # the Jovian segment (slope -0.044, nearly flat), the top of the Neptunian
 # one and the stellar one all reach the same radius, so a radius-only
 # constraint leaves the mass spread over decades with kinks at the breaks,
 # and NUTS does not mix it.  The edge is R(T3) less three of the Jovian
-# segment's fractional scatters, 8.76 Rearth (0.78 RJ): a planet that size
+# segment's fractional scatters, 8.82 Rearth (0.79 RJ): a planet that size
 # reaches the degenerate band within the relation's own 3 sigma.
 CHEN_DEGENERATE_RPEARTH = (
     _CHEN_N3 * _CHEN_T3**_CHEN_S3 * (1.0 - 3.0 * CHEN_RP_FRAC[2])
