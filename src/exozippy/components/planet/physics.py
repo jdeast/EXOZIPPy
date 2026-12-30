@@ -222,10 +222,10 @@ def calc_K(mass, m_total, ecc, a, sini, period):
 # them on `planet` also gives them table rows, LaTeX macros, units and a
 # user-settable prior, none of which a hand-built Deterministic has.
 #
-# Not ported: EXOFASTv2's `tt`.  The item's list names it, but its definition
-# could not be checked from this tree, and a duration reported under a name
-# whose meaning we guessed is worse than one absent -- the same discipline
-# orbit.md applies to EXOFASTv2's V_c/V_e Jacobian sign.
+# EXOFASTv2's `tt` (the time of minimum projected separation) is not here:
+# it is a time on the orbit, checked against tc2tt.pro and sampled by
+# default on a transit-timed orbit (orbit/physics.py `tt_minus_tc`;
+# orbit.md, "Sampling the transit time").
 #
 # The floor below is `transit.py`'s `_GEOM_EPS`, carried over unchanged: it
 # keeps the arcsin arguments strictly inside (-1, 1), where the derivative is

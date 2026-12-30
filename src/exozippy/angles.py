@@ -2,7 +2,7 @@
 
 An angle with no seam is sampled as a 2-D direction ``(x, y)`` with structural
 N(0, 1) priors, ``angle = arctan2(y, x)`` (orbit ``xbigomega``/``ybigomega``
-and ``xomega``/``yomega``, lens ``xalpha``/``yalpha``;
+and ``xvcvephi``/``yvcvephi``, lens ``xalpha``/``yalpha``;
 ``components/parameter.md``, "Structural priors").  That is the right
 coordinate for an angle the data barely constrain: the posterior is a convex
 blob around the origin, which NUTS and differential evolution both handle.
