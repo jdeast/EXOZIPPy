@@ -1237,21 +1237,18 @@ class Orbit(Component):
         """``prefix.name``'s stage-3 initval for its ``n`` elements in
         INTERNAL units, NaN where unseeded.
 
-        `resolve` answers in each element's user unit, so the factor is per
-        element and honors a `unit:` override.
+        `resolve` answers in each element's user unit; `to_internal`
+        converts per element, so a `unit:` override on one element is
+        honored.  Never hand-apply a conversion factor here: there are two
+        and they are reciprocals (CLAUDE.md invariants).
         """
         cm = self.config_manager
         val = cm.resolve(prefix, name, shape=(n,), names=names)["initval"]
         if val is None:
             return np.full(n, np.nan)
         val = np.broadcast_to(np.atleast_1d(val).astype(float), (n,))
-        return val * np.array(
-            [
-                cm.get_conversion_factor(
-                    prefix, name, full_path=f"{prefix}.{i}.{name}"
-                )
-                for i in range(n)
-            ]
+        return np.array(
+            [cm.to_internal(f"{prefix}.{i}.{name}", val[i]) for i in range(n)]
         )
 
     def _seeded_period(self, shape):
