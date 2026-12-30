@@ -269,15 +269,6 @@ class System(Component):
         # the starts were known (Component.revise_after_starts); filled by
         # prepare().  Read by the startup table.
         self.topology_revisions = []
-        # Many-to-one parameterizations' alternative branches, declared during
-        # stage 7 and marginalized over at the end of it (see
-        # register_branch_alternative / _add_branch_mixtures).  Rebuilt per
-        # build_model for the same reason.
-        self._branch_alternatives = []
-        # Per-combination terms and substitution sequences, set by
-        # _add_branch_mixtures and read by exozippy.branches at wrap-up.
-        self._branch_combination_terms = []
-        self._branch_combination_replacements = []
         # Exact logit coordinates of polished seeds k > 0, written by
         # apply_polished_starts and read by get_raw_starts:
         # {(seed k, label, element i): (physical value, lq)}.  See
@@ -1073,240 +1064,9 @@ class System(Component):
                 )
         return len(checks)
 
-    def register_branch_alternative(self, label, replacements, weight=0.5):
-        """Declare one alternative value of a many-to-one parameterization.
-
-        A component calls this when the coordinate it samples does not determine
-        its physical quantity uniquely -- today only the V_c/V_e eccentricity,
-        whose inversion is a quadratic with two roots (Eastman 2024 eq 5).
-        ``replacements`` maps the node the model was BUILT with to the node the
-        alternative branch would have used; ``label`` names the branch for logs.
-
-        Two branches may name the SAME node -- two V_c/V_e orbits are two
-        elements of one ``ecc`` vector, so they do -- and the mixture then has to
-        apply both at once.  That works only if each replacement is written
-        RELATIVE to the node it replaces (``set_subtensor(ecc[i], ...)``, not a
-        node built from scratch), which is what lets ``_add_branch_mixtures``
-        compose them by substituting one after the other.  It checks, because
-        the failure is silent: merging the two into one dict, as the first
-        version did, kept whichever was declared last and quietly marginalized
-        over 3 of the 4 combinations.
-
-        ``_add_branch_mixtures`` then marginalizes the likelihood over the
-        branches instead of letting the component choose one.  That is the whole
-        point: the paper picks a root with a discrete sign parameter, which for a
-        gradient sampler means a piecewise-constant coordinate and a logp that
-        jumps -- and picking the "physical" root instead means a choice that
-        depends on the current parameters, i.e. the same discontinuity wearing a
-        different hat.  Marginalizing is smooth, and it is also the honest
-        statement: the data do not say which root is real.
-        """
-        replacements = dict(replacements)
-        claimed = {
-            key
-            for branch in self._branch_alternatives
-            for key in branch["replacements"]
-        }
-        for key, value in replacements.items():
-            if key in claimed and key not in ancestors([value]):
-                raise ValueError(
-                    f"[system] branch '{label}' replaces node "
-                    f"'{key.name or key}', which another branch also replaces, "
-                    f"with an expression that does not read it. Two branches "
-                    f"can only be applied together when each is written "
-                    f"relative to the node it replaces (e.g. "
-                    f"set_subtensor(node[i], ...)); as written, one of the two "
-                    f"substitutions would be lost and the mixture would cover "
-                    f"fewer than 2^k combinations."
-                )
-        self._branch_alternatives.append(
-            {
-                "label": label,
-                "replacements": replacements,
-                "weight": weight,
-            }
-        )
-
-    @staticmethod
-    def _check_branch_replacements_reach_the_model(model, branches, l_ref):
-        """Raise unless every declared branch can actually move this logp.
-
-        A replaced node that no logp term reads is LEGAL -- substituting a
-        node into a graph that does not contain it is the identity -- and it
-        is not rare: a V_c/V_e orbit with no data replaces its clipped `ecc`,
-        which only a likelihood consumes, alongside the unclipped root and the
-        Jacobian, which its own prior potentials always read (review 2.8.15).
-        The mixture then marginalizes the PRIOR over both roots, which is what
-        a prior-only fit must sample, and the report (exozippy/branches.py)
-        still substitutes `ecc` into the Deterministics that read it.
-
-        Two shapes of "unused" are NOT legal, because each is a bookkeeping
-        bug that would otherwise turn the mixture into a silent no-op:
-
-        * a replaced node that does not descend from any free variable of
-          this model -- one left over from a previous build (3.14.12) or never
-          wired to a parameter -- so the substitution reaches nothing;
-        * a branch NONE of whose replaced nodes any term reads: its
-          combinations would duplicate their complements, i.e. no branch.
-        """
-        present = set(ancestors([l_ref]))
-        free = set(model.free_RVs)
-        for branch in branches:
-            keys = list(branch["replacements"])
-            for key in keys:
-                if key not in present and not (set(ancestors([key])) & free):
-                    raise ValueError(
-                        f"[system] branch '{branch['label']}' replaces node "
-                        f"'{key.name or key}', which does not descend from "
-                        f"any free variable of this model -- a node from a "
-                        f"previous build, or one never wired to a parameter. "
-                        f"The substitution would reach nothing."
-                    )
-            if not any(key in present for key in keys):
-                raise ValueError(
-                    f"[system] branch '{branch['label']}' replaces "
-                    f"{sorted(k.name or str(k) for k in keys)}, none of which "
-                    f"any likelihood term or potential reads, so the branch "
-                    f"cannot change the logp: it was declared against nodes "
-                    f"the model does not consume."
-                )
-
-    def _add_branch_mixtures(self, model):
-        """Marginalize the likelihood over every declared branch alternative.
-
-        For k declared branches this adds ONE potential covering all 2^k
-        combinations::
-
-            total = logsumexp_over_combinations(log w_c + L_c)
-
-        where ``L_c`` is the sum of every model term with that combination's
-        nodes substituted, and ``w_c`` the product of the branch weights.  It is
-        built as ``logsumexp(...) - L_ref``, because PyMC has already added
-        ``L_ref`` (the as-built terms): the difference cancels it exactly, so no
-        component has to know this is happening and no term is counted twice.
-
-        Two properties fall out of substituting into the WHOLE term sum, and
-        both are wanted:
-
-        * Any term that does not depend on the substituted nodes appears in
-          every branch identically and factors straight out of the logsumexp --
-          so the mixture is over exactly the terms that care.
-        * Any PRIOR term that does depend on them (the V_c/V_e Jacobian, the
-          eccentricity collision bound, and a future orbit-crossing penalty
-          coupling two orbits) is replicated per branch, which makes each
-          branch's weight ``log w + log|J| + barriers`` -- the form review 8.4.4
-          specifies for folded likelihoods, for free.
-
-        Cost is 2^k evaluations of the whole logp, so it is logged, and a
-        warning names the multiplier past two branches.
-        """
-        from pytensor.graph.replace import graph_replace
-
-        branches = list(self._branch_alternatives)
-        if not branches:
-            return 0
-
-        # RV-level terms, deliberately not model.logp(): that graph has already
-        # had the random variables rewritten into value variables, so the nodes
-        # a component handed us are no longer in it and graph_replace would find
-        # nothing to replace.  Potentials and observed logps are stored
-        # RV-level, and PyMC converts them consistently at logp time.
-        terms = [
-            pm.logp(rv, model.rvs_to_values[rv]).sum()
-            for rv in model.observed_RVs
-        ]
-        terms += [pt.sum(p) for p in model.potentials]
-        if not terms:
-            logger.warning(
-                "[system] branch alternatives were declared (%s) but the model "
-                "has no likelihood terms to marginalize; skipping the mixture.",
-                ", ".join(b["label"] for b in branches),
-            )
-            return 0
-        l_ref = terms[0] if len(terms) == 1 else pt.add(*terms)
-        self._check_branch_replacements_reach_the_model(model, branches, l_ref)
-
-        n_comb = 2 ** len(branches)
-        labels = ", ".join(b["label"] for b in branches)
-        if len(branches) > 2:
-            logger.warning(
-                "[system] %d branch alternatives (%s) means the likelihood is "
-                "evaluated %d times per step (2^%d) -- every combination of "
-                "roots. Set 'fitvcve: false' on the orbits that do not need it "
-                "to bring that down.",
-                len(branches),
-                labels,
-                n_comb,
-                len(branches),
-            )
-        else:
-            logger.debug(
-                "[system] marginalizing the likelihood over %d branch "
-                "combination(s) (%s).",
-                n_comb,
-                labels,
-            )
-
-        pieces = []
-        combos = []
-        for combo in range(n_comb):
-            term = l_ref
-            log_w = 0.0
-            applied = []
-            for bit, branch in enumerate(branches):
-                if combo & (1 << bit):
-                    applied.append(branch["replacements"])
-                    # One substitution at a time, NOT one merged dict: two
-                    # branches routinely name the same node (two V_c/V_e orbits
-                    # are two elements of one `ecc` vector), and merging kept
-                    # only the last, silently marginalizing over 3 of the 4
-                    # combinations.  Applied in sequence, the second pass
-                    # rewrites the first's `set_subtensor` base too, so both
-                    # elements land -- which is why register_branch_alternative
-                    # requires a replacement to read the node it replaces.
-                    #
-                    # Only the keys this term still READS are passed: a node no
-                    # term consumes cannot change it, so dropping it is exactly
-                    # the identity (graph_replace refuses an unused key).  That
-                    # is a prior-only V_c/V_e orbit's `ecc`, which only a
-                    # likelihood reads (review 2.8.15); the check above has
-                    # proven every such key is a live node of this model.
-                    present = set(ancestors([term]))
-                    term = graph_replace(
-                        term,
-                        {
-                            key: value
-                            for key, value in branch["replacements"].items()
-                            if key in present
-                        },
-                    )
-                    log_w += float(np.log(branch["weight"]))
-                else:
-                    log_w += float(np.log1p(-branch["weight"]))
-            pieces.append(term + log_w)
-            combos.append(applied)
-
-        # Kept for the REPORT (exozippy/branches.py): each draw's branch
-        # combination is drawn from exactly these per-combination terms --
-        # the ones the logaddexp below combines -- and every branch-dependent
-        # quantity is then re-evaluated under that combination's substitution
-        # sequence.  The same objects, so the report cannot drift from the
-        # likelihood it reports on.
-        self._branch_combination_terms = pieces
-        self._branch_combination_replacements = combos
-
-        total = pieces[0]
-        for piece in pieces[1:]:
-            total = pt.logaddexp(total, piece)
-        pm.Potential("branch_mixture", total - l_ref)
-        return n_comb
-
     def build_model(self):
         """Constructs the PyMC probabilistic model for the entire system."""
         self._element_slice_checks = []
-        self._branch_alternatives = []
-        self._branch_combination_terms = []
-        self._branch_combination_replacements = []
         with pm.Model() as model:
             # Stage 5: Automatic PyTensor Map Conversion
             # Convert logical numpy arrays into PyTensor variables for the graph
@@ -1366,13 +1126,6 @@ class System(Component):
                 finalize = getattr(comp, "finalize_reported", None)
                 if callable(finalize):
                     finalize(model, system=self)
-
-            # After stage 7: BRANCH MIXTURES.  A component whose parameterization is
-            # many-to-one (today: the V_c/V_e eccentricity, whose inversion is
-            # quadratic) declares its alternative nodes and the likelihood is
-            # marginalized over them here.  Must come last: it snapshots every
-            # term the model has, so every term has to exist first.
-            self._add_branch_mixtures(model)
 
         # A params key that matched NO parameter is reported HERE, because
         # this is the first point at which every caller can be told
@@ -2345,24 +2098,6 @@ class System(Component):
             if bool(np.any(np.atleast_1d(p.is_sampled)))
             or not bool(np.any(np.atleast_1d(p.is_derived)))
         ]
-        # A node a branch alternative REPLACES (the V_c/V_e orbit's `ecc`) is
-        # an input too, read from the point: computed in the plot graph it is
-        # always the PRIMARY branch, while a posterior draw's value is the
-        # branch that draw was assigned (exozippy/branches.py).  A point that
-        # lacks it is refused in Component._point_to_plot_params rather than
-        # silently fed the initval.
-        branch_keys = {
-            key
-            for branch in self._branch_alternatives
-            for key in branch["replacements"]
-        }
-        self.plot_branch_labels = set()
-        for p in all_params:
-            if p.value in branch_keys:
-                self.plot_branch_labels.add(p.label)
-                if p not in self.plot_params:
-                    self.plot_params.append(p)
-
         # Delegate the actual compilation to the components
         for comp in self.active_components.values():
             comp.compile_plotters(model, system=self)

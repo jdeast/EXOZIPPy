@@ -186,16 +186,7 @@ def test_chord_terms_raise_without_this_builds_geometry(built, monkeypatch):
 
 
 @pytest.mark.slow
-def test_vcve_terms_raise_without_the_unclipped_root(built, monkeypatch):
-    """No unclipped root node for a fitvcve orbit raises, naming 'b'."""
-    system, model = built
-    monkeypatch.setattr(system.orbit, "_vcve_unclipped_nodes", None)
-    with model, pytest.raises(RuntimeError, match=r"unclipped.*'b'"):
-        system.orbit._add_vcve_terms(system)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("missing", ["vcve", "omega"])
+@pytest.mark.parametrize("missing", ["vcve", "vcvephi"])
 def test_collision_bound_raises_without_the_vcve_root(
     built, monkeypatch, missing
 ):
@@ -249,7 +240,5 @@ def test_a_lost_chord_geometry_fails_the_build(transit_lc, monkeypatch):
 
 
 def test_the_stashed_nodes_are_per_build_caches():
-    """A rebuild clears the chord geometry and the unclipped root first."""
-    assert {"_chord_geometry", "_vcve_unclipped_nodes"} <= set(
-        Orbit.per_build_caches
-    )
+    """A rebuild clears the stashed chord geometry first."""
+    assert {"_chord_geometry"} <= set(Orbit.per_build_caches)

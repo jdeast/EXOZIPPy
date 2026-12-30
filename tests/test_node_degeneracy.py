@@ -571,3 +571,37 @@ def test_a_failed_fold_raises(astrometry_only, tmp_path, monkeypatch):
     monkeypatch.setattr(system.orbit, "fold_node_degeneracy", broken)
     with pytest.raises(RuntimeError, match="fold exploded"):
         run.fold_degeneracies(system, model, idata)
+
+
+def test_a_transit_identifies_the_node(tmp_path):
+    """
+    Given the same astrometry PLUS a transit light curve, and no RVs,
+    When the orbit registers its parameters,
+    Then it is NOT degenerate: the transit model blocks light only while the
+      planet is in front of the star (Z > 0), so the sky-plane reflection,
+      which puts it behind the star at the observed transit, does not fit
+      the light curve.  EXOFASTv2 counts RVs or transits alike (Eastman et
+      al. 2019, Section 6).
+    """
+    t = np.linspace(_TRUTH["tc"] - 0.3, _TRUTH["tc"] + 0.3, 60)
+    lc = tmp_path / "lc.dat"
+    np.savetxt(
+        lc, np.column_stack([t, np.ones(t.size), np.full(t.size, 1e-3)])
+    )
+    config = {
+        "star": [{"name": "A", "mist": False}],
+        "planet": [{"name": "BH"}],
+        "orbit": [{"name": "BH"}],
+        "band": [{"name": "TESS", "filter": "TESS"}],
+        "transit": [{"name": "lc", "file": str(lc), "band": "TESS"}],
+        "astrometryinstrument": [
+            {
+                "name": "Rel",
+                "file": _write_rel(tmp_path / "sim.rel.astrom"),
+                "mode": "rel",
+            }
+        ],
+    }
+    system = System(config, _params())
+    system.prepare()
+    assert list(system.orbit.node_degenerate) == [False]
