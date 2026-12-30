@@ -840,3 +840,65 @@ def test_known_rm_band_and_default_band_still_resolve():
 
     assert rm.resolve_rm_indices(stub, "b", "I") == (0, 0, 1)
     assert rm.resolve_rm_indices(stub, "b") == (0, 0, 0)
+
+
+def _hirano2011_eq16(x, y, f, vsini, zeta, beta, gamma, u1, u2):
+    """Hirano et al. (2011) Eq. 16 [m/s] by a dense direct sum (km/s in),
+    integrated until the intrinsic line's factor falls below 1e-12."""
+    from scipy.special import j0
+
+    s = np.linspace(0.0, np.sqrt(13.8) / (np.pi * beta), 20001)[1:]
+    t, w = np.polynomial.legendre.leggauss(400)
+    t, w = 0.5 * (t + 1.0), 0.5 * w
+    mu = np.sqrt(1.0 - t**2)
+    limb = 1.0 - u1 * (1.0 - mu) - u2 * (1.0 - mu) ** 2
+    limb = limb / (1.0 - u1 / 3.0 - u2 / 6.0)
+    a = (np.pi * zeta * s) ** 2
+    m = np.zeros_like(s)
+    for ti, wi, li in zip(t, w, limb):
+        macro = np.exp(-a * (1.0 - ti**2)) + np.exp(-a * ti**2)
+        m += wi * li * ti * macro * j0(2.0 * np.pi * s * vsini * ti)
+    r2 = x * x + y * y
+    theta = 0.5 * (np.exp(-a * (1.0 - r2)) + np.exp(-a * r2))
+    e = np.exp(-2.0 * (np.pi * beta * s) ** 2 - 4.0 * np.pi * gamma * s) * m
+    phase = 2.0 * np.pi * s * vsini * x
+    num = np.trapezoid(e * theta * np.sin(phase) * s, s)
+    den = np.trapezoid(e * (m - f * theta * np.cos(phase)) * s * s, s)
+    return -1e3 * f / (2.0 * np.pi) * num / den
+
+
+@pytest.mark.parametrize(
+    "vsini, beta", [(5.0, 4.0), (86.0, 4.0), (180.0, 3.0)]
+)
+def test_delta_v_is_converged_for_a_rapid_rotator(vsini, beta):
+    """
+    Given a slow and two rapid rotators (the second as fast as WASP-33),
+    When the anomaly is evaluated across the disk,
+    Then it equals a dense evaluation of Hirano+2011 Eq. 16 to 0.1 m/s; the
+      integral used to stop at 5/(vsini + zeta), 13 and 161 m/s off.
+    """
+    # Arrange
+    x = np.array([-0.8, -0.5, -0.2, 0.1, 0.4, 0.7])
+    y = np.full_like(x, 0.3)
+    f = 0.0144
+    want = [
+        _hirano2011_eq16(xi, yi, f, vsini, 5.0, beta, 1.0, 0.3, 0.2)
+        for xi, yi in zip(x, y)
+    ]
+
+    # Act
+    got = rm.rm_delta_v_core(
+        pt.as_tensor_variable(x),
+        pt.as_tensor_variable(y),
+        pt.ones(x.size),
+        pt.as_tensor_variable(np.full_like(x, 1.0 - f)),
+        1e3 * vsini,
+        0.3,
+        0.2,
+        vzeta=5e3,
+        vbeta=1e3 * beta,
+        vgamma=1e3,
+    ).eval()
+
+    # Assert
+    np.testing.assert_allclose(got, want, atol=0.1)
