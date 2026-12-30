@@ -315,3 +315,49 @@ def test_logz_carries_the_systems_prior_normalization():
     assert logz == pytest.approx(np.log(0.1), abs=0.2)
     x = np.asarray(idata.posterior["x"]).ravel()
     assert x.mean() == pytest.approx(3.0, abs=0.05)
+
+
+def test_a_real_build_finds_every_bounded_element(monkeypatch):
+    """
+    Given the shipped kelt4 RV-only example, built as run.py builds it,
+    When the unit-cube bridge classifies its sampled elements,
+    Then every logit-bounded element the build made is found as one, and the
+      round trip from the cube holds -- on master's fixed +/-40 probe the
+      whitened scales hid all of them (0 of 15), confining the search to a
+      few posterior widths of the start.
+    """
+    import os
+
+    import yaml
+
+    from exozippy.system import System
+
+    # Arrange
+    monkeypatch.chdir(
+        os.path.join(os.path.dirname(__file__), "..", "examples", "kelt4")
+    )
+    with open("kelt4_rvonly.yaml") as fh:
+        config = yaml.safe_load(fh)
+    with open(config["parameter_file"]) as fh:
+        params = yaml.safe_load(fh) or {}
+    config["parameter_file"] = None
+    system = System(config, params)
+    system.prepare()
+    model = system.build_model()
+    n_logit = sum(
+        int(
+            np.sum(
+                p._raw_transform["use_logit"][p._raw_transform["sampled_idx"]]
+            )
+        )
+        for p in system.get_all_parameters()
+        if p._raw_transform is not None
+    )
+
+    # Act
+    bridge = UnitCubeBridge(model)
+
+    # Assert
+    assert n_logit > 0
+    assert int(np.sum(bridge.is_logit)) == n_logit
+    bridge.verify()

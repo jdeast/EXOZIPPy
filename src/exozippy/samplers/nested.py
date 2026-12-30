@@ -466,6 +466,14 @@ def nested_sample(
     is lossy exactly where nested sampling is strongest: dead points in
     rejected basins carry the explored-and-rejected record and the mass
     integrals.  posterior attrs carry logz/logzerr/ncall/backend.
+
+    `system` is the System the model was built from; its
+    ``evidence_log_norm()`` is added to logZ, so the reported logZ is the
+    NORMALIZED log evidence, as ``estimate_mode_evidences(log_norm=...)``
+    reports it.  ``None`` is for a plain PyMC model built from proper
+    distributions, whose logp is normalized already (the same contract as
+    ``log_norm=None`` there): nothing is added, and the posterior attr
+    ``nested_log_norm`` is NaN so a caller can tell.
     """
     t0 = time.time()
     sampled_masks = None
@@ -633,7 +641,8 @@ def nested_sample(
     # The integrand is the model's logp, whose prior terms are deliberately
     # unnormalized (Parameter.evidence_log_norm_terms); the constant they are
     # short of moves with the whitening scale.  The mode-evidence report adds
-    # the same one to its bridge lnZ.
+    # the same one to its bridge lnZ.  A plain PyMC model (system None) is
+    # normalized already and owes nothing (docstring).
     log_norm = 0.0 if system is None else float(system.evidence_log_norm())
     logz += log_norm
 
@@ -715,7 +724,9 @@ def nested_sample(
     )
     idata.posterior.attrs["nested_backend"] = backend
     idata.posterior.attrs["nested_logz"] = logz
-    idata.posterior.attrs["nested_log_norm"] = log_norm
+    idata.posterior.attrs["nested_log_norm"] = (
+        np.nan if system is None else log_norm
+    )
     idata.posterior.attrs["nested_logzerr"] = logzerr
     idata.posterior.attrs["nested_ncall"] = ncall
     idata.posterior.attrs["nested_nlive"] = int(nlive)
