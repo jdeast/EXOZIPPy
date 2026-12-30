@@ -1,9 +1,9 @@
+# A's mass and radius are starts only: its MIST track constrains them, so
+# a prior from an earlier model fit would count that information twice.
 star.0.radius:
   initval: 1.610
-  sigma: 0.05
 star.0.mass:
   initval: 1.204
-  sigma: 0.05
 star.0.teff:
   initval: 6207
   sigma: 100
