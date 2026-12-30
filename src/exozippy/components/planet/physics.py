@@ -636,7 +636,7 @@ CHEN_RP_FRAC = (0.0403, 0.1460, 0.0737, 0.0443)
 _CHEN_T1, _CHEN_T2, _CHEN_T3 = CHEN_MASS_BREAKS
 _CHEN_S1, _CHEN_S2, _CHEN_S3, _CHEN_S4 = CHEN_EXPONENTS
 # Table 1's C = 0.00346 (log10 Rearth at 1 Mearth), so the Terran
-# normalization is 10**C = 1.008, not EXOFASTv2's former 1.0 (0.8%, about
+# normalization is 10**C = 1.008, not the former 1.0 (0.8%, about
 # 0.2 sigma of the Terran scatter; every chained segment moves with it).
 _CHEN_N1 = 10**0.00346
 _CHEN_N2 = _CHEN_N1 * _CHEN_T1 ** (_CHEN_S1 - _CHEN_S2)
