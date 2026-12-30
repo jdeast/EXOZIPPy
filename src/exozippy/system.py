@@ -1814,6 +1814,17 @@ class System(Component):
         )
         return {n for n in regenerated.data_vars if n in posterior}
 
+    def posterior_warnings(self):
+        """Every component's ``posterior_warnings`` (call after
+        ``distribute_posterior``), each logged at WARNING; returned for the
+        results header."""
+        out = []
+        for comp in self.active_components.values():
+            for msg in comp.posterior_warnings(self):
+                logger.warning(msg)
+                out.append(msg)
+        return out
+
     def distribute_posterior(self, idata):
         """Maps the traces from idata back to the individual Parameter objects."""
         posterior = az.extract(idata, keep_dataset=True)

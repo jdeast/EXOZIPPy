@@ -1677,6 +1677,17 @@ class Component(ABC):
         """
         return []
 
+    def posterior_warnings(self, system):
+        """Plain-text warnings about the distributed posterior that only this
+        component can judge -- a model resolved for one region of parameter
+        space whose posterior went outside it, say.  Called after
+        ``System.distribute_posterior``; ``System.posterior_warnings``
+        logs each at WARNING and run.py's results header prints them, so a
+        result read without the log still carries them.  The default
+        returns [].
+        """
+        return []
+
     def summary_posterior(self, system):
         """Posterior overlays for this component's summary charts, keyed by
         chart id: ``{chart id: {"contours": [(label, x, y), ...], "marker":

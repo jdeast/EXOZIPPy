@@ -118,6 +118,10 @@ class RVInstrument(Instrument):
                     f"resolving power in 1e2..1e7; got {raw!r}."
                 )
             self.rm_resolution.append(R)
+        # The hirano2011 kernel's quadrature per file, {inst_idx: (n_sigma,
+        # n_gl, r_max)}: sized ONCE, at build time, from the start
+        # (rm.rm_quadrature_at_start); every later evaluation reuses it.
+        self._rm_quadrature = {}
         # Light-travel time, per file, on by default: the star's own
         # retardation across its orbits on every reflex column (_rv_model,
         # _emission_time; JDE 2026-11-04: "we should do it right and
@@ -1747,7 +1751,11 @@ class RVInstrument(Instrument):
         # is a 201 x 64 quadrature PER ROW; on a 40-of-73-row example it was
         # 83% wasted work).
         if any(self.rm_orbit):
-            from ..rm import compute_rm_rv, resolve_rm_indices
+            from ..rm import (
+                compute_rm_rv,
+                resolve_rm_indices,
+                rm_quadrature_at_start,
+            )
 
             rv_ms_per_internal = float((u.solRad / u.d).to(u.m / u.s))
             omap_list = list(omap)
@@ -1779,6 +1787,15 @@ class RVInstrument(Instrument):
                         f"); the RM anomaly can only be modeled on an orbit "
                         f"the star is a body of."
                     )
+                quadrature = None
+                if self.rm_model[inst_idx] == "hirano2011":
+                    # The first evaluation is the build's, inside the model
+                    # context; the charts' come later and reuse it.
+                    if inst_idx not in self._rm_quadrature:
+                        self._rm_quadrature[inst_idx] = rm_quadrature_at_start(
+                            system, oidx, self.rm_resolution[inst_idx]
+                        )
+                    quadrature = self._rm_quadrature[inst_idx][:2]
                 rm_ms = compute_rm_rv(
                     system,
                     t[rows],
@@ -1788,6 +1805,7 @@ class RVInstrument(Instrument):
                     model=self.rm_model[inst_idx],
                     light_travel_time_active=self.light_travel_time[inst_idx],
                     resolution=self.rm_resolution[inst_idx],
+                    quadrature=quadrature,
                 )  # (len(rows),) m/s
                 rm_internal = rm_ms / rv_ms_per_internal
                 rv_model = pt.inc_subtensor(rv_model[rows], rm_internal)
@@ -1888,6 +1906,27 @@ class RVInstrument(Instrument):
         if any(self.raw):
             self._concat_raw_observers()
         self._concat_corrected_nodes(corr_nodes)
+
+    def posterior_warnings(self, system):
+        """An RM file whose posterior vsini / beta passed the ratio its
+        kernel was sized for at build time (rm.rm_posterior_ratio_warning)."""
+        from ..rm import resolve_rm_indices, rm_posterior_ratio_warning
+
+        out = []
+        for inst_idx, (_, _, r_max) in sorted(self._rm_quadrature.items()):
+            oidx, _, _ = resolve_rm_indices(
+                system, self.rm_orbit[inst_idx], self.rm_band[inst_idx]
+            )
+            msg = rm_posterior_ratio_warning(
+                system,
+                oidx,
+                self.rm_resolution[inst_idx],
+                r_max,
+                f"{self.prefix}.{self.names[inst_idx]}",
+            )
+            if msg is not None:
+                out.append(msg)
+        return out
 
     def build_likelihood(self, model, system):
         time = pm.Data("rv_time", self.time)

@@ -3152,6 +3152,8 @@ def _format_summary(idata, diag, system=None, exclude=()):
             f"[{hit['lower']:.4g}, {hit['upper']:.4g}] -- {what}; the "
             f"reported interval is cut off there, not measured"
         )
+    for msg in getattr(system, "_posterior_warnings", None) or []:
+        header.append(f"# WARNING: {msg}")
     drift = diag.get("drift")
     if drift is not None:
         flag = "" if drift["stationary"] else "WARNING: "
