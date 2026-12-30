@@ -872,18 +872,70 @@ def test_exptime_in_minutes_becomes_exptime_s_in_seconds(
     assert not any("exptime" in t for t in config["transit"])
 
 
-def test_longcadence_is_thirty_minutes_in_seconds(tmp_path, monkeypatch):
+def test_longcadence_is_keplers_exposure_in_seconds(tmp_path, monkeypatch):
     """
-    Given /longcadence (EXOFASTv2: exptime 30 min, ninterp 10 everywhere),
+    Given /longcadence (mkss.pro: exptime 29.425 min, ninterp 10 everywhere),
     When the driver is converted,
-    Then every transit gets exptime_s: 1800 and ninterp: 10.
+    Then every transit gets exptime_s: 1765.5 and ninterp: 10.
     """
     config, _, _, _ = _convert(
         tmp_path, monkeypatch, _driver_with("/longcadence")
     )
 
-    assert [t["exptime_s"] for t in config["transit"]] == [1800.0] * 3
+    assert [t["exptime_s"] for t in config["transit"]] == [1765.5] * 3
     assert [t["ninterp"] for t in config["transit"]] == [10] * 3
+
+
+def test_a_longcadence_array_is_per_transit(tmp_path, monkeypatch):
+    """
+    Given longcadence=[0,0,1] (NTRANSITS, sorted-filename order),
+    When the driver is converted,
+    Then only the last file is smeared: a list is truthy whatever it holds,
+      so the 1-minute files used to be averaged over 30 minutes as well.
+    """
+    config, _, _, _ = _convert(
+        tmp_path, monkeypatch, _driver_with("longcadence=[0,0,1]")
+    )
+
+    by_file = {t["file"]: t for t in config["transit"]}
+    assert by_file["n20200101.TESS.TESS.dat"]["exptime_s"] == 1765.5
+    assert by_file["n20200101.TESS.TESS.dat"]["ninterp"] == 10
+    for name in ("n20190101.Sloang.FLWO.dat", "n20190101.Sloanz.FLWO.dat"):
+        assert "exptime_s" not in by_file[name]
+        assert "ninterp" not in by_file[name]
+
+
+def test_a_noclaret_array_is_per_transit(tmp_path, monkeypatch):
+    """
+    Given noclaret=[0,1,0] (NTRANSITS, sorted-filename order),
+    When the driver is converted,
+    Then only the second file's band loses the Claret tie.
+    """
+    config, _, _, _ = _convert(
+        tmp_path, monkeypatch, _driver_with("noclaret=[0,1,0]")
+    )
+
+    assert {b["name"]: b["star_constrains_ld"] for b in config["band"]} == {
+        "Sloang": True,
+        "Sloanz": False,
+        "TESS": True,
+    }
+
+
+@pytest.mark.parametrize("flag", ["/nomist", "nomist=1", "nomist=[1,1]"])
+def test_a_scalar_star_flag_covers_every_star(tmp_path, monkeypatch, flag):
+    """
+    Given /nomist on a two-star fit (mkss.pro: "if set as a keyword, disable
+      for all stars"),
+    When the driver is converted,
+    Then neither star is put on MIST tracks; only the first used to be freed.
+    """
+    config, _, _, _ = _convert(
+        tmp_path, monkeypatch, _driver_with(f"nstars=2, {flag}")
+    )
+
+    assert [s["mist"] for s in config["star"]] == [False, False]
+    assert "evolutionarymodel" not in config
 
 
 def test_an_unevaluable_exptime_raises(tmp_path, monkeypatch):

@@ -573,6 +573,8 @@ CATALOGS = {
 # carries.
 _STROMGREN_FLOOR = 0.02
 _MERMILLIOD_FLOOR = 0.02
+# Match radius (arcsec) for a Paunzen+2015 [Fe/H] without a Tycho-2 ID.
+STROMGREN_FEH_MAX_SEP = 5.0
 
 
 def _match_row(table, ra, dec, cat, id_value=""):
@@ -1061,8 +1063,11 @@ def mkticsed(
                     except (ValueError, OverflowError):
                         continue
             if p_row == -1:
+                # Not the search radius (2 arcmin by default): the nearest of
+                # these bright stars is then usually another star, whose
+                # [Fe/H] would become this one's prior.
                 idx, sep = _nearest(qpz, tic_ra, tic_dec)
-                if sep < dist:
+                if sep < STROMGREN_FEH_MAX_SEP:
                     p_row = idx
 
             if p_row >= 0:

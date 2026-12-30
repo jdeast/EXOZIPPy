@@ -314,7 +314,7 @@ What stays un-smeared, deliberately: transit's beaming and ellipsoidal terms (th
 
 **What moved, and what did not.** `Transit._oversample_partition` / `_build_oversample_grid` became `exposure.partition` / `Instrument._exposure_partition` / `_record_exposure_groups` (the inspectable record is now `_exposure_groups`); `_lc_model`'s hand-written group loop and its argsort gather became `_planet_dips` handed to `smear`, with the op sequence unchanged. The start logp of every shipped example with transit data is bit-identical to the commit before the move (the table is in the PR, #571).
 
-**The converter translates the unit at the boundary.** EXOFASTv2's `exptime` is minutes per transit file (`/longcadence` is 30 min, `ninterp` 10); `exofast2exozippy` writes `exptime_s:` (x 60) and raises on a value it cannot evaluate, so no minutes value reaches an emitted config. Tests: `tests/test_transit_exptime_ninterp.py` (keys, guards, the retired key, a non-smearing child's refusal, the partition, the helper on a tuple with a vector member, both rules' exactness, the plotted model equal to the likelihood's), `tests/test_exofast2exozippy.py`.
+**The converter translates the unit at the boundary.** EXOFASTv2's `exptime` is minutes per transit file (`/longcadence` is 29.425 min, `ninterp` 10); `exofast2exozippy` writes `exptime_s:` (x 60) and raises on a value it cannot evaluate, so no minutes value reaches an emitted config. Tests: `tests/test_transit_exptime_ninterp.py` (keys, guards, the retired key, a non-smearing child's refusal, the partition, the helper on a tuple with a vector member, both rules' exactness, the plotted model equal to the likelihood's), `tests/test_exofast2exozippy.py`.
 
 ## The transit light-curve model: the baseline MULTIPLIES
 
