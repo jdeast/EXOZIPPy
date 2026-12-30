@@ -1,7 +1,6 @@
-# HD 80606 b, for hd80606_transitonly.yaml: hd80606.params.yaml plus the
-# published period as a prior, which a single transit cannot measure.  Start
-# values: the star from Rosenthal et al. (2021), the planet and orbit from
-# Pearson et al. (2022).
+# HD 80606 b, for hd80606_transitonly.yaml: the star from Rosenthal et al.
+# (2021), the period prior and the pinned planet mass from Pearson et al.
+# (2022); the orbit starts from the TESS light curve alone (README.md).
 
 star.A.feh:
   initval: 0.348
@@ -36,20 +35,22 @@ orbit.b.period:
   sigma: 0.000074
   citation: Pearson:2022
 
-orbit.b.tc:
-  initval: 2458888.07466
+orbit.b.tt:
+  initval: 2458888.0663
 
 orbit.b.ecc:
-  initval: 0.93183
+  initval: 0.51
 
 orbit.b.omega:
-  initval: -58.887
+  initval: -90.0
 
 orbit.b.inc:
-  initval: 89.24
+  initval: 89.66
 
 planet.b.mass:
   initval: 4.1641
+  sigma: 0
+  citation: Pearson:2022
 
 planet.b.p:
-  initval: 0.1009
+  initval: 0.096
