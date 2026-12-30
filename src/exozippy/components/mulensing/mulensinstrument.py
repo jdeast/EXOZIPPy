@@ -12,7 +12,11 @@ from scipy.optimize import nnls
 
 from exozippy.compat import patch_mulensmodel_method_order
 from exozippy.components.instrument import Instrument
-from exozippy.config import PRECEDENCE_DERIVED_DATA, user_entry
+from exozippy.config import (
+    PRECEDENCE_DERIVED_DATA,
+    user_entry,
+    user_start_value,
+)
 from exozippy.ephemeris import observer_position_at_reception
 from exozippy.outputs.prose import get_collector
 from exozippy.skyframe import observer_sky_offset
@@ -863,7 +867,7 @@ class MulensInstrument(Instrument):
         reference epoch decades before the data.
 
         Priority: explicit mulensevent ``t0_par`` > user ``source.0.t_0``
-        initval > seed-0 t_0 > median data time.  Any of these
+        start (initval, else mu) > seed-0 t_0 > median data time.  Any of these
         keeps the linear Earth extrapolation within the season it is a good
         approximation for.
         """
@@ -871,7 +875,7 @@ class MulensInstrument(Instrument):
         if "t0_par" in event_config:
             return float(event_config["t0_par"])
         cm = self.config_manager
-        val = _raw_initval(cm.user_params, "source.0.t_0")
+        val = user_start_value(cm.user_params, "source.0.t_0")
         if val is None:
             val = cm.seed_start_value("source.0.t_0")
         if val is not None:
@@ -1020,6 +1024,16 @@ class MulensInstrument(Instrument):
             key=f"{self.prefix}.peakfind",
             rank=30,
         )
+
+    def _time_coord(self, i, label):
+        """The event's own line of sight, not star 0's: a params file may
+        state the source's position alone (``_resolve_source_radec_rad``
+        reads the source, else the lens), and star 0 is usually the lens."""
+        import astropy.units as u
+        from astropy.coordinates import SkyCoord
+
+        ra_rad, dec_rad = self._source_radec_rad
+        return SkyCoord(ra=ra_rad * u.rad, dec=dec_rad * u.rad)
 
     def _resolve_source_radec_rad(self, system):
         """Source star's sky position in radians.
@@ -1456,14 +1470,16 @@ class MulensInstrument(Instrument):
         an invented 30 d and a negative one was abs()'d, so the NNLS flux
         split described a different event (review 2.6.30(b)); callers now
         take their "no geometry" branch instead, and a non-positive t_E is a
-        seed bug, named here.
+        seed bug, named here.  The floor is the model's own ``T_E_FLOOR``: a
+        1 d one made the peak finder unable to fit, and the flux split
+        misread, every event shorter than a day (free-floating planets).
         """
         if tE is None or not float(tE) > 0.0:
             raise ValueError(
                 f"flux bootstrap: t_E = {tE!r} is not a positive timescale; "
                 f"the caller must skip the PSPL columns when t_E is unknown."
             )
-        tE_safe = max(float(tE), 1.0)
+        tE_safe = max(float(tE), T_E_FLOOR)
         tau = (t - float(t0)) / tE_safe
         tau_p = tau - delta_n * float(pi_E_N) - delta_e * float(pi_E_E)
         u_p = (
@@ -2428,11 +2444,15 @@ class MulensInstrument(Instrument):
         src = int(system.source.star_map[0])
         src_name = system.star.names[src]
 
-        d_pc = self._user_or_default(
-            [f"star.{src}.distance", f"star.{src_name}.distance"],
-            "initval",
-            None,
-        )
+        cm = self.config_manager
+
+        def stated(param):
+            # In internal units (pc, mag), whatever `unit:` the user wrote.
+            path = f"star.{src}.{param}"
+            val = user_start_value(cm.user_params, path)
+            return None if val is None else cm.to_internal(path, val)
+
+        d_pc = stated("distance")
         if d_pc is None:
             d_pc = self.config_manager.hints.get(f"star.{src}.distance")
         if d_pc is None:
@@ -2441,9 +2461,9 @@ class MulensInstrument(Instrument):
                 f"source-flux seeding: no distance start for star "
                 f"'{src_name}'; assuming a bulge source at {d_pc:.0f} pc."
             )
-        av = self._user_or_default(
-            [f"star.{src}.av", f"star.{src_name}.av"], "initval", 0.0
-        )
+        av = stated("av")
+        if av is None:
+            av = 0.0
 
         masses = []
         for i, name in enumerate(self.names):
