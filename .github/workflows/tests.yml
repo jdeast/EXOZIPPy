@@ -24,6 +24,18 @@ on:
   # than a copy of it that drifts out of sync.
   workflow_call:
 
+# A pull request's superseded run is cancelled when a new commit arrives. A
+# force-push used to leave the old run holding runners -- macOS above all, of
+# which the free plan runs only 5 at once (see the shard notes below) --
+# while the new run queued behind it. Only pull requests cancel: a master
+# push, the nightly, a dispatch and a release run each finish. The literal
+# `tests-` prefix keeps the group distinct from any group a caller
+# (publish.yml via workflow_call) defines, so caller and callee can never
+# wait on each other.
+concurrency:
+  group: tests-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # NOTE ON JOB NAMES -- read before renaming anything here.
   #
@@ -63,8 +75,88 @@ jobs:
   # different problem. The bugs Windows did find (mkl wheels, SIGALRM, the
   # GUI's cross-process signal) are fixed and stay fixed. The running list of
   # what native Windows would still need is docs/windows-native.md.
+  # WHETHER MACOS RUNS, AND WHETHER IT GATES. GitHub's hosted macOS runners
+  # are scarce: on 2026-12-28, 9 of the last 25 pull-request runs had a macOS
+  # job fail or be cancelled, the failures "The job was not acquired by
+  # Runner of type hosted even after multiple attempts" -- no code ran, and
+  # the required `test` gate went red anyway. So, two decisions, made once
+  # here and read by `pytest` (the matrix) and `test` (the gate):
+  #
+  #   macos_required  "true" on a master push, the nightly, a tag or a
+  #                   release run (publish.yml calls this workflow): there
+  #                   macOS gates `test` as before. "false" on a pull
+  #                   request and on a dispatch from a branch other than
+  #                   master (refresh-durations.yml starts its proposal
+  #                   PR's CI that way): there macOS is ADVISORY -- it runs
+  #                   and reports, but `test` reads only the ubuntu
+  #                   combinations and lint.  A macOS-only regression then
+  #                   surfaces on the next master push or nightly, which
+  #                   files a tracking issue (`macos-issue`).
+  #   macos           the macOS matrix entries: all three shards, or none
+  #                   when an advisory run changes only files no test
+  #                   behaves differently on macOS for (examples/, docs/,
+  #                   Markdown, tests/durations.json, LICENSE).  Required
+  #                   runs always get all three.
+  #
+  # The changed files come from the compare API (contents: read is enough),
+  # base...head of the pull request, or master...this commit for a branch
+  # dispatch. The API lists at most 300 files; a list that long is treated
+  # as a code change.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+      macos_required: ${{ steps.decide.outputs.macos_required }}
+    steps:
+      - name: Decide the macOS legs
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          MACOS='[{"os":"macos-latest","python-version":"3.12","shard":1,"shards":3},{"os":"macos-latest","python-version":"3.12","shard":2,"shards":3},{"os":"macos-latest","python-version":"3.12","shard":3,"shards":3}]'
+          if [ "$EVENT" = pull_request ]; then
+            advisory=true; base="$PR_BASE"; head="$PR_HEAD"
+          elif [ "$EVENT" = workflow_dispatch ] && [[ "$REF" == refs/heads/* ]] \
+               && [ "$REF" != refs/heads/master ]; then
+            advisory=true; base=master; head="$SHA"
+          else
+            advisory=false
+          fi
+          if [ "$advisory" = false ]; then
+            echo "Required run ($EVENT on $REF): all macOS shards, gating."
+            echo "macos_required=true" >> "$GITHUB_OUTPUT"
+            echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "macos_required=false" >> "$GITHUB_OUTPUT"
+          files=$(gh api "repos/$REPO/compare/$base...$head" --jq '.files[].filename')
+          n=$(printf '%s\n' "$files" | grep -c . || true)
+          echo "$n changed file(s) against $base"
+          code=$(printf '%s\n' "$files" \
+                 | grep -vE '^(examples|docs)/|\.md$|^tests/durations\.json$|^LICENSE$' \
+                 || true)
+          if [ "$n" -ge 300 ] || [ -n "$code" ]; then
+            echo "Code changed: macOS runs (advisory)."
+            echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only examples/docs/Markdown/durations changed: no macOS legs."
+            echo "macos=[]" >> "$GITHUB_OUTPUT"
+          fi
+
   pytest:
     name: pytest
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
 
@@ -159,24 +251,15 @@ jobs:
         # the target half the time.
         shard: [1, 2, 3, 4]
         shards: [4]
-        include:
-          # CONTRIBUTING documents a macOS setup, so macOS stays on the
-          # pull-request path. Every shard of ITS OWN split (`shards: 3`), so
-          # the platform is covered rather than partly covered: the three
-          # jobs together run the whole suite, packed 3 ways from the same
-          # durations file and verified by --verify like the ubuntu split.
-          - os: macos-latest
-            python-version: "3.12"
-            shard: 1
-            shards: 3
-          - os: macos-latest
-            python-version: "3.12"
-            shard: 2
-            shards: 3
-          - os: macos-latest
-            python-version: "3.12"
-            shard: 3
-            shards: 3
+        # CONTRIBUTING documents a macOS setup, so macOS stays on the
+        # pull-request path. Every shard of ITS OWN split (`shards: 3`), so
+        # the platform is covered rather than partly covered: the three
+        # jobs together run the whole suite, packed 3 ways from the same
+        # durations file and verified by --verify like the ubuntu split.
+        # The three entries are spelled in the `changes` job, which leaves
+        # them out of an advisory run that changes no code; whether they
+        # gate is its `macos_required` (see there).
+        include: ${{ fromJSON(needs.changes.outputs.macos) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -710,23 +793,25 @@ jobs:
     name: pytest-latest-deps
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # Same suite as the matrix above, so the same 90-minute budget; a nightly
-    # cancelled at the cap would open the tracking issue below for a reason
-    # that has nothing to do with dependencies.
+    # SHARDED like the ubuntu matrix, from the same tests/durations.json
+    # split. It ran the whole suite in ONE job until 2026-12; the suite
+    # outgrew the 90-minute cap (cancelled at 75-86% three nights running,
+    # 2026-12-11..13), so the job never reached pytest's summary and a real
+    # failure in it went unnamed. Four shards put each at roughly a matrix
+    # job's wall clock.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 90
 
-    # Scoped to this job, not the workflow. Only this job files issues; nothing
-    # here needs write access to the repository contents.
+    # Read-only: the tracking issue is filed by latest-deps-issue below, ONCE
+    # for all shards. Per-shard issue steps would race, and a green shard
+    # would close the issue a red shard had just opened.
     permissions:
       contents: read
-      issues: write
 
-    # The open-on-failure and close-on-success steps below both look the
-    # tracking issue up by this exact title. Defined once so they cannot
-    # drift apart -- if they did, a green run would stop closing the issue
-    # a red run opened.
     env:
-      ISSUE_TITLE: "Nightly: suite fails against freshly resolved dependencies"
       # The machine-level Zenodo download cache; see the matrix job.
       EXOZIPPY_CACHE_DIR: "~/.cache/exozippy"
 
@@ -783,6 +868,15 @@ jobs:
       - name: Record what actually got resolved
         run: pip freeze | tee resolved.txt
 
+      # One shard's list is enough for the issue body (every shard resolves
+      # from the same ranges in the same night); latest-deps-issue reads it.
+      - name: Keep the resolved versions for the tracking issue
+        if: matrix.shard == 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: latest-deps-resolved
+          path: resolved.txt
+
       # Same computed worker count as the matrix job -- see the comment
       # there. No poetry in this job by design, so the script runs on the
       # bare interpreter; it imports nothing outside the standard library
@@ -791,7 +885,35 @@ jobs:
         run: |
           set -euo pipefail
           workers=$(python scripts/pytest_workers.py --explain)
-          pytest -q -n "$workers"
+          files=$(python scripts/pytest_shard.py \
+            --shard ${{ matrix.shard }} --of 4 --verify)
+          pytest -q -n "$workers" $files
+
+  # Files the tracking issue for the sharded job above, once per night. A
+  # 'cancelled' result counts as not passing: a shard that hits the
+  # 90-minute cap is cancelled, not failed, and that is how this job sat
+  # silently red-but-not-failed for three nights in 2026-12.
+  latest-deps-issue:
+    name: latest-deps-issue
+    needs: pytest-latest-deps
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    # The open and close steps both look the tracking issue up by this exact
+    # title. Defined once so they cannot drift apart -- if they did, a green
+    # run would stop closing the issue a red run opened.
+    env:
+      ISSUE_TITLE: "Nightly: suite fails against freshly resolved dependencies"
+    steps:
+      - name: Fetch the resolved versions
+        if: needs.pytest-latest-deps.result != 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: latest-deps-resolved
 
       # Email alone is a weak alarm for this job. A nightly that stays broken
       # for a week sends seven identical emails, which is how an alarm becomes
@@ -817,7 +939,7 @@ jobs:
       # instead be a transient API error -- rarer, and indistinguishable
       # from a real break when it happens.
       - name: Open or update the tracking issue on failure
-        if: failure()
+        if: needs.pytest-latest-deps.result != 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -827,7 +949,7 @@ jobs:
           TITLE="$ISSUE_TITLE"
 
           {
-            echo "The nightly unlocked-resolution job failed."
+            echo "The nightly unlocked-resolution job did not pass (result: ${{ needs.pytest-latest-deps.result }})."
             echo
             echo "This job installs with \`pip install \".[gui]\"\` -- no"
             echo "poetry.lock -- so it reflects what a user gets from PyPI"
@@ -841,7 +963,7 @@ jobs:
             echo
             echo '```'
             # Key packages first; the full list is in the run's logs.
-            grep -iE '^(pymc|pytensor|numpy|scipy|astropy|jax|jaxlib|numpyro|blackjax|nutpie|celerite2|exoplanet-core)' resolved.txt || true
+            grep -iE '^(pymc|pytensor|numpy|scipy|astropy|jax|jaxlib|numpyro|blackjax|nutpie|celerite2|exoplanet-core)' resolved.txt 2>/dev/null || true
             echo '```'
             echo "</details>"
           } > body.md
@@ -866,7 +988,7 @@ jobs:
       # it lasted. A genuine break is never masked -- this step cannot run
       # while the suite is failing.
       - name: Close the tracking issue when the suite is green again
-        if: success()
+        if: needs.pytest-latest-deps.result == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -954,15 +1076,131 @@ jobs:
   # check lint does not check lint (review 7.13.2, paired with 8.13.1). Adding a
   # second required context in the ruleset would work too, but it would put half
   # the merge policy in repository settings that no one reviews in a diff.
+  #
+  # Where macOS is advisory (`changes`' macos_required is "false": a pull
+  # request, or a dispatch from a branch other than master) the matrix result
+  # `needs.pytest.result` cannot be used -- one runner-less macOS leg makes it
+  # "failure" -- so the gate reads each combination's own conclusion from the
+  # Actions API (the latest attempt of each, so re-running one leg counts)
+  # and requires every non-macOS `pytest (...)` leg to have succeeded. It
+  # fails if it finds none: a matrix that never ran is not a pass. macOS
+  # legs that did not pass are reported as a warning annotation.
   test:
     name: test
     if: always()
-    needs: [pytest, lint]
+    needs: [changes, pytest, lint]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
       - name: Fail if any required combination did not succeed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          MACOS_REQUIRED: ${{ needs.changes.outputs.macos_required }}
         run: |
-          echo "pytest: ${{ needs.pytest.result }}"
-          echo "lint:   ${{ needs.lint.result }}"
-          test "${{ needs.pytest.result }}" = "success"
+          set -euo pipefail
+          echo "changes: ${{ needs.changes.result }}"
+          echo "pytest:  ${{ needs.pytest.result }}"
+          echo "lint:    ${{ needs.lint.result }}"
+          test "${{ needs.changes.result }}" = "success"
           test "${{ needs.lint.result }}" = "success"
+          if [ "$MACOS_REQUIRED" != false ]; then
+            test "${{ needs.pytest.result }}" = "success"
+            exit 0
+          fi
+          legs=$(gh api --paginate \
+                   "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+                   --jq '.jobs[] | select(.name | startswith("pytest (")) | [.name, (.conclusion // "none")] | @tsv')
+          printf '%s\n' "$legs"
+          required=$(printf '%s\n' "$legs" | grep -v 'macos-latest' | grep . || true)
+          if [ -z "$required" ]; then
+            echo "No non-macOS pytest combination found in this run."
+            exit 1
+          fi
+          bad=$(printf '%s\n' "$required" | awk -F'\t' '$2 != "success"')
+          if [ -n "$bad" ]; then
+            echo "Required combinations that did not succeed:"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
+          mac_bad=$(printf '%s\n' "$legs" | grep 'macos-latest' \
+                    | awk -F'\t' '$2 != "success"' || true)
+          if [ -n "$mac_bad" ]; then
+            echo "::warning title=macOS (advisory)::macOS did not pass here; it does not gate this run: $(printf '%s' "$mac_bad" | tr '\t\n' ': ')"
+          fi
+
+  # The macOS legs gate master pushes and the nightly (above), but a red
+  # master is easy to miss once pull requests stop seeing macOS. This keeps
+  # one open issue while macOS fails on master, and closes it on the next
+  # green master run -- the latest-deps-issue pattern (continue-on-error on
+  # both steps: issue bookkeeping never decides a verdict). A run whose
+  # macOS legs never got a runner files too; the issue says which legs and
+  # with what conclusion, so capacity and code failures read differently.
+  macos-issue:
+    name: macos-issue
+    needs: [changes, pytest]
+    if: >-
+      always() && github.ref == 'refs/heads/master'
+      && (github.event_name == 'push' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      ISSUE_TITLE: "macOS: the suite fails on master"
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Read the macOS legs
+        id: legs
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          legs=$(gh api --paginate \
+                   "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest&per_page=100" \
+                   --jq '.jobs[] | select(.name | startswith("pytest (macos")) | [.name, (.conclusion // "none")] | @tsv')
+          printf '%s\n' "$legs" > legs.tsv
+          cat legs.tsv
+          if [ -n "$legs" ] && ! awk -F'\t' '$2 != "success" {bad=1} END {exit bad}' legs.tsv; then
+            echo "green=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$legs" ]; then
+            echo "green=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open or update the tracking issue on failure
+        if: steps.legs.outputs.green == 'false'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          {
+            echo "macOS did not pass on master (${{ github.event_name }}, ${{ github.sha }})."
+            echo
+            echo "Pull requests treat macOS as advisory (tests.yml, the \`changes\` job), so this is where a macOS-only break shows up."
+            echo "A conclusion of \`failure\` with no test output is usually a hosted runner that was never acquired; re-run the job before debugging."
+            echo
+            echo "Run: $RUN_URL"
+            echo
+            echo '```'
+            cat legs.tsv
+            echo '```'
+          } > body.md
+          EXISTING=$(gh issue list --state open --search "$ISSUE_TITLE in:title" \
+                       --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file body.md
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file body.md
+          fi
+      - name: Close the tracking issue when macOS is green again
+        if: steps.legs.outputs.green == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          EXISTING=$(gh issue list --state open --search "$ISSUE_TITLE in:title" \
+                       --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue close "$EXISTING" --comment "macOS passed on master again: $RUN_URL"
+          fi

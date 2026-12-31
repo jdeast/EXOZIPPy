@@ -1,4 +1,5 @@
 import functools
+import logging
 import warnings
 
 import astropy.units as u
@@ -23,6 +24,8 @@ from .physics import (
     require_mm_number,
 )
 
+logger = logging.getLogger(__name__)
+
 # MulensModel dispatches magnification methods in PYTHONHASHSEED order, and
 # the VBMicrolensing backends are not order-independent, so identical inputs
 # give different answers in different processes.  This is the exozippy module
@@ -33,9 +36,9 @@ patch_mulensmodel_method_order()
 
 def _companion_offset(s, alpha_rad):
     """Companion position relative to the primary in the trajectory frame,
-    ``s (cos alpha, -sin alpha)`` (C15).  A separation at or below zero --
+    ``s (cos alpha, -sin alpha)`` (C4.4).  A separation at or below zero --
     a linear orbit's s(t) carried through zero -- puts the companion ON the
-    primary, where the merge (``close_lens_groups``) takes it: the C24
+    primary, where the merge (``close_lens_groups``) takes it: the C5.1
     linear mode defines s(t) only as a separation, and reflecting it to the
     far side would be a convention no one has stated."""
     s = max(s, 0.0)
@@ -186,6 +189,108 @@ RHO_CEILING = 1e3
 VBM_TOL_DEFAULT = 1e-3
 VBM_RELTOL_DEFAULT = 0.0
 
+# The N-lens finite-source shortcut (review 8.6.43; mulensing.md, "N-lens
+# finite source: the hexadecapole shortcut").  Inside the far-field radius
+# an epoch takes the Gould (2008) hexadecapole value, built from 13 point-
+# source MultiMag0 calls, instead of MultiMag2 when all three hold, with
+# goal = max(Tol, RelTol * A0) -- VBM's own stopping rule, so the shortcut
+# answers to the accuracy the event asked for (`vbm_tol` / `vbm_reltol`):
+#   |quadrupole term|   <= goal
+#   |hexadecapole term| <= HEXADECAPOLE_HEX_FRACTION * goal
+#   every caustic       >= HEXADECAPOLE_CAUSTIC_CLEARANCE * rho from the
+#                          source center, beyond the caustic's own sampling
+#                          step (caustic_table)
+# The first says the whole finite-source correction is no larger than the
+# accuracy MultiMag2 is asked for; the second that the series is
+# converging; the third that no caustic -- the only singularities of the
+# point-source magnification, so what bounds the expansion's radius of
+# convergence -- lies where the 13 samples could straddle or miss it.
+HEXADECAPOLE_HEX_FRACTION = 0.1
+HEXADECAPOLE_CAUSTIC_CLEARANCE = 3.0
+# The 12 off-center sample points of Gould (2008) sec. 2, in units of rho:
+# 4 at rho/2 on the axes, 4 at rho on the axes, 4 at rho on the diagonals.
+_HEX_OFFSETS = np.array(
+    [(0.5 * np.cos(a), 0.5 * np.sin(a)) for a in np.arange(4) * np.pi / 2]
+    + [(np.cos(a), np.sin(a)) for a in np.arange(4) * np.pi / 2]
+    + [(np.cos(a), np.sin(a)) for a in np.arange(4) * np.pi / 2 + np.pi / 4]
+)
+_HEX_OFFSETS_LIST = _HEX_OFFSETS.tolist()
+
+
+def _hexadecapole(f0, samples, m1, m2, goal):
+    """Gould's (2008) disk average of a smooth f from its center value
+    ``f0`` and the 12 ``samples`` at ``_HEX_OFFSETS``: the ring-average
+    coefficients ``a2r = A2 rho^2`` and ``a4r = A4 rho^4`` from the rho/2
+    and rho rings (the axis/diagonal pair cancels the cos(4 theta)
+    harmonic), weighted by the disk moments ``m1 = <r^2>``,
+    ``m2 = <r^4>`` (``ld_disk_moments``).  Returns ``(value, ok)``, ok the
+    first two acceptance conditions (module comment) -- False for a NaN."""
+    half = float(samples[0:4].mean()) - f0
+    plus = float(samples[4:8].mean()) - f0
+    cross = float(samples[8:12].mean()) - f0
+    a2r = (16.0 * half - plus) / 3.0
+    a4r = 0.5 * (plus + cross) - a2r
+    quad = a2r * m1
+    hexa = a4r * m2
+    ok = abs(quad) <= goal and abs(hexa) <= HEXADECAPOLE_HEX_FRACTION * goal
+    return f0 + quad + hexa, ok
+
+
+def ld_disk_moments(a1, a2=0.0):
+    """Surface-brightness-weighted ``<r^2>`` and ``<r^4>`` over the source
+    disk (r in units of rho) for VBM's limb-darkening profile
+    ``I(mu) = 1 - a1 (1 - mu) - a2 (1 - mu)^2``, ``mu = sqrt(1 - r^2)``
+    (LDlinear is ``a2 = 0``).  The disk average of a magnification whose
+    ring average at radius ``r rho`` is ``A0 + a2r r^2 + a4r r^4`` is
+    ``A0 + a2r <r^2> + a4r <r^4>``: 1/2 and 1/3 for a uniform disk, and
+    Gould's (2008) factors (1 - Gamma/5)/2 and (1 - 11 Gamma/35)/3 for the
+    linear law, ``Gamma = 2 a1 / (3 - a1)`` (pinned in
+    tests/test_vbm_hexadecapole.py).  Exact: written in mu, with
+    ``d(r^2) = -2 mu dmu``, every integrand is a polynomial."""
+    P = np.polynomial.Polynomial
+    one_minus_mu = P([1.0, -1.0])
+    intensity = 1.0 - a1 * one_minus_mu - a2 * one_minus_mu**2
+    two_mu = P([0.0, 2.0])
+    r2 = P([1.0, 0.0, -1.0])  # r^2 = 1 - mu^2
+
+    def disk(poly):
+        f = (poly * two_mu).integ()
+        return f(1.0) - f(0.0)
+
+    norm = disk(intensity)
+    return disk(intensity * r2) / norm, disk(intensity * r2 * r2) / norm
+
+
+def caustic_table(curves):
+    """VBM ``Multicaustics()`` curves as flat vertex arrays ``(cx, cy, h)``,
+    ``h`` the largest step between adjacent vertices of the vertex's own
+    curve.  The true curve between two samples lies within about one step
+    of either, so ``hypot(x - cx, y - cy) - h`` bounds the distance from
+    (x, y) to the caustic from below.  VBM samples the critical curves at
+    uniform phase, so a tiny caustic is sampled as finely as a large one is
+    coarsely -- hence a step per curve, not one global step."""
+    xs, ys, hs = [], [], []
+    for curve in curves:
+        cx = np.asarray(curve[0], dtype=float)
+        cy = np.asarray(curve[1], dtype=float)
+        if cx.size < 2:
+            raise RuntimeError(
+                "VBMicrolensing Multicaustics() returned a caustic curve "
+                f"of {cx.size} point(s); the hexadecapole guard needs "
+                "sampled curves (op.caustic_table)."
+            )
+        xs.append(cx)
+        ys.append(cy)
+        hs.append(
+            np.full(cx.size, float(np.max(np.hypot(np.diff(cx), np.diff(cy)))))
+        )
+    if not xs:
+        raise RuntimeError(
+            "VBMicrolensing Multicaustics() returned no caustic for an "
+            "N-lens geometry, which always has at least one."
+        )
+    return np.concatenate(xs), np.concatenate(ys), np.concatenate(hs)
+
 
 def _safe_rho(value):
     """Floor the source radius at physics.RHO_FLOOR.
@@ -307,12 +412,12 @@ def _build_binary_model(
     Param vector: [t_0, u_0, t_E, pi_E_N, pi_E_E] + optional [rho] + [s, q, alpha_deg]
     + optional [ds_dt, dalpha_dt] (with ``orbital_motion=True``; MulensModel's
     LINEAR lens-motion branch, both rates per year and dalpha_dt in deg/yr,
-    anchored at the ``t_0_kep`` given here -- EXOZIPPy passes t0_par, C24/5d).
+    anchored at the ``t_0_kep`` given here -- EXOZIPPy passes t0_par, C5.1/5d).
     Extra trailing elements (u1) are ignored by the builder; LD is applied in perform().
 
     Only the LINEAR branch is ever requested: MulensModel's keplerian lens
     motion contradicts its own linear mode by a sign (conventions.md
-    section 6) and is not used as a reference for anything.
+    Disagreements section) and is not used as a reference for anything.
     """
     mm_params = _base_mm_params(p)
     idx = 5
@@ -415,14 +520,12 @@ class _MagOpBase(Op):
             # exactly how the point-source-binary "VBBL" bug stayed hidden).
             if not self._warned:
                 self._warned = True
-                warnings.warn(
+                logger.warning(
                     f"{type(self).__name__}: MulensModel raised "
                     f"{type(exc).__name__}: {exc} -- returning NaN "
                     "magnifications (logp = -inf) for this proposal. "
                     "If this repeats for every proposal the backend is "
-                    "misconfigured, not merely exploring bad parameters.",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    "misconfigured, not merely exploring bad parameters."
                 )
             A = np.full(len(times_np), np.nan)
         outputs[0][0] = np.asarray(A)
@@ -502,7 +605,7 @@ class BinaryLensMagOp(_MagOpBase):
             if t_0_kep is None:
                 raise ValueError(
                     "BinaryLensMagOp(orbital_motion=True) needs t_0_kep "
-                    "(EXOZIPPy passes t0_par; C24/5d -- one anchor for the "
+                    "(EXOZIPPy passes t0_par; C5.1/5d -- one anchor for the "
                     "orbital and parallax terms)."
                 )
             # functools.partial of a module-level function stays picklable
@@ -553,9 +656,9 @@ class VBMDirectMagOp(Op):
     whatever its band's LD law (MulensEvent.get_magnification_op).  It is also
     the only backend here that carries a quadratic law for a point lens
     (MulensModel's ``set_limb_coeff_u`` and its Yoo04 B0/B1 formalism are
-    linear-only).  ESPLMag2's accuracy against a direct disk integration, and
-    its one weak spot (u -> 0, where its error grows and it returns NaN at
-    u == 0 exactly), are in mulensing.md, the LD-law section.
+    linear-only).  ESPLMag2's accuracy against a direct disk integration, its
+    limb-crossing excursion, and the u -> 0 error VBMicrolensing 5.7 fixed
+    (NaN at u == 0 before it), are in mulensing.md, the LD-law section.
 
     ``quadratic_ld`` selects VBM's LDquadratic profile and reads u2 from the
     tail of the param vector.  At u2 = 0 that profile reproduces LDlinear to
@@ -564,7 +667,7 @@ class VBMDirectMagOp(Op):
     parameter safe to key on the band's declared law rather than on a config
     flag of its own.
 
-    ``astrometry=True`` (review 8.10.1 stage 2; conventions.md C30) adds two
+    ``astrometry=True`` (review 8.10.1 stage 2; conventions.md C6.2) adds two
     outputs: the astrometric centroid SHIFT of the images relative to the
     source, ``(dtau, dbeta)`` in Einstein radii on the TRAJECTORY frame's
     ``(tau_hat, beta_hat)`` axes -- the same pair ``MulensEvent.get_trajectory``
@@ -642,7 +745,7 @@ class VBMDirectMagOp(Op):
         self.bandpass = (
             bandpass  # None = no LD; str = u1 (then u2) at the param tail
         )
-        # Lens orbital motion (C24, review 8.6.8 5c): two extra dmatrix
+        # Lens orbital motion (C5.1, review 8.6.8 5c): two extra dmatrix
         # inputs carry the PER-EPOCH geometry of EVERY companion -- S [r_E]
         # and ALPHA [DEG], shape (n_companions, n_epochs), row j companion j
         # (review 8.6.33) -- built in the graph by
@@ -651,7 +754,7 @@ class VBMDirectMagOp(Op):
         # entries (the t0_par values), so the layout and _param_labels are
         # unchanged.
         self.orbital_motion = bool(orbital_motion)
-        # Source orbital motion -- xallarap (C25, review 8.6.9): two more
+        # Source orbital motion -- xallarap (C5.2, review 8.6.9): two more
         # dvector inputs carry the PER-EPOCH trajectory shift (dtau_t,
         # du_t) built by MulensEvent._source_offset_series, added to (tau, u)
         # after the parallax terms -- the source's own offset enters at
@@ -683,6 +786,12 @@ class VBMDirectMagOp(Op):
         # copy-on-write copy, so per-instance scratch state is never shared.
         self._vbm = self._build_vbm()
         self._delta_cache = {}
+        # The hexadecapole shortcut's per-call state (_multi_epoch): the
+        # limb-darkened disk moments, set in _magnify, and the current N-lens
+        # geometry's caustics, computed on first need and dropped by
+        # _set_geometry.
+        self._hex_moments = None
+        self._caustics = None
         # Warn-once flags, mirroring _MagOpBase._warned.  TWO of them, because
         # the two failure modes have different fixes and must not silence each
         # other: `_warned` covers a non-finite parameter vector reaching
@@ -737,6 +846,7 @@ class VBMDirectMagOp(Op):
         state = self.__dict__.copy()
         del state["_vbm"]
         state["_delta_cache"] = {}
+        state["_caustics"] = None
         return state
 
     def __setstate__(self, state):
@@ -792,12 +902,24 @@ class VBMDirectMagOp(Op):
         binary path it routes every far epoch to BinaryMag0 before
         BinaryMag2's (new) shortcut is ever consulted, so the 5.5 -> 5.6
         upgrade does not move a far-field magnification.
+
+        Inside that radius an N-lens epoch is ``_multi_epoch``'s: the
+        Gould (2008) hexadecapole where it is accurate to the requested
+        goal and no caustic is within 3 rho, MultiMag2 elsewhere (review
+        8.6.43) -- because a tight pair inflates R_inf to ~1/s and MultiMag2
+        is slow and wrong on such a geometry far from its caustics.
         """
         vbm = self._vbm
         vbm.a1 = 0.0 if u1 is None else u1
         if self.quadratic_ld:
             vbm.a2 = 0.0 if u2 is None else u2
         astro = self.astrometry
+        if self.n_companions >= 2 and self.use_rho:
+            # The disk moments the hexadecapole shortcut weights its terms
+            # with (_multi_epoch), for this call's limb darkening.
+            self._hex_moments = ld_disk_moments(
+                vbm.a1, vbm.a2 if self.quadratic_ld else 0.0
+            )
 
         if self.n_companions == 0:
             return self._single_lens(x, y, rho)
@@ -911,8 +1033,8 @@ class VBMDirectMagOp(Op):
             return self._magnify_geometry(
                 *merge_lens_groups(pos, m, groups), x, y, rho
             )
-        vbm.SetLensGeometry(np.column_stack([pos, m]).ravel().tolist())
-        mag2, mag0 = vbm.MultiMag2, vbm.MultiMag0
+        self._set_geometry(pos, m)
+        mag0 = vbm.MultiMag0
         if not self.use_rho:
             if not astro:
                 return np.array(
@@ -923,26 +1045,12 @@ class VBMDirectMagOp(Op):
             )
         r_inf = max(s + 1.0 / s for (s, _, _) in companions) + 2.0
         far = (x * x + y * y) > (r_inf + 2.0 * rho) ** 2
-        if not astro:
-            return np.array(
-                [
-                    mag0(xi, yi) if isfar else mag2(xi, yi, rho)
-                    for xi, yi, isfar in zip(
-                        x.tolist(), y.tolist(), far.tolist()
-                    )
-                ]
-            )
-        return self._collect(
-            [
-                (mag0, (xi, yi)) if isfar else (mag2, (xi, yi, rho))
-                for xi, yi, isfar in zip(x.tolist(), y.tolist(), far.tolist())
-            ]
-        )
+        return self._multi_lens(x, y, rho, far)
 
     def _magnify_moving(self, companions, m, x, y, rho):
         """N-lens magnification with PER-EPOCH geometry (review 8.6.33).
 
-        The lens layout of the static N-lens path (C15: companion j at
+        The lens layout of the static N-lens path (C4.4: companion j at
         s_j (cos alpha_j, -sin alpha_j) from the primary, shifted to the
         center of mass with the static mass fractions ``m``), rebuilt and
         handed to SetLensGeometry at every epoch, because any companion's
@@ -991,24 +1099,25 @@ class VBMDirectMagOp(Op):
                 else:
                     A[i] = out[0]
                 continue
-            vbm.SetLensGeometry(np.column_stack([p_com, m]).ravel().tolist())
+            self._set_geometry(p_com, m)
             if not self.use_rho:
                 A[i] = vbm.MultiMag0(xi, yi)
-            else:
-                r_inf = (
-                    max(
-                        float(S[j][i]) + 1.0 / float(S[j][i])
-                        for j in range(self.n_companions)
-                    )
-                    + 2.0
+                if self.astrometry:
+                    cx[i] = vbm.astrox1
+                    cy[i] = vbm.astrox2
+                continue
+            r_inf = (
+                max(
+                    float(S[j][i]) + 1.0 / float(S[j][i])
+                    for j in range(self.n_companions)
                 )
-                if xi * xi + yi * yi > (r_inf + 2.0 * rho) ** 2:
-                    A[i] = vbm.MultiMag0(xi, yi)
-                else:
-                    A[i] = vbm.MultiMag2(xi, yi, rho)
+                + 2.0
+            )
+            isfar = xi * xi + yi * yi > (r_inf + 2.0 * rho) ** 2
             if self.astrometry:
-                cx[i] = vbm.astrox1
-                cy[i] = vbm.astrox2
+                A[i], cx[i], cy[i] = self._multi_epoch(xi, yi, rho, isfar)
+            else:
+                A[i] = self._multi_epoch(xi, yi, rho, isfar)
         if not self.astrometry:
             return A
         return A, cx, cy
@@ -1034,7 +1143,7 @@ class VBMDirectMagOp(Op):
             A = (u2sq + 2.0) / np.sqrt(u2sq * (u2sq + 4.0))
             if not astro:
                 return A
-            # The centroid's distance from the lens, closed form (C30);
+            # The centroid's distance from the lens, closed form (C6.1);
             # projected radially below.
             c_rad = u * (u2sq + 3.0) / (u2sq + 2.0)
         else:
@@ -1129,24 +1238,103 @@ class VBMDirectMagOp(Op):
                 com[0] + ax * ex - ay * ey,
                 com[1] + ax * ey + ay * ex,
             )
-        vbm.SetLensGeometry(np.column_stack([pos, m]).ravel().tolist())
+        self._set_geometry(pos, m)
         if self.use_rho:
             sep = np.hypot(*(pos[1:] - pos[0]).T)
             r_inf = float(np.max(sep + 1.0 / sep)) + 2.0
             far = (x * x + y * y) > (r_inf + 2.0 * rho) ** 2
         else:
             far = np.ones(np.shape(x), dtype=bool)
-        calls = [
-            (
-                (vbm.MultiMag0, (xi, yi))
-                if isfar
-                else (vbm.MultiMag2, (xi, yi, rho))
+        return self._multi_lens(x, y, rho, far)
+
+    def _set_geometry(self, pos, m):
+        """Hand VBM an N-lens geometry (positions ``pos`` (n, 2) in the
+        trajectory frame, mass fractions ``m``) and drop the previous one's
+        caustics, which the hexadecapole guard computes lazily."""
+        self._vbm.SetLensGeometry(np.column_stack([pos, m]).ravel().tolist())
+        self._caustics = None
+
+    def _multi_lens(self, x, y, rho, far):
+        """N-lens magnification on the current geometry at every (x, y),
+        one ``_multi_epoch`` per epoch (``far``: the far-field guard).
+        Returns A, or ``(A, cx, cy)`` with astrometry."""
+        n = int(np.size(x))
+        A = np.empty(n)
+        if not self.astrometry:
+            for i, (xi, yi, isfar) in enumerate(
+                zip(x.tolist(), y.tolist(), far.tolist())
+            ):
+                A[i] = self._multi_epoch(xi, yi, rho, isfar)
+            return A
+        cx, cy = np.empty(n), np.empty(n)
+        for i, (xi, yi, isfar) in enumerate(
+            zip(x.tolist(), y.tolist(), far.tolist())
+        ):
+            A[i], cx[i], cy[i] = self._multi_epoch(xi, yi, rho, isfar)
+        return A, cx, cy
+
+    def _multi_epoch(self, xi, yi, rho, isfar):
+        """One finite-source epoch on the current N-lens geometry (review
+        8.6.43): MultiMag0 beyond the far-field radius (``isfar``); inside
+        it the Gould (2008) hexadecapole from 13 point-source MultiMag0
+        calls where the module's acceptance rule holds (HEXADECAPOLE_*
+        above; mulensing.md, "N-lens finite source: the hexadecapole
+        shortcut"); MultiMag2 everywhere else.  Returns A, or
+        ``(A, cx, cy)`` with astrometry: the hexadecapole centroid is the
+        same expansion of the flux-weighted centroid ``A c`` divided by the
+        expanded A, its convergence tested on the shift ``A (c - p)``
+        (p the sample's source position), which is what the data see.
+
+        Why MultiMag2 is not simply called: a tight pair inflates the
+        far-field radius ``max(s + 1/s) + 2`` to tens of Einstein radii, and
+        inside it MultiMag2 on such a geometry is slow and wrong where
+        nothing is happening -- OGLE-2013-BLG-0341's close seeds (the
+        stellar pair at s ~ 0.03) sent epochs 25-28 theta_E from every
+        caustic to it at 140-290 s each, for A = 0.99-1.34 where the
+        point-source value is 1.000004."""
+        vbm = self._vbm
+        astro = self.astrometry
+        mag0 = vbm.MultiMag0
+        a0 = mag0(xi, yi)
+        if isfar:
+            return (a0, vbm.astrox1, vbm.astrox2) if astro else a0
+        n_s = len(_HEX_OFFSETS)
+        samp = np.empty(n_s)
+        if astro:
+            c0x, c0y = vbm.astrox1, vbm.astrox2
+            scx, scy = np.empty(n_s), np.empty(n_s)
+            px = xi + rho * _HEX_OFFSETS[:, 0]
+            py = yi + rho * _HEX_OFFSETS[:, 1]
+        for k, (ox, oy) in enumerate(_HEX_OFFSETS_LIST):
+            samp[k] = mag0(xi + rho * ox, yi + rho * oy)
+            if astro:
+                scx[k], scy[k] = vbm.astrox1, vbm.astrox2
+        m1, m2 = self._hex_moments
+        goal = max(vbm.Tol, vbm.RelTol * a0)
+        a_fs, ok = _hexadecapole(a0, samp, m1, m2, goal)
+        if astro and ok:
+            ok = (
+                _hexadecapole(
+                    a0 * (c0x - xi), samp * (scx - px), m1, m2, goal
+                )[1]
+                and _hexadecapole(
+                    a0 * (c0y - yi), samp * (scy - py), m1, m2, goal
+                )[1]
             )
-            for xi, yi, isfar in zip(x.tolist(), y.tolist(), far.tolist())
-        ]
-        if not astro:
-            return np.array([fn(*args) for fn, args in calls])
-        return self._collect(calls)
+        if ok:
+            if self._caustics is None:
+                self._caustics = caustic_table(vbm.Multicaustics())
+            ccx, ccy, step = self._caustics
+            clearance = float(np.min(np.hypot(ccx - xi, ccy - yi) - step))
+            ok = clearance >= HEXADECAPOLE_CAUSTIC_CLEARANCE * rho
+        if ok:
+            if not astro:
+                return a_fs
+            nx = _hexadecapole(a0 * c0x, samp * scx, m1, m2, goal)[0]
+            ny = _hexadecapole(a0 * c0y, samp * scy, m1, m2, goal)[0]
+            return a_fs, nx / a_fs, ny / a_fs
+        a = vbm.MultiMag2(xi, yi, rho)
+        return (a, vbm.astrox1, vbm.astrox2) if astro else a
 
     def _collect(self, calls):
         """Run one VBM call per epoch and read the astrox pair after EACH
@@ -1188,14 +1376,12 @@ class VBMDirectMagOp(Op):
             # Op's inputs are pre-validated.
             if not self._warned_backend:
                 self._warned_backend = True
-                warnings.warn(
+                logger.warning(
                     f"{type(self).__name__}: VBMicrolensing raised "
                     f"{type(exc).__name__}: {exc} -- returning NaN "
                     "magnifications (logp = -inf) for this proposal. "
                     "If this repeats for every proposal the backend is "
-                    "misconfigured, not merely exploring bad parameters.",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    "misconfigured, not merely exploring bad parameters."
                 )
             res = self._nan_out(len(times_np))
         if self.astrometry:
@@ -1250,13 +1436,11 @@ class VBMDirectMagOp(Op):
         ):
             if not self._warned:
                 self._warned = True
-                warnings.warn(
+                logger.warning(
                     f"{type(self).__name__}: non-finite per-epoch orbital-"
                     "motion geometry (s_t/alpha_t) -- returning NaN "
                     "magnifications (logp = -inf) for this proposal.  "
-                    f"{_MM_NAN_ADVICE}",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    f"{_MM_NAN_ADVICE}"
                 )
             return self._nan_out(len(times_np))
         bad = ~np.isfinite(np.asarray(p, dtype=float))
@@ -1269,14 +1453,12 @@ class VBMDirectMagOp(Op):
                     f" = {float(p[i])!r}"
                     for i in np.flatnonzero(bad)
                 )
-                warnings.warn(
+                logger.warning(
                     f"{type(self).__name__}: non-finite magnification "
                     f"parameter(s) {named} -- returning NaN magnifications "
                     "(logp = -inf) for this proposal.  If this repeats for "
                     "every proposal the model is misconfigured, not merely "
-                    f"exploring bad parameters.  {_MM_NAN_ADVICE}",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    f"exploring bad parameters.  {_MM_NAN_ADVICE}"
                 )
             return self._nan_out(len(times_np))
 
@@ -1303,16 +1485,14 @@ class VBMDirectMagOp(Op):
         if base["t_E"] < T_E_FLOOR or rho > RHO_CEILING:
             if not self._warned:
                 self._warned = True
-                warnings.warn(
+                logger.warning(
                     f"{type(self).__name__}: degenerate event (t_E = "
                     f"{base['t_E']!r} d, rho = {rho!r}) -- theta_E has "
                     "collapsed (the source at or inside the lens distance); "
                     "returning NaN magnifications (logp = -inf) for this "
                     "proposal without calling the kernel.  If this repeats "
                     "for every proposal the model is misconfigured, not "
-                    f"merely exploring bad parameters.  {_MM_NAN_ADVICE}",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    f"merely exploring bad parameters.  {_MM_NAN_ADVICE}"
                 )
             return self._nan_out(len(times_np))
         companions = []
@@ -1360,7 +1540,7 @@ class VBMDirectMagOp(Op):
 
         if source_series is not None:
             # Xallarap: the source's own per-epoch trajectory shift, at
-            # exactly the slot the parallax terms occupy (C25).
+            # exactly the slot the parallax terms occupy (C5.2).
             tau = tau + np.asarray(source_series[0], dtype=float)
             u = u + np.asarray(source_series[1], dtype=float)
 

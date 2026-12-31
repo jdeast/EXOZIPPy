@@ -37,8 +37,11 @@ from exozippy.config import (
     PRECEDENCE_DERIVED_DATA,
     PRECEDENCE_DERIVED_MIXED,
     PRECEDENCE_MULENS_LENS_DISTANCE,
-    PRECEDENCE_MULENS_SOURCE_DISTANCE,
+    PRECEDENCE_MULENS_LENS_MASS,
+    PRECEDENCE_MULENS_LENS_PM,
+    PRECEDENCE_MULENS_SOURCE,
     user_entry,
+    user_start_value,
 )
 from exozippy.constants import DAYS_PER_YEAR
 from exozippy.corner_utils import (
@@ -74,7 +77,7 @@ from .physics import (
 logger = logging.getLogger(__name__)
 
 # Central-difference step (days) for the Earth's velocity at t0_par, which
-# spans the Skowron frame (conventions.md C5).  A CONVENTION, not a numerical
+# spans the Skowron frame (conventions.md C2.2).  A CONVENTION, not a numerical
 # detail: the velocity cancels exactly in u(t) but sets the reported t_E and
 # the direction of pi_E, so a (t_0, u_0) is comparable across codes only in
 # a frame built with the same step.  (omega h)^2/6 = 1.2e-7 relative here;
@@ -255,13 +258,13 @@ class MulensEvent(Component):
                 f"'mulensmodel', got '{self.backend}'."
             )
 
-        # Source orbital motion -- xallarap (C25), PER SOURCE (review 8.6.9,
+        # Source orbital motion -- xallarap (C5.2), PER SOURCE (review 8.6.9,
         # the source twin of 8.6.33): each source entry's `orbit:` names the
         # orbit it moves on, exactly as a lens companion's does; a source
         # without one is static beside moving ones.  The orbit's `type:` says
         # HOW it moves, and only keplerian is offered: a linear source drift
         # is degenerate with (t_E, t_0, u_0, alpha) in the light curve alone
-        # (C25) -- physics, not plumbing.  A source sits ALONE on one side of
+        # (C5.2) -- physics, not plumbing.  A source sits ALONE on one side of
         # its orbit; on the primary side its offset is the orbit's primary
         # track, a1 = a m_companion / m_total, on the companion side the
         # opposite track, a2 = -a m_primary / m_total (source_offset_from_
@@ -297,7 +300,7 @@ class MulensEvent(Component):
                     "quadratic) xallarap is deliberately not offered: a "
                     "low-order source drift is exactly degenerate with "
                     "(t_E, t_0, u_0, alpha) in the light curve alone "
-                    "(conventions.md C25).  Use a keplerian source orbit."
+                    "(conventions.md C5.2).  Use a keplerian source orbit."
                 )
             body = tuple(self.source_bodies[j])
             p_grp = [tuple(b) for b in prim[o]]
@@ -368,18 +371,18 @@ class MulensEvent(Component):
                     "systems."
                 )
 
+        # The provisional frame constants, before ANY stage-1 code runs
+        # (see _register_provisional_frame) -- last, once the event config
+        # has passed every check above.
+        self._register_provisional_frame()
+
     def _resolve_t0_par(self, event_config, config_manager):
         """t0_par from the mulensevent block, the source.0.t_0 seed, or the
         historical fallback.  MulensInstrument re-resolves the final value
         at stage 1 (the peak finder's seeds arrive after this snapshot)."""
         if "t0_par" in event_config:
             return float(event_config["t0_par"])
-        entry = user_entry(config_manager.user_params, "source.0.t_0")
-        val = None if entry is None else entry.get("initval")
-        # List-valued initval (P4 multi-seed sampling): t0_par is just a
-        # numeric reference epoch, not a per-seed value, so use seed 0.
-        if isinstance(val, (list, tuple)):
-            val = val[0]
+        val = user_start_value(config_manager.user_params, "source.0.t_0")
         return float(val) if val is not None else 2450000.0
 
     @property
@@ -556,7 +559,7 @@ class MulensEvent(Component):
         source's (review 8.10.4), or None.
 
         The light curve fixes the lens-minus-source separation at every
-        instant (C9), so a lens star's ``ra``/``dec`` at the astrometric
+        instant (C3.2), so a lens star's ``ra``/``dec`` at the astrometric
         reference epoch are not free: they are the primary source's plus
         ``mulensevent.lens_offset_e/n``.  The flip happens exactly where
         that position is MEASURED -- the lens star is the target of a
@@ -642,7 +645,7 @@ class MulensEvent(Component):
 
     def host_offset(self, system):
         """The luminous primary's offset from the lens center of mass, on
-        C9's ``(tau_hat, beta_hat)`` axes in Einstein radii (C12/C15), from
+        C3.2's ``(tau_hat, beta_hat)`` axes in Einstein radii (C4.1/C4.4), from
         the companion geometry at t0_par: ``(0, 0)`` for a single lens.
         The tensor twin of the ``binary`` expression of
         ``lens_offset_e/n``; both call ``physics.host_offset_from_com``."""
@@ -912,7 +915,8 @@ class MulensEvent(Component):
                             )
             if reason is not None:
                 logger.warning(
-                    f"mulensevent: fitthetae is set but {reason}; ignoring it."
+                    f"[mulensevent] fitthetae is set but {reason}, so it is "
+                    f"IGNORED; remove it from the mulensevent block."
                 )
                 fitthetae = False
         self._fitthetae = fitthetae
@@ -1043,24 +1047,48 @@ class MulensEvent(Component):
         # Inject event-level physical hints for the body stars.
         l_type, l_idx = self._primary_lens()
 
-        # PRECEDENCE_MULENS_LENS_DISTANCE overrides the 10 pc defaults.yaml
-        # default (PRECEDENCE_DEFAULT) but yields to any value the
-        # relaxation engine derives from pi_rel + d_S
-        # (PRECEDENCE_MULENS_SOURCE_DISTANCE).  That ordering is what breaks
-        # the d_L <-> parallax cycle; see the constants' comment in
-        # config.py.
+        # SOURCE BEFORE LENS (JDE 2026-11-08: "in general, we should know
+        # the source properties better than the lens properties").  Every
+        # source-side guess -- its distance (MULENS_SOURCE) and radius
+        # (MULENS_SOURCE_RADIUS, a decision level), its
+        # galactic-model proper motion and mass (DERIVED_DATA) -- outranks
+        # every lens-side one, and among the lens guesses the mass
+        # (MULENS_LENS_MASS) outranks the proper motion (MULENS_LENS_PM),
+        # which outranks the distance (MULENS_LENS_DISTANCE).  So seeded
+        # observables are absorbed by the lens the way a microlenser reads
+        # them: rho over the source's angular radius is theta_E, theta_E at
+        # the guessed mass is pi_rel (the lens distance), a stated pi_E
+        # moves the mass too (M = theta_E / (kappa pi_E)), and t_E is then
+        # the lens proper motion (theta_E / t_E) about the source's; with
+        # no theta_E (no rho), the proper motion keeps the galactic model's
+        # mu_rel and t_E sets theta_E through the lens distance.  Before,
+        # the lens mass guess sat at DERIVED_DATA above everything: with
+        # pi_E stated that fixed theta_E and the distance, and the source
+        # radius absorbed rho (OGLE-2011-BLG-0975 seeded with its published
+        # t_E/pi_E/rho: a lens at 54 pc, a source of 34.6 Rsun).  All of
+        # these beat the 10 pc / unit-mass defaults.yaml backstops and yield
+        # to the user.  config.md, "the precedence ladder".
         self.config_manager.add_hint(
             f"star.{l_idx}.distance",
             4000.0,
             rank=PRECEDENCE_MULENS_LENS_DISTANCE,
         )
         self.config_manager.add_scale_hint(f"star.{l_idx}.distance", 5.0)
-        self.config_manager.add_hint(f"star.{l_idx}.logmass", -0.5)
+        self.config_manager.add_hint(
+            f"star.{l_idx}.logmass", -0.5, rank=PRECEDENCE_MULENS_LENS_MASS
+        )
         self.config_manager.add_scale_hint(f"star.{l_idx}.logmass", 0.001)
         self.config_manager.add_scale_hint(f"star.{l_idx}.pm_ra", 3.0)
         self.config_manager.add_scale_hint(f"star.{l_idx}.pm_dec", 3.0)
         self.config_manager.add_scale_hint(f"star.{l_idx}.rv", 1e5)
-        self._seed_expected_pm(pm_expected, l_idx, "thin_disk", 4000.0, system)
+        self._seed_expected_pm(
+            pm_expected,
+            l_idx,
+            "thin_disk",
+            4000.0,
+            system,
+            PRECEDENCE_MULENS_LENS_PM,
+        )
 
         # Every source body gets the same bulge-source seeding: each source
         # star's distance and pm still get their own start (the secondary's
@@ -1069,15 +1097,35 @@ class MulensEvent(Component):
             self.config_manager.add_hint(
                 f"star.{s_idx}.distance",
                 8000.0,
-                rank=PRECEDENCE_MULENS_SOURCE_DISTANCE,
+                rank=PRECEDENCE_MULENS_SOURCE,
             )
+            # The source radius decides at MULENS_SOURCE_RADIUS (below the
+            # source distance, above every lens guess) whatever seeds it
+            # (a defaults.yaml 1 Rsun, or a higher hint), so a rho seed is
+            # absorbed by theta_E -- the lens -- not by the source.  Only
+            # for a FINITE source: a point source's model reads no rho, so
+            # a rho in its params file (KMT-2018-BLG-0087's 3.3e-6, an
+            # unmeasured MMEXOFAST leftover) must not set theta_E -- at 1
+            # Rsun it asked for theta_E = 177 mas and no lens could absorb
+            # it.  There the radius stays an ordinary default.
+            if self.finite_source:
+                self.config_manager.declare_decision_level(
+                    f"star.{s_idx}.radius", "MULENS_SOURCE_RADIUS"
+                )
             self.config_manager.add_scale_hint(f"star.{s_idx}.distance", 5.0)
             self.config_manager.add_hint(f"star.{s_idx}.logmass", -0.5)
             self.config_manager.add_scale_hint(f"star.{s_idx}.logmass", 0.3)
             self.config_manager.add_scale_hint(f"star.{s_idx}.pm_ra", 3.0)
             self.config_manager.add_scale_hint(f"star.{s_idx}.pm_dec", 3.0)
             self.config_manager.add_scale_hint(f"star.{s_idx}.rv", 1e5)
-            self._seed_expected_pm(pm_expected, s_idx, "bulge", 8000.0, system)
+            self._seed_expected_pm(
+                pm_expected,
+                s_idx,
+                "bulge",
+                8000.0,
+                system,
+                PRECEDENCE_DERIVED_DATA,
+            )
 
         self._declare_companion_mass_backed(system)
 
@@ -1123,16 +1171,30 @@ class MulensEvent(Component):
 
         cm = self.config_manager
         planet = getattr(system, "planet", None)
-        for c_type, c_idx in self.lens_bodies[1:]:
-            if c_type == "star":
-                cm.declare_likelihood_backed(f"star.{c_idx}.logmass")
-                continue
-            if c_type != "planet":
+        for j, (c_type, c_idx) in enumerate(self.lens_bodies[1:], start=1):
+            # A STATED q (the user's, or a seeder's) already says what the
+            # caustic measures, and the companion's mass then follows the
+            # host's through it.  Backing the companion's defaults.yaml
+            # mass coordinate anyway fixes it ABOVE the host's mass guess
+            # (MULENS_LENS_MASS, JDE 2026-11-08: the lens absorbs), so it
+            # is fixed before the stated q can determine it.  For a planet
+            # the backed log_q is not the stated lens q (q is M_p / M_host,
+            # log_q only reaches it through both masses): log_q = -3 was
+            # fixed beside a user q of 1.9e-5 (KMT-2019-BLG-1806), and the
+            # host's mass, the one seed left to reconcile two proportional
+            # statements, went to zero.  For a stellar companion the backed
+            # logmass set the HOST's mass through q instead.
+            if c_type not in ("star", "planet"):
                 raise ValueError(
                     f"mulensevent: lens companion '{c_type}.{c_idx}' is "
                     "neither a star nor a planet, so its mass coordinate is "
                     "unknown."
                 )
+            if self._companion_q_stated(j):
+                continue
+            if c_type == "star":
+                cm.declare_likelihood_backed(f"star.{c_idx}.logmass")
+                continue
             if planet is None:
                 raise RuntimeError(
                     f"mulensevent: lens companion planet.{c_idx} names a "
@@ -1148,6 +1210,26 @@ class MulensEvent(Component):
                 coord = "mass"
             cm.declare_likelihood_backed(f"planet.{c_idx}.{coord}")
 
+    def _companion_q_stated(self, j):
+        """Whether lens element `j`'s mass ratio has a stated start: a user
+        value (an ``initval`` or ``mu``, or a link to either, under the
+        element's index or name spelling) or a seeder's set.  The broadcast
+        ``lens.q`` is not read: element 0's q is the primary's 1 by
+        construction, so a broadcast states nothing about a companion."""
+        cm = self.config_manager
+        name = self.config_manager.system_config["lens"][j].get("name")
+        keys = [f"lens.{j}.q"] + ([f"lens.{name}.q"] if name else [])
+        for key in keys:
+            entry = user_entry(cm.user_params, key)
+            if entry is not None and any(
+                entry.get(f) is not None for f in ("initval", "mu")
+            ):
+                return True
+            linked = cm.links.get(key, {})
+            if "initval" in linked or "mu" in linked:
+                return True
+        return f"lens.{j}.q" in cm.seeded_paths()
+
     def _galactic_pm_expectations(self, system):
         """Line of sight for the galactic-model proper-motion seeds.
 
@@ -1162,11 +1244,11 @@ class MulensEvent(Component):
         free.  That gap is what the engine used to fill by inventing a
         direction (issue #93).
 
-        THE GATE, AND WHY IT IS ONLY pi_E NOW (#93, JDE 2026-10-20).  Until
-        #93 any user pi_E_N/pi_E_E OR any user pm_ra/pm_dec (any star)
-        skipped ALL seeding, because a prior mean dropped on top of a value
-        the config implied fought it.  Measured then, under the OLD engine,
-        chi2/N at the seed, ungated vs gated:
+        THE GATES, AND WHY THERE ARE NONE NOW.  Until #93 any user
+        pi_E_N/pi_E_E OR any user pm_ra/pm_dec (any star) skipped ALL
+        seeding, because a prior mean dropped on top of a value the config
+        implied fought it.  Measured then, under the OLD engine, chi2/N at
+        the seed, ungated vs gated:
 
             ob140939 (pi_E_N/pi_E_E measured, Yee+2015)  3.04 -> 179.1 | 3.04
             ob161003 (two sources, t_E + rho each)       1.72 ->   3.9 | 1.72
@@ -1174,44 +1256,26 @@ class MulensEvent(Component):
             ob08092 (t_0/u_0/t_E only, PSPL)             1.50 ->   1.42 (kept)
 
         Under the precedence ladder (#455) a USER pm (PRECEDENCE_USER)
-        outranks this seed (PRECEDENCE_DERIVED_DATA) and is never traded
-        against it, so a seed can no longer bend a user's value.  Hence:
-        a star whose pm the user gave a VALUE (an initval or a mu; bounds
-        alone do not count) is simply not seeded (``_seed_expected_pm``),
-        and every OTHER star still is.  The gate
-        stays for pi_E alone: two seeded proper motions would fight a user
-        pi_E over the DIRECTION of mu_rel, and no distance can absorb a
-        direction -- only the magnitude goes into theta_E.
+        outranks any seed and is never traded against it, so a star whose
+        pm the user gave a VALUE (an initval or a mu; bounds alone do not
+        count) is simply not seeded (``_seed_expected_pm``), and every
+        OTHER star still is (#93, JDE 2026-10-20; ob08092 with only a user
+        star.Lens pm of (-2, -5) mas/yr: the source sits at the bulge mean,
+        the lens keeps the user's pm, mu_rel_geo PA 75.5 deg, no miss).  A
+        user Sgr-A*-relative pm (``pm_ra_sgra``) counts as setting the pm.
 
-        Re-measured 2026-10-20 under the new engine.  The metric is
-        check_user_starts (requested vs produced), with start logp as
-        context.  With the narrowed gate EVERY shipped microlensing config
-        starts BYTE-IDENTICAL to the old gate (ob08092, ob140939, ob161003,
-        ob09020, ob09020_linear, KMT-2019-BLG-1806, ob07224, ob170114,
-        OGLE_0383LD, DC2018_128, ob161045, kb180087_obj3,
-        KMT-2021-BLG-1122L): each one either sets pi_E, sets the pm of every
-        seedable star, or sets none (seeded before and after).  The one
-        that changes path is ob161003, which now seeds SourceB; the engine
-        derives SourceB's pm from the user Lens pm and the event's one
-        mu_rel (DERIVED_USER, which outranks the seed), so its start does
-        not move either.  The case the ruling is about, ob08092 with only a user
-        star.Lens pm of (-2, -5) mas/yr:
-
-                         seeded   mu_rel_geo PA  |mu_rel_geo|  logp     misses
-            old gate     none     172.8 deg     11.55         6240.48  0
-            pi_E only    Source    75.5 deg      1.05         6249.94  0
-
-        the source sits at the bulge mean, the lens keeps the user's pm, and
-        t_E is absorbed through the lens distance.  Removing the pi_E gate
-        too (seeding over a user pi_E) still delivers pi_E and leaves chi2/N
-        unchanged -- the old 179.1 blow-up does not return -- but the engine
-        then has to throw the proper motions far out to hold the direction:
-        ob08092 + pi_E (0.3, -0.1) moves the pms to ~40 mas/yr and logp
-        6240.25 -> 5880.32; KMT-2019-BLG-1806 to ~55 mas/yr and logp
-        45542.37 -> 44784.14.  That is the gate's measured reason.  A user
-        Sgr-A*-relative pm (``pm_ra_sgra``) counts as setting the pm: seeding
-        ob140939's source over its user pm_ra_sgra put both pms at ~240
-        mas/yr and logp at -320466 against -1233.58.
+        The pi_E gate outlived it until the source-first order (JDE
+        2026-11-08).  Two proper motions seeded at ONE tier fought a user
+        pi_E over the DIRECTION of mu_rel, which no distance can absorb:
+        ungated, the engine threw both far out to hold the direction
+        (ob08092 + pi_E (0.3, -0.1): ~40 mas/yr, logp 6240.25 -> 5880.32;
+        KMT-2019-BLG-1806: ~55 mas/yr).  Now the source's seed is
+        DERIVED_DATA and the lens's MULENS_LENS_PM, so the lens alone turns
+        to the user's direction and the source keeps the bulge mean, and the
+        gate is gone (measured: ob08092 + that pi_E puts the lens at a
+        plausible stellar proper motion, tests/test_seed_quality.py;
+        KMT-2019-BLG-1806 starts with |mu_rel| = 0.5 mas/yr and both proper
+        motions within 1 mas/yr of the bulge mean).
 
         WITH NO galacticmodel BLOCK there is no direction information at
         all, so nothing is seeded and the engine picks one (ob08092: PA -86
@@ -1247,21 +1311,6 @@ class MulensEvent(Component):
         both halves.
         """
         if "galacticmodel" not in getattr(system, "config", {}):
-            return None
-        # The one remaining gate: a user pi_E fixes the DIRECTION of
-        # mu_rel, and two seeded proper motions would fight it over that
-        # direction, which no distance can absorb.  A user proper motion
-        # is NOT a reason to skip here: it outranks the seed, so it is
-        # handled per star in _seed_expected_pm (#93, JDE 2026-10-20).
-        up = self.config_manager.user_params
-        blockers = [k for k in up if k.endswith((".pi_E_N", ".pi_E_E"))]
-        if blockers:
-            logger.info(
-                f"[{self.prefix}] microlens parallax already given "
-                f"({', '.join(sorted(blockers))}); not seeding from the "
-                f"galactic model, whose proper motions would contradict "
-                f"its direction."
-            )
             return None
         # probe_star_radec, not resolve(): a source position LINKED to the
         # lens's read as the defaults.yaml placeholder under resolve(), and
@@ -1318,7 +1367,7 @@ class MulensEvent(Component):
         )
 
     def _seed_expected_pm(
-        self, line_of_sight, star_idx, population, dist_pc, system
+        self, line_of_sight, star_idx, population, dist_pc, system, rank
     ):
         """Seed one star's pm_ra/pm_dec at the galactic model's prior mean.
 
@@ -1327,25 +1376,23 @@ class MulensEvent(Component):
         seed, so the seed could never move it and is only noise in the log
         and the ledger.  The OTHER stars are still seeded (#93).
 
-        PRECEDENCE_DERIVED_DATA: this is derived from the galactic model
-        the same way an RV offset is derived from the data, so it belongs
-        in that tier and must yield to anything in params.yaml.
+        `rank`: PRECEDENCE_DERIVED_DATA for a SOURCE -- derived from the
+        galactic model the same way an RV offset is derived from the data,
+        so it yields to anything in params.yaml -- and
+        PRECEDENCE_MULENS_LENS_PM for the LENS, below every source guess
+        and the lens mass (JDE 2026-11-08: the source is known better than
+        the lens; config.md, "Source before lens").  Both report "data".
 
-        It ties with the peak finder's seeds (also PRECEDENCE_DERIVED_DATA),
-        which is the point.  Both proper-motion components are now pinned,
-        so ``mu_rel`` has a magnitude AND a direction, and the engine no
-        longer has to invert
+        With both components seeded, ``mu_rel`` has a magnitude AND a
+        direction, and the engine no longer has to invert
         ``mu_rel_mag**2 = mu_ra_rel**2 + mu_dec_rel**2`` -- one equation in
         two unknowns -- by choosing a point on a circle (issue #93).  Where
-        that disagrees with the seeded ``t_E``, the relaxation engine's KS
-        rule (review 3.14.22) holds the data tier and lets a LOWER one
-        absorb ``t_E = theta_E / |mu_rel_geo|``: theta_E through the lens
-        distance (``PRECEDENCE_MULENS_LENS_DISTANCE``) or a defaults.yaml
-        lens mass.  So ``t_E`` keeps its measured value, the proper motion
-        keeps the prior's, and the lens absorbs the difference -- which is the standard
-        microlensing chain (a measured t_E plus an assumed mu_rel implies
-        theta_E, hence a mass) and is the quantity a light curve genuinely
-        cannot pin down.
+        that disagrees with a seeded ``t_E`` and nothing else fixes
+        theta_E, the lens DISTANCE, the lowest lens guess, absorbs
+        ``t_E = theta_E / |mu_rel_geo|`` -- the standard microlensing chain
+        (a measured t_E plus an assumed mu_rel implies theta_E).  Where
+        theta_E is fixed (rho over the source's angular radius), the lens
+        proper motion absorbs t_E instead, and a stated pi_E turns it.
 
         `dist_pc` must match the distance hint seeded for the same star:
         the mean velocity is position-dependent, so a mismatch would seed a
@@ -1355,7 +1402,7 @@ class MulensEvent(Component):
             return
         user_keys = self._user_pm_keys(system, star_idx)
         if user_keys:
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] star.{star_idx} proper motion given "
                 f"({', '.join(user_keys)}); not seeding it from the "
                 f"galactic model."
@@ -1381,12 +1428,12 @@ class MulensEvent(Component):
             )
             return
         self.config_manager.add_hint(
-            f"star.{star_idx}.pm_ra", pm_ra, rank=PRECEDENCE_DERIVED_DATA
+            f"star.{star_idx}.pm_ra", pm_ra, rank=rank
         )
         self.config_manager.add_hint(
-            f"star.{star_idx}.pm_dec", pm_dec, rank=PRECEDENCE_DERIVED_DATA
+            f"star.{star_idx}.pm_dec", pm_dec, rank=rank
         )
-        logger.info(
+        logger.debug(
             f"[{self.prefix}] star.{star_idx} proper motion seeded at the "
             f"{population} prior mean for {dist_pc:.0f} pc: "
             f"pm_ra={pm_ra:+.3f}, pm_dec={pm_dec:+.3f} mas/yr."
@@ -1399,7 +1446,7 @@ class MulensEvent(Component):
         if param_name in ("mu_ra_rel_geo", "mu_dec_rel_geo"):
             context_nodes = dict(context_nodes or {})
             if "earth_vperp_e" not in context_nodes:
-                vperp_e, vperp_n = self._earth_vperp_en(system)
+                vperp_e, vperp_n = self._earth_vperp_en()
                 context_nodes["earth_vperp_e"] = pt.as_tensor_variable(vperp_e)
                 context_nodes["earth_vperp_n"] = pt.as_tensor_variable(vperp_n)
         if param_name in ("lens_offset_e", "lens_offset_n"):
@@ -1434,7 +1481,64 @@ class MulensEvent(Component):
             pos = probe_star_radec(self.config_manager, [source_ndx])
             if pos[source_ndx] is not None:
                 self.set_line_of_sight(*pos[source_ndx])
-        vperp_e, vperp_n = self._earth_vperp_en(system)
+        self._add_frame_constants(warn=True)
+
+    def _register_provisional_frame(self):
+        """The frame constants at CONSTRUCTION, so no stage-1 probe runs
+        without them.
+
+        The engine's geocentric relations (mu_geo = mu_helio - pi_rel *
+        v_perp) read Earth's projected velocity as two constants.  Until
+        they are supplied those relations are unusable, which cuts the
+        geocentric proper motion off from the stellar proper motions -- the
+        only symbols its scale propagates from.  A user who seeds t_E AND
+        pi_E then makes the probe derive mu_rel_geo from those seeds alone,
+        no symbol of mu_rel_geo_mag**2 = mu_ra_rel_geo**2 + mu_dec_rel_geo**2
+        has a scale, and the engine raises (ob110975 with t_E/pi_E seeded:
+        EvolutionaryModel._seed_eep_hint's stage-1 probe).  Supplying them
+        from MulensInstrument.load_data alone made that depend on the
+        config's KEY ORDER, since stage 1 runs components in that order: an
+        `evolutionarymodel:` block written above `mulensinstrument:` probed
+        first.  Every input is known here: the preliminary t0_par (above)
+        and the stated sky position (stated_line_of_sight).  MulensInstrument
+        re-anchors the frame and re-supplies the constants once t0_par is
+        final, and register_frame_constants does again at stage 3.  An
+        UNSTATED position supplies nothing: MulensInstrument.load_data
+        raises for it, naming the coordinates.
+        """
+        if self._has_mulens_data():
+            radec = self.stated_line_of_sight()
+            if radec is None:
+                return
+            self.set_line_of_sight(*radec)
+        self._add_frame_constants(warn=False)
+
+    def stated_line_of_sight(self):
+        """The target's STATED sky position (ra, dec in radians): the source
+        star's, else the PRIMARY lens body's when that is a star (source and
+        lens are angularly coincident, so a params file need state the
+        target once).  None when neither is stated.  Read with
+        probe_star_radec, never resolve(): a linked position reads as the
+        defaults.yaml placeholder there (review 1.1.10)."""
+        source_ndx = int(self.source_bodies[0][1])
+        p_type, p_ndx = self.lens_bodies[0]
+        wanted = [source_ndx] + ([int(p_ndx)] if p_type == "star" else [])
+        pos = probe_star_radec(self.config_manager, wanted)
+        if pos[source_ndx] is not None:
+            return pos[source_ndx]
+        if p_type == "star":
+            return pos[int(p_ndx)]
+        return None
+
+    def _has_mulens_data(self):
+        """True when the config carries microlensing photometry, the only
+        thing that anchors t0_par and so the geocentric frame."""
+        sys_cfg = self.config_manager.system_config or {}
+        return bool(sys_cfg.get("mulensinstrument"))
+
+    def _add_frame_constants(self, warn):
+        """Supply Earth's projected velocity at t0_par to the engine."""
+        vperp_e, vperp_n = self._earth_vperp_en(warn=warn)
         self.config_manager.add_constant(
             "mulensevent.0.earth_vperp_e", vperp_e
         )
@@ -1442,31 +1546,33 @@ class MulensEvent(Component):
             "mulensevent.0.earth_vperp_n", vperp_n
         )
 
-    def _earth_vperp_en(self, system):
+    def _earth_vperp_en(self, warn=True):
         """Earth's velocity at t0_par projected on the sky, (East, North),
         in AU/yr (numerically 1/yr once divided by the 1-AU baseline --
         multiplying by pi_rel in mas gives mas/yr).
 
         This is the Gould (2004) mu_helio -> mu_geo conversion constant:
         mu_geo = mu_helio - pi_rel * v_perp / AU.  The velocity and the
-        (ra, dec) used for the projection come from MulensInstrument -- the
-        SAME anchor epoch and sky position its Skowron deltas use, so the
+        (ra, dec) projected with are the event's own frame anchor
+        (geocentric_frame, read at the CURRENT t0_par) and line of sight --
+        the SAME ones MulensInstrument's Skowron deltas use, so the
         conversion and the trajectory share one frame by construction.
         Without microlensing data there is no t0_par to anchor the frame;
-        the term is dropped (mu_geo == mu_helio) with a warning.
+        the term is dropped (mu_geo == mu_helio), with a warning unless
+        `warn` is False (the provisional constants at construction, which
+        stage 3 supplies again with the warning).
         """
-        inst = getattr(system, "mulensinstrument", None)
-        vel = getattr(inst, "_earth_vel_ref", None)
-        radec = getattr(inst, "_source_radec_rad", None)
-        if vel is None or radec is None:
-            logger.warning(
-                f"[{self.prefix}] No microlensing data to anchor t0_par; "
-                "mu_rel_geo falls back to the heliocentric value (Earth-"
-                "velocity term dropped)."
-            )
+        if not self._has_mulens_data():
+            if warn:
+                logger.warning(
+                    f"[{self.prefix}] No microlensing data to anchor t0_par; "
+                    "mu_rel_geo falls back to the heliocentric value (Earth-"
+                    "velocity term dropped)."
+                )
             return 0.0, 0.0
+        _, _, vel = self.geocentric_frame()
         v = np.asarray(vel, dtype=float) * DAYS_PER_YEAR  # AU/day -> AU/yr
-        ra, dec = radec
+        ra, dec = self._line_of_sight_rad
         # The basis itself, not observer_sky_offset: what is projected here
         # is the Earth's VELOCITY, not its position.
         e_hat, n_hat = sky_basis(ra, dec)
@@ -1602,7 +1708,7 @@ class MulensEvent(Component):
         companions may move, each on its own orbit, beside static ones).
 
         Each row follows its own companion's mode.  The uniform_rotation
-        mode is DEFINITIONAL in these coordinates (C24):
+        mode is DEFINITIONAL in these coordinates (C5.1):
 
             s_j(t)     = s_j0     + ds_dt[o_j]     * (t - t0_par)/DAYS_PER_YEAR
             alpha_j(t) = alpha_j0 + dalpha_dt[o_j] * (t - t0_par)/DAYS_PER_YEAR
@@ -1611,7 +1717,7 @@ class MulensEvent(Component):
         t0_par, read THROUGH ``Orbit.state_vectors`` like every other
         consumer of an orbit (JDE 2026-11-03): the state is the pair's
         separation ``X, Y = s(t) (cos, sin) alpha(t)`` in the trajectory
-        frame and Einstein radii, from the LENS's (s_j0, alpha_j0), in C15's
+        frame and Einstein radii, from the LENS's (s_j0, alpha_j0), in C4.4's
         placement ``s (cos alpha, -sin alpha)``, and the row is its polar form -- s = |(X, Y)| and alpha = alpha_j0 plus the
         angle rotated from the anchor direction (continuous within half a
         turn of alpha_j0; the backends read alpha only through its sine and
@@ -1627,7 +1733,7 @@ class MulensEvent(Component):
         unit is rad/yr, so the rate converts here alongside alpha itself
         (_alpha_deg).  Skowron's gamma vocabulary maps as
         gamma_par = ds_dt/s_0 and gamma_perp = -dalpha_dt -- the minus is
-        C24's rule, and the binary light curve built from these definitions
+        C5.1's rule, and the binary light curve built from these definitions
         is pinned against MulensModel's linear branch (the reference
         implementation) in tests/test_lens_orbital_motion.py.
 
@@ -1664,7 +1770,7 @@ class MulensEvent(Component):
                 X, Y = X[:, 0], Y[:, 0]
                 # Strictly positive radicand floor (CLAUDE.md where-trap).
                 s_rows.append(pt.sqrt(pt.maximum(X**2 + Y**2, _S_SQ_FLOOR)))
-                # C15's placement is s (cos alpha, -sin alpha): the angle
+                # C4.4's placement is s (cos alpha, -sin alpha): the angle
                 # rotated from the anchor direction, with Y's sign undone.
                 ca, sa = pt.cos(alpha0), pt.sin(alpha0)
                 rotated = pt.arctan2(-ca * Y - sa * X, ca * X - sa * Y)
@@ -1673,7 +1779,7 @@ class MulensEvent(Component):
                 )
             elif mode == "keplerian":
                 # No anchor enters -- alpha(t) = phi_pi - PA_axis(t) is
-                # absolute (C15/C20/C24), and s(t) is the projected
+                # absolute (C4.4/C8.4/C5.1), and s(t) is the projected
                 # separation in Einstein units.  Adds NO free parameters
                 # (8.6.8 5b).
                 s_t, alpha_t_rad = lens_geometry_from_orbit(
@@ -1703,7 +1809,7 @@ class MulensEvent(Component):
 
     def _source_offset_series(self, times, system, index=0):
         """Per-epoch xallarap trajectory shift ``(dtau_t, du_t)`` of SOURCE
-        slot ``index``, or None for a static source (conventions.md C25;
+        slot ``index``, or None for a static source (conventions.md C5.2;
         review 8.6.9).
 
         That source's own barycentric sky offset -- on the primary side of
@@ -1712,9 +1818,9 @@ class MulensEvent(Component):
         (a linked binary source puts one source on each side), in Einstein
         units a/(D_S theta_E) -- anchored at t0_par (the shift VANISHES there,
         5d: same anchor as the parallax, so t_0/u_0 keep their meaning),
-        and projected on C9's (tau_hat, beta_hat) exactly where the
+        and projected on C3.2's (tau_hat, beta_hat) exactly where the
         parallax terms enter: parallax is the OBSERVER's offset, xallarap
-        is the SOURCE's, same slot, same sign discipline (C8/C9/C25).
+        is the SOURCE's, same slot, same sign discipline (C3.1/C3.2/C5.2).
 
         Built from the TIMES ARGUMENT, so the plotters' model grids carry
         the same moving source the likelihood fits.
@@ -1858,8 +1964,8 @@ class MulensEvent(Component):
         MulensModel carries a point or binary lens, a static or LINEARLY
         moving companion, and a static source.  A 3+ body lens, a companion
         on a keplerian orbit (MulensModel's keplerian branch contradicts its
-        own linear one by a sign, conventions.md section 6) and xallarap
-        (wired only through VBM, C25) are outside it.  The ``mulensmodel``
+        own linear one by a sign, conventions.md Disagreements section) and xallarap
+        (wired only through VBM, C5.2) are outside it.  The ``mulensmodel``
         backend raises on each; the plots that draw with MulensModel
         (``MulensInstrument``'s caustic figure and anomaly zooms) skip with
         this reason.
@@ -1891,7 +1997,7 @@ class MulensEvent(Component):
         the Op caller appends ``u1``.
 
         The derived chain (theta_E, t_E, rho, pi_E) is already referenced
-        to the TOTAL lens mass via mlens_total (C13), so the safe
+        to the TOTAL lens mass via mlens_total (C4.2), so the safe
         single-source params pass straight through -- only the companion
         geometry (s, q, alpha) is added, indexed by COMPANION (binary =
         companion 0 = VECTOR ELEMENT 1 of the lens component; element 0 is
@@ -1921,7 +2027,7 @@ class MulensEvent(Component):
                 # MulensModel's LINEAR branch is definitional in the same
                 # (ds_dt, dalpha_dt) and takes deg/yr; they are read off the
                 # companion's uniform_rotation state at t0_par (its epoch),
-                # in C15's placement s (cos alpha, -sin alpha):
+                # in C4.4's placement s (cos alpha, -sin alpha):
                 # ds/dt = (X VX + Y VY)/s, dalpha/dt = -(X VY - Y VX)/s^2.
                 o = lens.companion_orbit_idx[0]
                 X, Y, _, VX, VY, _ = system.orbit.state_vectors(
@@ -1968,12 +2074,12 @@ class MulensEvent(Component):
         return (u2 + 2.0) / pt.sqrt(u2 * (u2 + 4.0))
 
     def get_trajectory(self, times, obs_pos, system, index=0):
-        """The lens-minus-source separation on C9's ``(tau_hat, beta_hat)``
+        """The lens-minus-source separation on C3.2's ``(tau_hat, beta_hat)``
         basis, in Einstein units: ``(tau, beta)``, each ``(N,)``.
 
         This is the pair ``get_magnification`` always built inline; it is a
         method of its own because the astrometric centroid shift
-        (``get_centroid_shift``, conventions.md C30) needs the VECTOR, not
+        (``get_centroid_shift``, conventions.md C6.1) needs the VECTOR, not
         just ``|u|``.  Same inputs as ``get_magnification`` -- ``obs_pos``
         are the Skowron+2011 geocentric deviations in AU (``skowron_deviations``).
         The op sequence is the one the magnification always had, so the
@@ -1998,7 +2104,7 @@ class MulensEvent(Component):
         u_p = p["u_0"] + delta_n * p["pi_E_E"] - delta_e * p["pi_E_N"]
 
         # Xallarap enters at EXACTLY this slot: parallax is the OBSERVER's
-        # offset, this is the SOURCE's own (C25) -- this source's.
+        # offset, this is the SOURCE's own (C5.2) -- this source's.
         xal = self._source_offset_series(times, system, index)
         if xal is not None:
             tau_p = tau_p + xal[0]
@@ -2006,13 +2112,13 @@ class MulensEvent(Component):
         return tau_p, u_p
 
     def get_centroid_shift(self, times, obs_pos, system, index=0):
-        """Point-lens, point-source astrometric centroid shift (C30):
+        """Point-lens, point-source astrometric centroid shift (C6.1):
         ``(delta_N, delta_E)`` in mas, ``(N,)`` each, referenced to the
         source's UNLENSED position.
 
             delta_theta = - theta_E * dtheta / (|u|^2 + 2)
 
-        with ``dtheta`` the LENS-minus-SOURCE separation of C9 (so the
+        with ``dtheta`` the LENS-minus-SOURCE separation of C3.2 (so the
         shift points away from the lens).  ``dtheta`` is ``tau * tau_hat +
         beta * beta_hat`` in ``(N, E)``: ``tau_hat = mu_hat_rel,geo`` (the
         direction ``pi_E`` is derived from, and defined even when
@@ -2067,19 +2173,19 @@ class MulensEvent(Component):
             )
             if self.finite_source:
                 what += ", finite source"
-            logger.info(
+            logger.debug(
                 f"[{where}] astrometric centroid shift through "
                 f"VBMicrolensing's astrox accumulators ({what}; "
                 f"VBMDirectMagOp(astrometry=True), gradient-free)."
             )
         else:
-            logger.info(
+            logger.debug(
                 f"[{where}] astrometric centroid shift from the symbolic "
                 f"point-lens closed form (differentiable)."
             )
 
     # ------------------------------------------------------------------
-    # The Skowron+2011 geocentric frame (conventions.md C5, C6)
+    # The Skowron+2011 geocentric frame (conventions.md C2.2, C2.3)
     # ------------------------------------------------------------------
     def set_line_of_sight(self, ra_rad, dec_rad):
         """Record the source direction the geocentric frame is built for.
@@ -2102,7 +2208,7 @@ class MulensEvent(Component):
         component's ``__init__`` snapshot) and writes it back into that
         length-1 list precisely so later readers see the final value.
 
-        ``t0_par`` is a BJD_TDB tag like every other epoch (C4), so the
+        ``t0_par`` is a BJD_TDB tag like every other epoch (C2.1), so the
         Earth is placed where it was when it RECEIVED that light: at the
         reception instant ``t0_par - Roemer`` toward the source
         (``ephemeris.reception_instant``; review 1.10.13).  The velocity is
@@ -2112,7 +2218,7 @@ class MulensEvent(Component):
         cancels exactly in u(t) -- the rectilinear term and the deviations
         use the same one -- but it sets the REPORTED t_E and the direction
         of pi_E, and a (t_0, u_0) quoted by another code is only
-        comparable in a frame spanned by the same velocity (C5).
+        comparable in a frame spanned by the same velocity (C2.2).
         """
         from exozippy.ephemeris import get_observer_position, reception_instant
 
@@ -2148,7 +2254,7 @@ class MulensEvent(Component):
     def skowron_deviations(self, t, xyz_abs):
         """Absolute barycentric observer positions -> Skowron+2011 geocentric
         deviations (AU), the ONE ``obs_pos`` both magnification backends
-        and the centroid shift consume (C6):
+        and the centroid shift consume (C2.3):
 
             delta(t) = xyz_obs(t) - [xyz_earth(t0_par) + v_earth(t0_par) * (t - t0_par)]
 
@@ -2439,7 +2545,7 @@ class MulensEvent(Component):
         times_tensor = pt.as_tensor_variable(times)
         obs_tensor = pt.as_tensor_variable(obs_pos)
 
-        # Per-epoch xallarap trajectory shift (source orbital motion, C25)
+        # Per-epoch xallarap trajectory shift (source orbital motion, C5.2)
         # -- None for a static source.
         source_series = self._source_offset_series(times, system, index)
         if source_series is not None and self.backend == "mulensmodel":
@@ -2447,13 +2553,13 @@ class MulensEvent(Component):
                 "xallarap (a source on an orbit) requires backend: vbm_direct (the "
                 "point-source single-lens case takes the symbolic path "
                 "and needs neither).  MulensModel's native xi_* xallarap "
-                "is not wired as a backend -- unnecessary: C25's machinery "
+                "is not wired as a backend -- unnecessary: C5.2's machinery "
                 "covers it, and the xi_* mapping is verified "
-                "(conventions.md C25; a published xi_* solution seeds a "
+                "(conventions.md C5.2; a published xi_* solution seeds a "
                 "config directly, see examples/ob170114)."
             )
 
-        # Per-epoch companion geometry (lens orbital motion, C24) -- None
+        # Per-epoch companion geometry (lens orbital motion, C5.1) -- None
         # for a static lens.
         geometry_series = (
             self._companion_geometry_series(times, system)
@@ -2491,7 +2597,7 @@ class MulensEvent(Component):
                     "vbm_direct."
                     "  MulensModel's own keplerian lens motion contradicts "
                     "its linear mode by a sign and is not a usable reference"
-                    " (conventions.md section 6, measured 2026-08-27)."
+                    " (conventions.md Disagreements section, measured 2026-08-27)."
                 )
             param_list = self.mm_param_list(system, index)
             if effective_bandpass is not None:
@@ -2621,7 +2727,7 @@ class MulensEvent(Component):
     ):
         """``(A, delta_N, delta_E)`` at ``times`` for the astrometric
         consumer (``AstrometryInstrument._apply_lens``): the magnification
-        that weights the dilution and the centroid shift in mas (C30), from
+        that weights the dilution and the centroid shift in mas (C6.1, C6.3), from
         ONE evaluation.
 
         Point-source single lens (``uses_op`` False): the symbolic pair,
@@ -2632,7 +2738,7 @@ class MulensEvent(Component):
         (review 8.10.1 stage 2), ALWAYS VBM regardless of the photometric
         ``backend:``: MulensModel has no centroid, and VBM's ``astrox`` is
         the same centroid a MulensModel-backed light curve would imply
-        (C18: the trajectory conventions are identical; op.py's class
+        (C8.2: the trajectory conventions are identical; op.py's class
         docstring: the origin is the centre of mass in both).  The A this
         returns is therefore VBM's -- the same A the light curve fits under
         the default backend, and up to ~5 mmag from a ``backend:
@@ -2684,7 +2790,7 @@ class MulensEvent(Component):
     def _shift_to_sky(self, dtau, dbeta, scale):
         """``scale * (dtau * tau_hat + dbeta * beta_hat)`` in ``(N, E)``:
         the one rotation from the trajectory frame onto the sky that both
-        centroid paths use.  ``tau_hat = mu_hat_rel,geo`` (C9; defined even
+        centroid paths use.  ``tau_hat = mu_hat_rel,geo`` (C3.2; defined even
         with ``|pi_E|`` pinned at 0) and ``beta_hat`` is ``tau_hat``
         rotated +90 degrees North through East, ``(c, d) -> (-d, c)``."""
         mu_n = self.mu_dec_rel_geo.value[0]

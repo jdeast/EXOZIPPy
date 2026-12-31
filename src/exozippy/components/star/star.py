@@ -25,6 +25,9 @@ from exozippy.outputs.prose import get_collector
 
 from . import physics
 
+#: star.rv_dust's name (sed.RV_DUST, not imported: star loads before sed).
+RV_DUST_KEY = "rv_dust"
+
 logger = logging.getLogger(__name__)
 
 # Lowest mass Sumi et al. 2023 actually fit, in dex(solMass): 0.33 M_Earth,
@@ -90,11 +93,23 @@ def _mass_reader_star_indices(system):
     that an evolutionary model constrains through its distance
     (microlensing) and its radius/teff (SED): the track then had to fit the
     star at its seed-0 mass.
+
+    The Claret limb-darkening tie reads it too: its tables are interpolated
+    at the star's logg = calc_logg_from_logmass(logmass, radius), and the
+    tables' logg range is a soft barrier on it.  Pinning the mass of a
+    microlensing source whose band is tied (the tie applies to any band,
+    components/sed/sed.md) would leave that barrier pressing on the radius
+    alone -- i.e. on rho -- against an arbitrary fixed mass: examples/
+    ob161045's giant source started at logg 1.68 (13.4 Rsun at a pinned
+    0.316 Msun), 466 nats into the barrier.
     """
     out = set()
     for comp in system.get_all_components():
         if isinstance(comp, StellarRelation):
             out |= {int(s) for s in comp.star_indices}
+    band = in_topology(system, "band")
+    if isinstance(band, Component):
+        out |= {int(s) for s in band.claret_tie_stars(system).values()}
     return out
 
 
@@ -102,6 +117,22 @@ def _mass_reader_star_indices(system):
 # parameter read, ``star`` the index of the star it belongs to, and ``label``
 # names the reader for the log line and the degeneracy warning.
 StarConsumer = namedtuple("StarConsumer", "label param star")
+
+
+def position_root_of(system, i):
+    """The star whose own ra/dec define star ``i``'s line of sight, as a
+    PURE query (``Star.position_root`` answers the same from what stage 3
+    recorded): ``i`` itself, or the primary source for the lens star whose
+    position the event derives from it (``MulensEvent.lens_track_star``,
+    stage-safe from stage 1).  A pure function so a reader running before
+    or after Star's stage 3 gets the same answer (the
+    ``Band._ld_star_resolution`` precedent)."""
+    event = getattr(system, "mulensevent", None)
+    if event is not None and event.lens_track_star(system) == int(i):
+        s_type, s_idx = event.source_bodies[0]
+        if s_type == "star":
+            return int(s_idx)
+    return int(i)
 
 
 class Star(Component):
@@ -121,6 +152,24 @@ class Star(Component):
     # second place the star topology is spelled out, and would have to
     # re-implement name resolution that Component already does.
     MASS_FUNCTIONS = ("imf", "ffp")
+
+    # sed.rv_dust broadcast to one entry per star: star.rv_dust's
+    # from_sightline expression reads it (sed.md, "The spectral mode").  A
+    # context node, not a manifest dep: the element roles are mixed
+    # (derived on read stars, inactive on the rest), so the expression is
+    # sliced per element, and a bare cross-component scalar cannot be
+    # proven aligned (parameter.md) -- this one is, by construction.
+    #
+    # Under the sight-line dust profile (sed.md, "The sight-line dust
+    # profile") a read star's av is A(d) at its distance and, under the
+    # near/far split, its rv_dust the mix in front of it: ``profile_av`` and
+    # ``profile_rv_dust``, one entry per star, for the same reason.
+    context_dep_names = frozenset(
+        {"sightline_rv_dust", "profile_av", "profile_rv_dust"}
+    )
+    aligned_context_deps = frozenset(
+        {"sightline_rv_dust", "profile_av", "profile_rv_dust"}
+    )
 
     # Sub-keys of the dict form, `mass_function: {kind: ffp, alpha: ...}`.
     # Deliberately short.  The support's lower edge is NOT here: it is
@@ -450,6 +499,9 @@ class Star(Component):
         * **band** ``star_constrains_ld`` -- the Claret limb-darkening tie
           reads teff, feh and logg (hence radius) of each tied band's star
           (``Band.claret_tie_stars``).
+        * **rm** -- the Hirano Gaussian width (``rm.hirano_beta``) reads the
+          teff of each transited primary of an ``rm:`` orbit
+          (``rm.rm_primary_star_indices``).
         """
         out = []
 
@@ -561,69 +613,20 @@ class Star(Component):
             for param in ("teff", "feh", "radius"):
                 _mark(band.CLARET_CONSUMER_LABEL, param, tie_stars)
 
+        # The Rossiter-McLaughlin kernel's Gaussian width reads the
+        # transited star's teff (thermal term of rm.hirano_beta).
+        from ..rm import RM_TEFF_CONSUMER_LABEL, rm_primary_star_indices
+
+        _mark(
+            RM_TEFF_CONSUMER_LABEL,
+            "teff",
+            sorted(rm_primary_star_indices(system)),
+        )
+
         for param in self.STRUCTURE_PARAMS:
-            _mark("user prior", param, self._user_prior_stars(param))
+            _mark("user prior", param, self.user_constrained_elements(param))
 
         return out
-
-    # The fields that state a posterior term or a support, exactly as
-    # Parameter._user_constraint_fields defines them -- and deliberately NOT
-    # `initval`, which is a start value and cannot move a posterior.  A star
-    # whose params file carries only an initval for its radius has said where
-    # the number is, not that anything should fit it.
-    USER_CONSTRAINT_FIELDS = ("mu", "sigma", "lower", "upper")
-
-    def _user_prior_stars(self, param):
-        """Stars whose ``param`` the USER constrained in the params file.
-
-        A ``mu``/``sigma`` is a term in the logp -- the user asserting a
-        spectroscopic measurement -- so it makes the parameter read by
-        definition, and the element has to stay free for it to apply to.
-        Five shipped examples do exactly this (kelt17's 7454 +/- 75 K and
-        [Fe/H] 0.21 +/- 0.08, hd80606, GaiaBH1, HIP1349, kelt4):
-        deactivating those would DROP a real constraint and stop reporting a
-        quantity the user measured, which is the opposite of the point.  It
-        is also why readership cannot be answered from the component topology
-        alone.
-
-        ``lower``/``upper`` count too, and that is a deliberate widening
-        rather than an oversight.  It is arguable that a bound on a quantity
-        nothing reads restrains nothing -- but the user has stated an opinion
-        about this parameter, and the cost of ignoring it is concrete:
-        ``solve_api._bounds_diagnostics`` skips inactive elements, so a bound
-        that excludes its own initval stopped being reported to the GUI at
-        all (caught by
-        ``test_solve_api.py::test_bounds_excluding_initval_yields_diagnostic``,
-        which sets exactly ``star.0.teff: {initval: 6207, lower: 7000}``).
-        Silently dropping a user's input is the failure mode this whole item
-        is about; do not narrow this back.
-
-        ``sigma: 0`` is the ONE exception, and it overrides the rest of the
-        entry.  That is a pin, and the inactive role subsumes it exactly --
-        the value is held, nothing is sampled, no prior applies -- so
-        honoring it here would make review 3.8.1's fix a no-op on the very
-        files it exists for (ob08092 and DC2018_128 pinned all six that way
-        by hand).  Those entries become redundant, and ``build_pymc`` says so
-        per element.
-
-        Read from ``user_params`` (standardized to the index spelling at
-        ConfigManager construction, i.e. before this runs) and never from the
-        resolved vectors -- every parameter has bounds and many have a sigma
-        from defaults.yaml, so a resolved value says nothing about who asked
-        for it.  Most specific spelling wins, as everywhere else: the index
-        and name forms are checked before the broadcast.  Any lookup fault
-        degrades to "the user wrote nothing", which is the conservative
-        direction here only in the sense that it matches the old behavior;
-        it cannot happen for a well-formed params file.
-        """
-
-        def is_constrained(entry):
-            sigma = entry.get("sigma")
-            if isinstance(sigma, (int, float)) and float(sigma) == 0.0:
-                return False  # an explicit pin, which inactive subsumes
-            return any(f in entry for f in self.USER_CONSTRAINT_FIELDS)
-
-        return self._user_entry_stars(param, is_constrained)
 
     def _unread_loggsed_bounds(self, unread):
         """Manifest options lifting the BC grid's loggsed barrier on the
@@ -662,35 +665,7 @@ class Star(Component):
             sigma = entry.get("sigma")
             return isinstance(sigma, (int, float)) and float(sigma) == 0.0
 
-        return self._user_entry_stars(param, is_pin)
-
-    def _user_entry_stars(self, param, predicate):
-        """Stars whose most specific params-file entry satisfies ``predicate``.
-
-        The one lookup behind ``_user_prior_stars`` and
-        ``user_pinned_stars``, so the two cannot disagree about which entry
-        they are reading.  Most specific spelling wins, as everywhere else,
-        which is why this stops at the first hit rather than unioning the
-        three (contrast ``Parameter._user_constraint_fields``, whose union is
-        a warning heuristic and does not have to adjudicate).
-        """
-        params = getattr(self.config_manager, "user_params", None) or {}
-        if not params:
-            return []
-        out = []
-        for i in range(self.n_elements):
-            keys = [f"{self.prefix}.{i}.{param}"]
-            if i < len(self.names):
-                keys.append(f"{self.prefix}.{self.names[i]}.{param}")
-            keys.append(f"{self.prefix}.{param}")
-            for key in keys:
-                entry = user_entry(params, key)
-                if entry is None:
-                    continue
-                if predicate(entry):
-                    out.append(i)
-                break  # most specific spelling wins
-        return out
+        return self.user_entry_elements(param, is_pin)
 
     def _apply_structure_activity(self, system):
         """Mark radius/teff/feh inactive on the stars nothing reads them for.
@@ -727,7 +702,7 @@ class Star(Component):
                 f"{p} ({', '.join(names)})"
                 for p, names in sorted(deactivated.items())
             )
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] nothing in this topology reads {detail}, so "
                 f"those are not parameters of this fit: they are held at "
                 f"their resolved values, sample nothing and are not reported. "
@@ -736,6 +711,54 @@ class Star(Component):
             )
 
         self._warn_finite_source_radius(system, read["radius"])
+        self._warn_rm_only_teff(system, consumers)
+
+    def _warn_rm_only_teff(self, system, consumers):
+        """Warn when the RM kernel is the only real reader of a star's teff.
+
+        The Hirano Gaussian width reads teff only through
+        2 k teff / m_Fe + vmicro**2 (the Claret tie does not count: it
+        constrains limb darkening, not temperature). With vmicro pinned (the
+        default) teff is constrained only by the thermal width, which is weak
+        but not degenerate. If the user frees vmicro (a nonzero sigma), teff
+        and vmicro are not separately identifiable. Teff stays active either
+        way -- the thermal term is real -- and the warning says which case.
+        """
+        from ..band.band import Band
+        from ..rm import RM_TEFF_CONSUMER_LABEL
+
+        weak = {RM_TEFF_CONSUMER_LABEL, Band.CLARET_CONSUMER_LABEL}
+        by_star = {}
+        for c in consumers:
+            if c.param == "teff":
+                by_star.setdefault(c.star, set()).add(c.label)
+
+        def is_free(entry):
+            sigma = entry.get("sigma")
+            return isinstance(sigma, (int, float)) and float(sigma) > 0.0
+
+        vmicro_free = set(self.user_entry_elements("vmicro", is_free))
+        for s, labels in sorted(by_star.items()):
+            if not (RM_TEFF_CONSUMER_LABEL in labels and labels <= weak):
+                continue
+            where = (
+                f"[{self.prefix}] star {self.names[s]}: its Teff is read "
+                f"only by the Rossiter-McLaughlin line width (and the "
+                f"Claret tie, if any), where it enters as "
+                f"2 k Teff / m_Fe + vmicro^2"
+            )
+            if s in vmicro_free:
+                logger.warning(
+                    f"{where}. With star.vmicro free, the two are not "
+                    f"separately identifiable. Add a Teff prior, an SED or "
+                    f"an evolutionary model, or a vmicro prior."
+                )
+            else:
+                logger.warning(
+                    f"{where}. With star.vmicro pinned, Teff is constrained "
+                    f"only by the thermal width, which is weak. Add a Teff "
+                    f"prior, an SED or an evolutionary model."
+                )
 
     def _warn_finite_source_radius(self, system, radius_readers):
         """Rope, not gates: a finite-source source radius is free but
@@ -774,16 +797,12 @@ class Star(Component):
 
         names = ", ".join(self.names[i] for i in degenerate)
         logger.warning(
-            f"[{self.prefix}] finite_source is on, so the source radius of "
-            f"{names} IS read (rho = theta_star/theta_E) -- but it is not "
-            f"separately identifiable: theta_E and the source distance "
-            f"absorb any rescaling of it, so it is sampled with only the "
-            f"light curve's UPPER limit on rho constraining it.  It is left "
-            f"free deliberately (that upper limit is real information, and "
-            f"pinning it would be this code choosing a radius for you).  To "
-            f"break the degeneracy supply the angular source size another "
-            f"way: an 'sed:' block, a mann/torres relation on that star, or "
-            f"an explicit prior -- 'star.{self.names[degenerate[0]]}.radius: "
+            f"[{self.prefix}] the source radius of {names} is constrained "
+            f"only by the light curve's upper limit on rho: theta_E and the "
+            f"source distance absorb any rescaling of it (left free on "
+            f"purpose; pinning it would choose a radius for you).\nTo break "
+            f"the degeneracy, add an 'sed:' block, a mann/torres relation, "
+            f"or a prior 'star.{self.names[degenerate[0]]}.radius: "
             f"{{mu: ..., sigma: ...}}'."
         )
 
@@ -954,7 +973,7 @@ class Star(Component):
         cm = self.config_manager
         n = self.n_elements
         added, redundant, broken, superseded = {}, [], [], []
-        for param in self.ORBIT_LINKED_PARAMS:
+        for param in self.orbit_linked_params(system):
             if param not in self.manifest:
                 continue
             parsed = interpret_manifest_entry(self.manifest[param])
@@ -1055,12 +1074,12 @@ class Star(Component):
                     self.manifest[param], pin
                 )
         for (i, a), params in added.items():
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] orbit group: {self.names[i]} shares "
                 f"{', '.join(params)} with {self.names[a]} (hard link)."
             )
         if redundant:
-            logger.warning(
+            logger.debug(
                 f"[{self.prefix}] params-file link(s) on {redundant} repeat "
                 f"the link an orbit group makes on its own; they can be "
                 f"deleted."
@@ -1072,9 +1091,10 @@ class Star(Component):
                 f"{'; '.join(broken)}."
             )
         if superseded:
-            logger.info(
+            logger.warning(
                 f"[{self.prefix}] the params-file initval on {superseded} is "
-                f"unused: an orbit group ties the element to its anchor."
+                f"IGNORED: an orbit group ties the element to its anchor.  "
+                f"Remove it, or set the anchor's value instead."
             )
 
     def _merge_sigma_pin(self, entry, elements):
@@ -1149,7 +1169,7 @@ class Star(Component):
             return
         has_gm = self._has_galacticmodel(system)
         if has_gm:
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] neighbor star(s) "
                 f"{[self.names[i] for i in neighbors]}: proper motion free "
                 f"under the galactic kinematic prior at each star's own "
@@ -1212,7 +1232,7 @@ class Star(Component):
                 if i not in tied:
                     self.config_manager.add_hint(f"star.{i}.{key}", mu)
         if tied:
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] neighbor star(s) "
                 f"{[self.names[i] for i in tied]}: proper motion tied by the "
                 f"params-file link (a bound companion)."
@@ -1220,7 +1240,7 @@ class Star(Component):
         pinned = [i for i in unread if i not in tied]
         if not pinned:
             return
-        logger.info(
+        logger.debug(
             f"[{self.prefix}] neighbor star(s) "
             f"{[self.names[i] for i in pinned]}: proper motion pinned at the "
             f"bulge field mean ({mu_ra:.2f}, {mu_dec:.2f}) mas/yr -- no "
@@ -1490,6 +1510,158 @@ class Star(Component):
             return {"expr_key": {"from_mulens_thetae_binary": [int(l_idx)]}}
         return {"expr_key": {"from_mulens_thetae": [int(l_idx)]}}
 
+    def _rv_dust_manifest_entry(self, system):
+        """star.rv_dust under sed.fit_rv_dust: DERIVED from the sight line
+        (``from_sightline``) on every star the SED reads, INACTIVE on the
+        rest.  Which stars are read is the SED's one readership answer
+        (``seen_star_mask``); a premature ``sed:`` block with no component
+        behind it reads every star."""
+        n = self.n_elements
+        sed_comp = in_topology(system, "sed")
+        if isinstance(sed_comp, Component):
+            seen = [bool(x) for x in sed_comp.seen_star_mask(system)]
+        else:
+            seen = [True] * n
+        if not any(seen):
+            return {"mask": seen}
+        return {"expr_key": {"from_sightline": seen}, "mask": seen}
+
+    def _uses_expression(self, param_name, block):
+        """Does this build's manifest select expression ``block`` for
+        ``param_name`` on any element?"""
+        entry = (getattr(self, "manifest", None) or {}).get(param_name)
+        if entry is None:
+            return False
+        parsed = interpret_manifest_entry(entry)
+        return parsed.expr_key == block or block in (
+            parsed.expr_selectors or {}
+        )
+
+    def add_parameter(self, model, param_name, system, context_nodes=None):
+        """Inject the SED's sight-line context nodes, one entry per star:
+        ``sightline_rv_dust`` (sed.rv_dust) for star.rv_dust's
+        ``from_sightline``; under the dust profile ``profile_av`` (A(d) at
+        each star's distance) for av and ``profile_rv_dust`` (the near/far
+        mix) for rv_dust's ``from_dust_profile``."""
+        if param_name == "rv_dust" and not context_nodes:
+            sed = system.sed
+            if self._uses_expression("rv_dust", "from_dust_profile"):
+                context_nodes = {
+                    "profile_rv_dust": sed.profile_rv_node(
+                        system, self._local_value(model, system, "distance")
+                    )
+                }
+            else:
+                if not Component._parameter_is_current(sed, "rv_dust", model):
+                    sed.add_parameter(model, "rv_dust", system)
+                context_nodes = {
+                    "sightline_rv_dust": pt.repeat(
+                        sed.rv_dust.value, self.n_elements
+                    )
+                }
+        if (
+            param_name == "av"
+            and not context_nodes
+            and self._uses_expression("av", "from_dust_profile")
+        ):
+            context_nodes = {
+                "profile_av": system.sed.profile_av_node(
+                    system, self._local_value(model, system, "distance")
+                )
+            }
+        return super().add_parameter(model, param_name, system, context_nodes)
+
+    def _local_value(self, model, system, name):
+        if not Component._parameter_is_current(self, name, model):
+            self.add_parameter(model, name, system)
+        return getattr(self, name).value
+
+    def orbit_linked_params(self, system):
+        """``ORBIT_LINKED_PARAMS`` for this build: under the sight-line dust
+        profile a star's av is DERIVED (A(d) at the linked distance, the
+        same for a bound system automatically), so the link moves to its
+        sampled coordinate, av_frac (``_link_orbit_members`` raises on a
+        derived member)."""
+        plan = self._dust_plan(system)
+        if plan is None or not plan.on:
+            return self.ORBIT_LINKED_PARAMS
+        return tuple(
+            "av_frac" if p == "av" else p for p in self.ORBIT_LINKED_PARAMS
+        )
+
+    @staticmethod
+    def _dust_plan(system):
+        sed = in_topology(system, "sed")
+        if not isinstance(sed, Component):
+            return None
+        return sed.dust_plan(system)
+
+    def _dust_profile_entries(self, system, plan, seen):
+        """Under the dust profile: av DERIVED from it on every read star
+        (``from_dust_profile``: A(d) (1 + av_frac)), av_frac the star's own
+        sampled scatter about it, and under the near/far split rv_dust the
+        R_V mixed in front of the star (a table row then: it differs from
+        star to star).  The user's own statements on a read star's av are
+        checked here (review 8.9.8, the role flip): a Gaussian prior and
+        bounds are kept on the derived value (a prior, a soft barrier);
+        a pin (sigma: 0) and a link RAISE, naming the remedy."""
+        n = self.n_elements
+        cm = self.config_manager
+        for i in range(n):
+            if not seen[i]:
+                continue
+            entry = self._user_entry_for(i, "av") or {}
+            linked = [
+                k
+                for k in (
+                    f"{self.prefix}.{i}.av",
+                    f"{self.prefix}.{self.names[i]}.av",
+                    f"{self.prefix}.av",
+                )
+                if k in (cm.links or {})
+            ]
+            if linked:
+                raise ValueError(
+                    f"[{self.prefix}] {linked[0]} is a link, but under the "
+                    f"sight-line dust profile star.{self.names[i]}.av is "
+                    f"DERIVED from it (A(d) at the star's distance), which "
+                    f"already relates every star on the sight line.  Remove "
+                    f"the link; a smooth-layer link (Bennett et al. 2015) is "
+                    f"'sed: {{dust_bins: 1, dust_scale_height: <pc>}}'.  Or "
+                    f"set 'sed: {{distance_constrains_av: false}}' to keep "
+                    f"it.  (sed.md, 'The sight-line dust profile')"
+                )
+            if entry.get("sigma") == 0:
+                raise ValueError(
+                    f"[{self.prefix}] star.{self.names[i]}.av: {{sigma: 0}} "
+                    f"pins a DERIVED element under the sight-line dust "
+                    f"profile (its value is A(d) (1 + av_frac)), which does "
+                    f"nothing.  Pin sed.dust_anchor and "
+                    f"star.{self.names[i]}.av_frac instead, or set 'sed: "
+                    f"{{distance_constrains_av: false}}'."
+                )
+        read = [bool(x) for x in seen]
+        wrote_lower = self.user_wrote_field("av", "lower")
+        # The grid's lower bound (A_V = 0) is no barrier on a derived av:
+        # A(d) > 0 by construction, and a barrier at 0 would tax a nearby
+        # lens's small A_V.  The upper (the grid's 20) stays, as the
+        # loggsed barrier does.  A user lower bound is kept (the gap).
+        lower = [float("nan") if wrote_lower[i] else -np.inf for i in range(n)]
+        out = {
+            "av": {
+                "expr_key": {"from_dust_profile": read},
+                "lower": lower,
+            },
+            "av_frac": None,
+        }
+        if plan.split:
+            out[RV_DUST_KEY] = {
+                "expr_key": {"from_dust_profile": read},
+                "mask": read,
+                "print_to_table": True,
+            }
+        return out
+
     def register_parameters(self, system):
         """Stage 3: Declare the manifest and push to ConfigManager."""
         # Reset per build (System may prepare more than once).
@@ -1542,6 +1714,25 @@ class Star(Component):
                     "fbolsed": "default",
                 }
             )
+            # The fitted-R_V mode's dust law: ONE sight-line R_V, sampled as
+            # sed.rv_dust; each star the SED reads DERIVES star.rv_dust from
+            # it, and on a star nothing reads it is inactive (sed.md, "The
+            # spectral mode").
+            from exozippy.components.sed.sed import RV_DUST, sed_fits_rv_dust
+
+            if sed_fits_rv_dust(system):
+                self.manifest[RV_DUST] = self._rv_dust_manifest_entry(system)
+            # The sight-line dust profile (sed.md): av derived from A(d),
+            # av_frac the star's own coordinate (the inventory below then
+            # pins and inactivates both on unread stars, as it does av).
+            sed_obj = in_topology(system, "sed")
+            if isinstance(sed_obj, Component):
+                plan = sed_obj.dust_plan(system)
+                if plan.on:
+                    seen_mask = sed_obj.seen_star_mask(system)
+                    self.manifest.update(
+                        self._dust_profile_entries(system, plan, seen_mask)
+                    )
             # The SED-side parameters of a star whose SED flux nothing reads
             # (see `structure_consumers` and `SED.data_free_inventory`):
             # the SED's STAR_KNOBS (av, teffsed, radiussed) are read by
@@ -1596,7 +1787,7 @@ class Star(Component):
                         **self._unread_loggsed_bounds(unread),
                     )
                     names = ", ".join(self.names[i] for i in unread)
-                    logger.info(
+                    logger.debug(
                         f"[{self.prefix}] nothing reads the SED flux of "
                         f"{names}: {'/'.join(inv.star_knobs)} pinned (and "
                         f"inactive, with what derives from them, unless a "
@@ -1615,13 +1806,12 @@ class Star(Component):
         # nowhere), so every piece the component needs from the star side is in
         # place and landing one requires no edit here.
         #
-        # The branch is driven by the CONFIG KEY, so it also fires for a
-        # premature `evolutionarymodel:` block that no component backs -- which
-        # is why the claim this comment used to make ("today the branch never
-        # fires") was false (review 3.8.2).  With no component to read them the
-        # track coordinates of an opted-in star are sampled with nothing
-        # constraining them, so say so rather than leaving it to be noticed in
-        # a posterior.
+        # The branch is driven by the CONFIG KEY.  A premature
+        # `evolutionarymodel:` block that no component backs (review 3.8.2)
+        # used to reach here and warn that the track coordinates were sampled
+        # with nothing reading them; since 2026-11-08 System.__init__ raises
+        # on any top-level key that is not a registered component, so that
+        # case never gets this far (tests/test_star_evolutionary_model.py).
         if in_system("evolutionarymodel"):
             mask = [m or p for m, p in zip(self.mist, self.parsec)]
             if any(mask):
@@ -1632,18 +1822,6 @@ class Star(Component):
                         "eep": {"mask": mask},
                     }
                 )
-                if not hasattr(system, "evolutionarymodel"):
-                    opted = [nm for nm, on in zip(self.names, mask) if on]
-                    logger.warning(
-                        f"[{self.prefix}] the config names an "
-                        f"'evolutionarymodel' block but no such component is "
-                        f"registered, so the track coordinates of "
-                        f"{', '.join(opted)} (initfeh, eep) and the age they "
-                        f"index are sampled with NOTHING reading them -- "
-                        f"likelihood-free dimensions that only widen the "
-                        f"posterior. Remove the block, or set 'mist: False' on "
-                        f"those stars, until the component exists."
-                    )
 
         # The Mann relations key on absolute Ks, so they need the distance
         # modulus. The apparent/absolute Ks themselves live on the mann
@@ -1652,6 +1830,14 @@ class Star(Component):
         # Ks comes from the SED.
         if in_system("mann"):
             self.manifest.update({"distance": None})
+            # The relations are read at the DEREDDENED Ks.  An SED declares
+            # av above; without one nothing measures it, so it is a
+            # parameter only where the user states something about it
+            # (Mann.build_likelihood takes A_V = 0 otherwise).
+            if any(
+                self._user_entry_for(i, "av") for i in range(self.n_elements)
+            ):
+                self.manifest.setdefault("av", None)
 
         # Rossiter-McLaughlin: the shared line-broadening terms (macro/beta/
         # micro) live on the star; vsini + lambda live on orbit (they are
@@ -1666,6 +1852,9 @@ class Star(Component):
 
         rm_stars = rm_primary_star_indices(system)
         if rm_stars:
+            # vmicro (= xi) feeds the Gaussian width beta; vgamma is the
+            # Lorentzian width (components/rm.py, hirano_beta).
+            rm_terms = {"vmacro": None, "vmicro": None, "vgamma": None}
             self.manifest.update(
                 mode_manifest(
                     [
@@ -1673,11 +1862,7 @@ class Star(Component):
                         for i in range(self.n_elements)
                     ],
                     {
-                        "rmprimary": {
-                            "vmacro": None,
-                            "vbeta": None,
-                            "vmicro": None,
-                        },
+                        "rmprimary": rm_terms,
                         "plain": {},
                     },
                     where="star RM broadening (rm primaries)",
@@ -1757,7 +1942,7 @@ class Star(Component):
             self.manifest.setdefault("distance", None)
 
         # The proper motion relative to Sgr A* (mulensing/conventions.md
-        # C31): derived from the absolute pm and the star's position, so a
+        # C8.7): derived from the absolute pm and the star's position, so a
         # pm quoted against the bulge (OGLE/KMT relative astrometry) is
         # written on THIS parameter and never silently read as absolute, and
         # results report both frames.  Declared only where the frame means
@@ -1890,7 +2075,7 @@ class Star(Component):
         """
         bounds = sampled_bounds(self.distance)
         if bounds is None:
-            logger.warning(
+            logger.debug(
                 f"[{self.prefix}] Cannot read finite bounds on "
                 f"{self.prefix}.distance; the d^2 volume prior is left "
                 f"unnormalized (harmless for sampling, but its logp is "
@@ -1903,7 +2088,7 @@ class Star(Component):
         # pc, so this is belt and braces.
         bad = (upper <= 0.0) | (lower < 0.0) | (upper <= lower)
         if np.any(bad):
-            logger.warning(
+            logger.debug(
                 f"[{self.prefix}] Non-positive or inverted bounds on "
                 f"{self.prefix}.distance; the d^2 volume prior is left "
                 f"unnormalized."
@@ -1915,7 +2100,7 @@ class Star(Component):
         # this constant does not normalize it.  Say so rather than pretend.
         links = getattr(self.distance, "element_links", None) or {}
         if links.get("lower") or links.get("upper"):
-            logger.warning(
+            logger.debug(
                 f"[{self.prefix}] {self.prefix}.distance carries a linked "
                 f"lower/upper bound, so its support is dynamic; the d^2 "
                 f"volume prior is normalized over the STATIC bounds and is "
@@ -1952,9 +2137,13 @@ class Star(Component):
         disk/bulge density profiles along the actual sight line), so where
         one exists it wins outright and this term stays out of the way.
 
-        The term applies to every element of the vector, including pinned
-        and hard-linked ones, exactly as the galacticmodel priors do.  For a
-        pinned element it is a constant and cannot change the posterior.
+        The term applies to every element of the vector that has a position
+        of its own.  A HARD-LINKED distance (an orbit group's member, which
+        shares its anchor's) has none: the system is one object at one
+        distance, so it gets one volume element, as in galacticmodel
+        ("Linked stars", star.md).  Counting it per star made the prior of a
+        bound pair d^4 and of a triple d^6.  For a pinned element the term
+        is a constant and cannot change the posterior.
 
         Note this applies on top of a user's Gaussian ``sigma`` on distance,
         and that is deliberate: such a constraint is a parallax MEASUREMENT,
@@ -1978,10 +2167,12 @@ class Star(Component):
             return
 
         distance = pt.maximum(self.distance.value, self.DISTANCE_FLOOR_PC)
-        pm.Potential(
-            f"{self.prefix}.volume_prior",
-            pt.sum(2.0 * pt.log(distance) - self._volume_prior_log_norm()),
+        linked = (self.distance.element_links or {}).get("hard", {})
+        own = np.array(
+            [i for i in range(self.n_elements) if i not in linked], dtype=int
         )
+        logp = 2.0 * pt.log(distance) - self._volume_prior_log_norm()
+        pm.Potential(f"{self.prefix}.volume_prior", pt.sum(logp[own]))
 
         # Tell the reported tables what was just added.  Without this the
         # Prior column reads whatever star.distance's own fields imply --
@@ -1994,11 +2185,12 @@ class Star(Component):
         self.distance.add_prior_contribution(
             latex=r"$p(d) \propto d^{2}$",
             text="p(d) propto d^2",
+            elements=own.tolist() if linked else None,
             supersedes_bounds=True,
         )
         get_collector(system).add(
             r"We applied a constant-space-density (volume) prior, "
-            r"$p(d) \propto d^{2}$, to each modeled star's distance, the "
+            r"$p(d) \propto d^{2}$, to each independent stellar distance, the "
             r"appropriate weighting for a poorly measured parallax "
             r"\citep{Lutz:1973}.",
             section="priors",

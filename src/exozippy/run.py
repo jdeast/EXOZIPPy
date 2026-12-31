@@ -20,11 +20,14 @@ import xarray as xr
 from matplotlib.backends.backend_pdf import PdfPages
 
 from exozippy.config import user_entry
-from exozippy.samplers import convergence, de_metropolis
+from exozippy.samplers import convergence, de_metropolis, nuts_options
 from exozippy.samplers._common import (
     DEFAULT_TUNE_FORECAST,
     DEFAULT_TUNE_FORECAST_AFTER,
+    IN_MEMORY_THINNED_GROUPS,
+    NTHIN_IN_MEMORY_ATTR,
     default_cores,
+    map_draws,
 )
 from exozippy.samplers.ptde import ptde_sample
 from exozippy.samplers.ptde_async import ptde_async_sample
@@ -41,11 +44,6 @@ from .angles import (
 from .angles import (
     restore_from_trace as restore_direct_angles,
 )
-from .branches import (
-    branch_summary_lines,
-    is_branch_resolved,
-    resolve_branch_draws,
-)
 from .corner_utils import (
     collect_corner_samples,
     histogram_grid_degenerate,
@@ -58,7 +56,7 @@ from .diagnostics import (
     log_bound_pileups,
     log_cap_alarms,
 )
-from .logger import fmt_duration, setup_logging
+from .logger import bullets, fmt_duration, log_warning_recap, setup_logging
 from .mkparam import write_param_file
 from .outputs.ledger import (
     HOT_FAILED,
@@ -71,6 +69,7 @@ from .outputs.ledger import (
 from .outputs.modeling import build_modeling_output, compile_modeling_pdf
 from .outputs.modes import DEFAULT_MAX_INVALID_FRAC, mode_suffix
 from .outputs.report_pipeline import build_mode_reports
+from .plotrender import plot_pool
 from .polish import (
     DEFAULT_POLISH_TIMEOUT_S,
     polish_rounds,
@@ -86,6 +85,7 @@ from .trace_meta import (
     apply_metadata,
     check_trace_coordinates,
     check_trace_freshness,
+    restore_build_choices,
     stamp_trace_attr,
     structural_metadata,
 )
@@ -159,6 +159,7 @@ KNOWN_SAMPLER_KEYS = {
     "eval_timeout",
     "rung_thin_factor",
     "rung_thin_start",
+    "rung_thin_after",
     "collect_rung_timing",
     "swap_schedule",
     "seed_polish",
@@ -169,6 +170,7 @@ KNOWN_SAMPLER_KEYS = {
     "start_dispersion",
     "tune_forecast",
     "tune_forecast_after",
+    "nuts",
 }
 
 
@@ -328,6 +330,23 @@ def _wrapup_interrupt_note(config):
 # Every `method:` value _run_fit dispatches on, in the order the dispatch
 # tests them.  This is the universe METHOD_ONLY_SAMPLER_KEYS is scored
 # against, so a new sampler branch belongs here in the same edit.
+LARGE_POLISH_MOVE_SIGMA = 3.0
+"""A seed-polish move of a user's start value larger than this many of the
+element's own 1-sigma widths at the start (``Parameter.start_width``: the
+startup probe's measured 0.5-nat step) is a WARNING after the startup table;
+smaller moves are the polish doing its job and are logged at DEBUG
+(docs/logging.md, JDE 2026-11-08).
+
+Why a multiple of the uncertainty and not a percentage: a percentage is right
+only by coincidence of units -- a 10% move of a noise variance is irrelevant
+while a 1% move of a t_0 can be hundreds of sigma.  Why 3: the width is the
+CONDITIONAL one (curvature along one axis, the others held), which is at most
+the marginal width, so a seed fitted to the same data can sit a sigma or two
+off in this unit through ordinary correlations alone; a move past 3 sigma
+costs at least ~4.5 nats along that axis alone (k**2 / 2), which a seed from
+the same model and data does not do -- it is stale, from a different model,
+or a different solution."""
+
 SAMPLER_METHODS = (
     "nuts",
     "numpyro",
@@ -467,6 +486,9 @@ METHOD_ONLY_SAMPLER_KEYS = {
     # pymc.sampling.jax.sample_jax_nuts only.
     "chain_method": _JAX_METHODS,
     "jitter": _JAX_METHODS,
+    # The NUTS options block (samplers/nuts_options.py, #623): every HMC
+    # path translates it into its own backend's spelling.
+    "nuts": _HMC_METHODS,
     # samplers/nested.py only.
     "nested_backend": ("nested",),
     "nlive": ("nested",),
@@ -510,6 +532,7 @@ METHOD_ONLY_SAMPLER_KEYS = {
     "de_partner_snapshot": ("ptde_async",),
     "rung_thin_factor": ("ptde",),
     "rung_thin_start": ("ptde",),
+    "rung_thin_after": ("ptde",),
 }
 
 # The other half of the vocabulary: keys every path reads, whatever `method:`
@@ -544,8 +567,9 @@ ALL_METHOD_SAMPLER_KEYS = {
 # stall either of them on any method).
 METHOD_ONLY_KEYS_HONORED_ELSEWHERE = {
     "eval_timeout": (
-        "the seed polish's DE engine and the startup whitening probe still "
-        "bound every logp call by it"
+        "the seed polish's DE engine, the startup whitening probe and the "
+        "wrap-up's per-draw evaluations (lp, branch weights, evidence, "
+        "hot-chain midpoints) still bound every logp call by it"
     ),
 }
 
@@ -720,11 +744,28 @@ def warn_unknown_sampler_keys(sampler_cfg):
     )
     if unknown:
         logger.warning(
-            f"Unrecognized key(s) in the sampler block will be ignored: "
-            f"{unknown}. "
-            f"Did you mean 'method'? Valid sampler keys: {sorted(KNOWN_SAMPLER_KEYS)}"
+            f"Unrecognized key(s) {', '.join(map(repr, unknown))} in the "
+            f"sampler block will be ignored.{_did_you_mean(unknown, KNOWN_SAMPLER_KEYS)}"
+            f"\nCorrect or remove them; valid sampler keys: "
+            f"{', '.join(sorted(KNOWN_SAMPLER_KEYS))}."
         )
     return unknown
+
+
+def _did_you_mean(unknown, known):
+    """' Did you mean ...?' for the unknown keys with a near-miss among the
+    known ones (case is never folded: a case variant is suggested, never
+    accepted); empty when none is close."""
+    import difflib
+
+    hints = []
+    for key in unknown:
+        close = difflib.get_close_matches(
+            str(key), sorted(map(str, known)), n=1, cutoff=0.75
+        )
+        if close:
+            hints.append(f"'{key}' -> '{close[0]}'")
+    return f"  Did you mean: {', '.join(hints)}?" if hints else ""
 
 
 def warn_unknown_block_keys(block_cfg, known, name):
@@ -749,8 +790,10 @@ def warn_unknown_block_keys(block_cfg, known, name):
     unknown = sorted(set(block_cfg) - set(known))
     if unknown:
         logger.warning(
-            f"Unrecognized key(s) in the {name} block will be ignored: "
-            f"{unknown}. Valid {name} keys: {sorted(known)}"
+            f"Unrecognized key(s) {', '.join(map(repr, unknown))} in the "
+            f"{name} block will be ignored.{_did_you_mean(unknown, known)}"
+            f"\nCorrect or remove them; valid {name} keys: "
+            f"{', '.join(sorted(known))}."
         )
     return unknown
 
@@ -792,13 +835,12 @@ def run_fit(config, user_params=None):
     extra.
     """
     from exozippy.gui.status import GuiReporter
-    from exozippy.pytensor_fallback import ensure_usable_backend
-
     # Probe the C toolchain before anything compiles: a missing g++ or
     # missing Python.h otherwise surfaces as a CompileError deep inside the
     # first pytensor.function call. Falls back to the (much slower)
-    # pure-Python backend with a loud banner naming the fix.
-    ensure_usable_backend()
+    # pure-Python backend with a WARNING naming the fix.  Called by
+    # _run_fit right after setup_logging, so that warning reaches
+    # <prefix>.log and the recap (it was printed to stderr only).
 
     gui = GuiReporter.from_config(config)
     gui.phase("preparing")
@@ -839,6 +881,9 @@ def _run_fit(config, gui, user_params=None):
     parent_dir.mkdir(parents=True, exist_ok=True)
 
     setup_logging(prefix, config.get("logger_level", "INFO"))
+    from exozippy.pytensor_fallback import ensure_usable_backend
+
+    ensure_usable_backend()
 
     # 1b. The credible-interval width every report is written in.  Applied
     # HERE, before anything can summarize a posterior, because the setting is
@@ -911,7 +956,15 @@ def _run_fit(config, gui, user_params=None):
         seed = int(_seed_raw)
         seed_source = "config"
     recompute_trace = sampler_cfg.get("recompute_trace", False)
+    # Storage thinning: keep every nthin-th draw.  The PTDE samplers apply
+    # it IN MEMORY (review 6.4.7: they used to hold every draw until the
+    # save, ~190 kB/draw on a ~40-parameter fit); every other sampler is
+    # thinned at the save (_save_sampled_trace).  Checked here, once, for
+    # every method: a value below 1 used to mean "no thinning" on one path
+    # and would raise on the other.
     nthin = int(sampler_cfg.get("nthin", 1))
+    if nthin < 1:
+        raise ValueError(f"sampler.nthin must be >= 1, got {nthin}")
     # Data-driven whitening: probe each raw element's true local scale from
     # the start and rescale the model's whitening in place before sampling.
     # On by default; 'measure_scales: false' keeps the preliminary scales
@@ -957,8 +1010,15 @@ def _run_fit(config, gui, user_params=None):
     rung_thin_start = (
         int(_rung_thin_start_raw) if _rung_thin_start_raw is not None else None
     )
+    rung_thin_after = int(sampler_cfg.get("rung_thin_after", 0))
     collect_rung_timing = bool(sampler_cfg.get("collect_rung_timing", False))
     swap_schedule = sampler_cfg.get("swap_schedule", "deo")
+    # NUTS options (dense_mass, max_tree_depth), validated HERE -- before
+    # any work exists to lose -- and translated per backend at the dispatch
+    # (samplers/nuts_options.py, #623).  An unknown key RAISES.
+    nuts_opts = nuts_options.validate_nuts_options(
+        sampler_cfg.get("nuts", None)
+    )
     if profile:
         pytensor.config.profile = True
 
@@ -987,6 +1047,9 @@ def _run_fit(config, gui, user_params=None):
     # trace BEFORE the build, the way the whitening is restored after it.
     if os.path.exists(str(prefix) + "_trace.nc") and not recompute_trace:
         restore_direct_angles(system, str(prefix) + "_trace.nc")
+        # Likewise the build choices the run settled after its polish (the
+        # automatic exposure ninterp): the draws were scored under them.
+        restore_build_choices(system, str(prefix) + "_trace.nc")
     gui.phase("compiling")  # build_model + get_mcmc_init compile the graph
     model = system.build_model()
 
@@ -1032,8 +1095,11 @@ def _run_fit(config, gui, user_params=None):
         build_modeling_output(system, prefix)
     except Exception:
         logger.warning(
-            "modeling-draft generation failed (non-fatal)", exc_info=True
+            f"The paper draft {prefix}_paper.tex could not be written (an "
+            f"internal error; the traceback is in the log file).  The fit "
+            f"continues; the draft is regenerated at wrap-up."
         )
+        logger.debug("modeling-draft generation failed", exc_info=True)
 
     # 4. Sample
     #
@@ -1190,6 +1256,22 @@ def _run_fit(config, gui, user_params=None):
                 )
                 raw_start = system.get_raw_start(model)
                 polished_start = True
+
+                # Build choices made at the BUILD start, re-checked at the
+                # polished one (Component.check_at_point): an automatic
+                # exposure ninterp that no longer meets its tolerance is
+                # raised (components/instrument.md, "Choosing ninterp").
+                # A raise changes the likelihood graph but no coordinate,
+                # so the model is rebuilt with the polished point carried
+                # across physically -- HERE, before the anchor re-centering
+                # and the whitening probe, so neither runs twice.  The old
+                # model's context is left first (the direct-angle rebuild
+                # below does the same).
+                if system.check_at_point(model, raw_start, "polished"):
+                    model_context.close()
+                    model = system.rebuild_carrying_start(raw_start)
+                    model_context.enter_context(model)
+                    raw_start = system.get_raw_start(model)
 
             # The automatic direct-angle switch needs a compiled logp; it is
             # compiled ONCE here and shared with the probe below, so a model
@@ -1409,6 +1491,13 @@ def _run_fit(config, gui, user_params=None):
             trace_stamp[UNITS_ATTR] = POSTERIOR_UNITS_UNFINISHED
             trace_stamp[SEED_LEDGER_ATTR] = ledger_to_json(seed_ledger)
 
+            # The setup's warnings, repeated as one short recap right where
+            # the user is looking before a long sampling phase begins: the
+            # originals are scattered through the setup log, and the one
+            # that matters can sit among dozens of narrative lines
+            # (docs/logging.md, "Warnings must not be buried").
+            log_warning_recap("during setup", logfile=f"{prefix}.log")
+
             # do the sampling and save the results
             gui.phase("sampling")
             if method in ("numpyro", "blackjax", "nutpie"):
@@ -1416,7 +1505,7 @@ def _run_fit(config, gui, user_params=None):
                     importlib.import_module(method)
                 except ImportError:
                     logger.warning(
-                        f"{method} is not installed — falling back to PyMC NUTS. "
+                        f"{method} is not installed -- falling back to PyMC NUTS. "
                         f"Install with: poetry install --extras jax"
                     )
                     method = "nuts"
@@ -1480,6 +1569,7 @@ def _run_fit(config, gui, user_params=None):
                     start_dispersion=start_dispersion,
                     rung_thin_factor=rung_thin_factor,
                     rung_thin_start=rung_thin_start,
+                    rung_thin_after=rung_thin_after,
                     collect_rung_timing=collect_rung_timing,
                     swap_schedule=swap_schedule,
                     adapt_ladder=adapt_ladder,
@@ -1487,6 +1577,7 @@ def _run_fit(config, gui, user_params=None):
                     progress_callback=gui.progress_callback,
                     tune_forecast=tune_forecast,
                     tune_forecast_after=tune_forecast_after,
+                    nthin=nthin,
                 )
             elif method == "ptde_async":
                 # The non-blocking PTDE dispatch loop (see samplers.md)
@@ -1526,6 +1617,7 @@ def _run_fit(config, gui, user_params=None):
                     progress_callback=gui.progress_callback,
                     tune_forecast=tune_forecast,
                     tune_forecast_after=tune_forecast_after,
+                    nthin=nthin,
                 )
             elif method == "nested":
                 # Nested sampling on the full model (samplers/nested.py):
@@ -1538,7 +1630,7 @@ def _run_fit(config, gui, user_params=None):
                 from exozippy.samplers.nested import nested_sample
 
                 if raw_starts is not None and len(raw_starts) > 1:
-                    logger.info(
+                    logger.debug(
                         "nested: multi-seed starts are ignored -- the "
                         "search is prior-driven by construction"
                     )
@@ -1607,6 +1699,11 @@ def _run_fit(config, gui, user_params=None):
                     chain_method=chain_method,
                     nuts_sampler=method,
                     random_seed=seed,
+                    nuts_kwargs=(
+                        nuts_options.numpyro_kwargs(nuts_opts)
+                        if method == "numpyro"
+                        else nuts_options.blackjax_kwargs(nuts_opts)
+                    ),
                 )
             elif method == "nutpie":
                 # No start is passed, and here that FIXES the branch rather
@@ -1642,6 +1739,7 @@ def _run_fit(config, gui, user_params=None):
                         cores=cores,
                         random_seed=seed,
                         return_inferencedata=True,
+                        nuts=nuts_options.nutpie_kwargs(nuts_opts),
                     )
             elif method in de_metropolis.STEP_CLASSES:
                 # Gradient-free differential-evolution MCMC (ter Braak 2006 /
@@ -1734,7 +1832,10 @@ def _run_fit(config, gui, user_params=None):
                 # BEFORE the probe so the scales are measured around the
                 # polished point; re-centering is what makes the start sit
                 # there too.
-                step = pm.NUTS(target_accept=target_accept)
+                step = pm.NUTS(
+                    target_accept=target_accept,
+                    **nuts_options.pymc_nuts_step_kwargs(nuts_opts, model),
+                )
                 with sigterm_as_interrupt():
                     idata = pm.sample(
                         draws=draws,
@@ -1788,7 +1889,35 @@ def _run_fit(config, gui, user_params=None):
         )
     except Exception as exc:
         _record_wrapup_failure(exc, wrapup.current, prefix, trace_path)
+        log_warning_recap(
+            "during this run, which stopped with an error",
+            logfile=f"{prefix}.log",
+        )
         raise
+    # Every warning of the run, setup and sampling and wrap-up, once more at
+    # the end, where a user who walked away from the fit looks first.
+    log_warning_recap("during this run", logfile=f"{prefix}.log")
+
+
+def _median_raw_point(system, model, idata):
+    """The posterior's median draw (``summary_plot.median_draw_point``) as
+    a raw point keyed by the model's value variables, the form
+    ``Component.check_at_point`` takes."""
+    from .outputs.summary_plot import median_draw_point
+
+    _, (chain, draw), _ = median_draw_point(system, idata)
+    posterior = idata.posterior
+    point = {}
+    for var in model.value_vars:
+        if var.name not in posterior:
+            raise KeyError(
+                f"The trace has no sampled variable {var.name!r} of the "
+                f"model; it cannot give the model's median point."
+            )
+        point[var.name] = np.asarray(
+            posterior[var.name].values[chain, draw], dtype=float
+        )
+    return point
 
 
 def _wrap_up(
@@ -1821,7 +1950,25 @@ def _wrap_up(
     # trace always needs it; a reused one only when the run that wrote it
     # died before this point (it is then stamped POSTERIOR_UNITS_UNFINISHED).
     wrapup.stage("finishing the saved trace (lp, user units)")
-    _finish_saved_trace(idata, model, system, trace_path, cores=cores)
+    _finish_saved_trace(
+        idata,
+        model,
+        system,
+        trace_path,
+        cores=cores,
+        eval_timeout=eval_timeout,
+    )
+
+    # The build choices re-checked at the posterior median, warn only
+    # (Component.check_at_point; the automatic exposure ninterp and a
+    # user's, components/instrument.md "Choosing ninterp"): the start can
+    # be far from the posterior, and a count fixed before sampling cannot
+    # change now.
+    if system.checks_at_point():
+        wrapup.stage("re-checking exposure node counts at the median")
+        system.check_at_point(
+            model, _median_raw_point(system, model, idata), "median"
+        )
 
     # Collapse any exact label degeneracy a component declares (review
     # 1.8.3's ascending node is the one case today).  HERE, and exactly once:
@@ -1831,35 +1978,6 @@ def _wrap_up(
     # ledger come to disagree about how many solutions a chain found.
     wrapup.stage("collapsing declared label degeneracies")
     fold_degeneracies(system, model, idata)
-
-    # Branch-marginalized parameterizations (System.register_branch_
-    # alternative; today V_c/V_e): every Deterministic in the trace was
-    # evaluated on the PRIMARY branch, which is not the posterior of anything
-    # branch-dependent.  Draw each draw's branch combination from the
-    # mixture's own per-combination weights, seeded from this run's seed, and
-    # re-derive every branch-dependent quantity under it (exozippy/branches.py
-    # -- one draw per draw, NEVER an average).  Here, at the same seam as the
-    # fold and for the same reason: every consumer below -- modes, tables,
-    # plots, the restart file -- must see the same draws.  The trace on disk
-    # is rewritten with them, because mkparam reads it from there.
-    if system._branch_alternatives and is_branch_resolved(idata):
-        # A reused trace: run.py rewrote it resolved when it was sampled, so
-        # its draws ARE the assigned branches (JDE 2026-10-01: the trace on
-        # disk is the branch-resolved posterior).  Read, never re-resolved.
-        logger.info(
-            "trace is already branch-resolved (sample_stats"
-            "['branch_combination']); reusing its per-draw branches."
-        )
-    elif system._branch_alternatives:
-        wrapup.stage("drawing each draw's branch combination (V_c/V_e roots)")
-        lookup = system.get_parameter_lookup()
-        rebranched = resolve_branch_draws(
-            system, model, idata, param_lookup=lookup, cores=cores
-        )
-        _convert_posterior_to_user_units(idata, lookup, only=rebranched)
-        tmp_trace = str(trace_path) + ".branches.tmp"
-        idata.to_netcdf(tmp_trace)
-        os.replace(tmp_trace, trace_path)
 
     # Post-hoc burn-in + stuck-chain trimming (samplers/convergence.py). We
     # keep the FULL, untrimmed trace on disk (idata.to_netcdf above / the
@@ -1955,8 +2073,10 @@ def _wrap_up(
         == "evidence",
         seed_ledger=seed_ledger,
         hot_status=hot_status,
-        # The bridge's logp pool takes the sampler's grant (2.6.43 audit).
+        # The bridge's logp pool takes the sampler's grant (2.6.43 audit)
+        # and bounds each call by eval_timeout (2.6.44).
         cores=cores,
+        eval_timeout=eval_timeout,
     )
 
     # A posterior piled against a component's modelling cap (the hogg
@@ -2028,8 +2148,13 @@ def _wrap_up(
         f"posterior plots for {len(system.active_components)} component(s)"
     )
     draws = _plot_points(system, idata, idata, exclude=report_only)
-    for comp in system.active_components.values():
-        comp.plot(system, draws, filename_prefix=str(prefix) + "_mcmc")
+    # The posterior plots, the summary figure and the per-mode plots call
+    # plot_data once per draw; on a finite-source binary lens that is ~74
+    # logp-equivalents a draw (review 2.6.44), so they get the sampler's
+    # grant and eval_timeout (plotrender.plot_pool).
+    with plot_pool(cores, eval_timeout):
+        for comp in system.active_components.values():
+            comp.plot(system, draws, filename_prefix=str(prefix) + "_mcmc")
 
     # The one-page system figure (outputs/summary_plot.py) at the median
     # draw of the posterior the tables above were built from -- `idata` is
@@ -2043,15 +2168,17 @@ def _wrap_up(
     wrapup.stage("one-page summary figure")
     from .outputs.summary_plot import write_summary_plot
 
-    write_summary_plot(
-        system,
-        idata,
-        f"{prefix}_mcmc_summary.pdf",
-        title=(config.get("run") or {}).get("name"),
-        # the random draws only: the figure draws its own median-draw point,
-        # which _plot_points put first in `draws` for the component PDFs
-        draws=draws[1:],
-    )
+    with plot_pool(cores, eval_timeout):
+        write_summary_plot(
+            system,
+            idata,
+            f"{prefix}_mcmc_summary.pdf",
+            title=(config.get("run") or {}).get("name"),
+            # the random draws only: the figure draws its own median-draw
+            # point, which _plot_points put first in `draws` for the
+            # component PDFs
+            draws=draws[1:],
+        )
 
     # Multimodal posteriors: re-emit the same corner + component plots once
     # per mode, restricted to that mode's draws (interim solution; a
@@ -2063,7 +2190,8 @@ def _wrap_up(
         wrapup.stage(
             f"per-mode outputs for {mode_report.n_modes} identified modes"
         )
-        _emit_per_mode_outputs(system, idata, mode_report, prefix)
+        with plot_pool(cores, eval_timeout):
+            _emit_per_mode_outputs(system, idata, mode_report, prefix)
 
     # Final modeling-draft checkpoint: the table fragments and posterior
     # plots now exist on disk and the convergence/mode facts are known, so
@@ -2381,23 +2509,27 @@ def inspect_start(
         line = f"-----   {text}"
         return line + " " * max(table_width - len(line) - 5, 1) + "-----"
 
-    logger.info("-" * table_width)
-    logger.info(
+    # The table is ONE log record (docs/logging.md): it is the deliberate
+    # table of the startup narrative, and one record keeps it in one block
+    # in the file log's timestamps and in any handler that counts records.
+    table = []
+    table.append("-" * table_width)
+    table.append(
         _banner(
             "Starting points and penalties (Physical Space) with measured whitening scales"
         )
     )
-    logger.info(
+    table.append(
         _banner(
             "Scale is the data-driven 1-sigma step measured from the start (the 0.5-nat logp contour);"
         )
     )
-    logger.info(
+    table.append(
         _banner(
             "the sampler steps in units of it.  N/A marks parameters that are not sampled (fixed/derived)."
         )
     )
-    logger.info(
+    table.append(
         _banner(
             "Log-Prob for parameters includes summed penalties from bounds and priors."
         )
@@ -2410,10 +2542,10 @@ def inspect_start(
         for line in textwrap.wrap(
             f"TOPOLOGY REVISED: {message}", max(table_width - 13, 40)
         ):
-            logger.warning(_banner(line))
-    logger.info("-" * table_width)
-    logger.info(header)
-    logger.info("-" * table_width)
+            table.append(_banner(line))
+    table.append("-" * table_width)
+    table.append(header)
+    table.append("-" * table_width)
 
     # --- PART 1: CORE PARAMETERS ---
     for p in auditor.all_params:
@@ -2563,7 +2695,7 @@ def inspect_start(
 
             prior_str = p.get_prior_str(i, latex=False)
 
-            logger.info(
+            table.append(
                 f"{row_label:>{max_label_len}} | {val_str} | {scale_str} | {p.get_unit_str(i):>12} | {param_logps.get(p.label, 0.0):10.2f} | {prior_str}{user_flag}"
             )
 
@@ -2616,10 +2748,11 @@ def inspect_start(
                 elif parent:
                     p_info = parent.get_prior_str(latex=False)
 
-            logger.info(
+            table.append(
                 f"{node:>{max_label_len}} | {'N/A':>15} | {'N/A':>10} | {'---':>12} | {lp:10.2f} | {p_info}{' *' if is_user else ''}"
             )
-    logger.info("-" * table_width)
+    table.append("-" * table_width)
+    logger.info("\n".join(table))
 
     # --- 3. THE FATAL CHECK ---
     bad_params = {k: v for k, v in param_logps.items() if not np.isfinite(v)}
@@ -2632,13 +2765,11 @@ def inspect_start(
             f"  -> {k}: {v}" for k, v in {**bad_params, **bad_nodes}.items()
         )
         logger.error(
-            "!" * 40 + "\n"
-            "Fatal error: the starting model returned an infinite/NaN penalty!\n"
-            "The following nodes have Infinite or NaN Log-Probability:\n"
+            "The starting model has an infinite or NaN log-probability, so "
+            "the fit cannot start.  Non-finite terms:\n"
             f"{bad_list}\n"
-            "Check your initial values against your bounds/priors!\n"
-            + "!"
-            * 40
+            "Check those start values against their bounds and priors in "
+            "the params file."
         )
         raise ValueError(
             "Initialization failed due to non-finite Log-Probability."
@@ -2646,12 +2777,11 @@ def inspect_start(
 
     if flat_warnings:
         logger.warning(
-            "?" * 60 + "\n"
-            f"WARNING: logp is flat along: {flat_warnings}. Check your bounds/initialization.\n"
-            "These parameters keep their preliminary whitening scale.\n"
-            "Even a single unconstrained parameter will destroy HMC efficiency.\n"
-            + "?"
-            * 60
+            f"logp is flat along {flat_warnings}: the start does not "
+            "constrain them, so they keep their preliminary whitening scale "
+            "and even one unconstrained parameter destroys HMC efficiency.\n"
+            "Give each a prior or tighter bounds in the params file, or "
+            "check its start value."
         )
 
     # The unmatched-params-key warning used to be emitted here, from this
@@ -2679,28 +2809,34 @@ def inspect_start(
         else auditor.check_user_starts()
     )
     if start_misses:
-        lines = []
-        # The component's own seeding recipe (Parameter.seed_remedy, review
-        # 8.6.15), once per distinct sentence, naming the keys it answers:
-        # mulensevent.t_E, pi_E_N and pi_E_E share one and miss together.
+        # One WARNING: the headline names every key, then the remedies
+        # (the component's own seeding recipe, Parameter.seed_remedy, review
+        # 8.6.15, once per distinct sentence -- mulensevent.t_E, pi_E_N and
+        # pi_E_E share one and miss together).  The per-key detail is DEBUG.
         remedies = {}
         for f in start_misses:
-            lines.append(
+            logger.debug(
                 f"  {f['key']}: you set {f['requested']:.6g}, the model "
                 f"is built at {f['produced']:.6g} ({f['rel']:+.2%}) -- "
                 f"{f['detail']}"
             )
             if f["remedy"]:
                 remedies.setdefault(f["remedy"], []).append(f["key"])
-        for remedy, keys in remedies.items():
-            lines.append(f"  For {', '.join(keys)}: {remedy}")
+        named = bullets(
+            f"{f['key']}: you set {f['requested']:.6g}, the model is built "
+            f"at {f['produced']:.6g} ({f['rel']:+.1%})"
+            for f in start_misses
+        )
+        remedy_text = "".join(
+            f"\nFor {', '.join(keys)}: {remedy}"
+            for remedy, keys in remedies.items()
+        )
         logger.warning(
-            "?" * 60 + "\n"
-            "WARNING: the model is not built at every value you set:\n"
-            + "\n".join(lines)
-            + "\nThese are START values, so the fit can still move to the "
-            "right answer -- but if a value above is one you meant to "
-            "pin, the model is not starting where you think.\n" + "?" * 60
+            f"The model is not built at every value you set "
+            f"({len(start_misses)}).  They are start values, so the fit can "
+            f"still move, but a "
+            f"value you meant to pin is not where the model starts "
+            f"(per-key detail in the log file).\n{named}" + remedy_text
         )
 
     # THE SEED POLISH'S OWN ACCOUNT.  A value the derivation delivered and
@@ -2710,27 +2846,64 @@ def inspect_start(
     # the seeds are stale or the model is not the one they were fitted
     # with, and that is the reader's cue to refresh them -- so the report
     # names the seed, not the derivation.
+    #
+    # Every move is listed at DEBUG; only a LARGE move -- more than
+    # LARGE_POLISH_MOVE_SIGMA of the element's own 1-sigma width at the
+    # start -- is a WARNING: the polish exists to move the start to the
+    # optimum, and a move inside the parameter's uncertainty is the polish
+    # working, not news (docs/logging.md).  An element the sampler does not
+    # move (derived, pinned) has no width; its move follows from the sampled
+    # elements it is computed from, which are judged themselves.
     if build_start_values:
-        moves = auditor.polish_moves(build_start_values)
-        if moves:
-            lines = [
-                f"  {m['key']}: you set {m['requested']:.6g}, the polish "
-                f"moved the start to {m['polished']:.6g} ({m['rel']:+.2%})"
-                for m in moves
-            ]
-            logger.warning(
-                "?" * 60 + "\n"
-                f"NOTE: the seed polish moved {len(moves)} of the start "
-                "values you set (it promotes the start to its basin "
-                "optimum, and it left these seeds behind):\n"
-                + "\n".join(lines)
-                + "\nA large move means the seed is not near this model's "
-                "optimum -- a stale seed, or a different solution.  To hold "
-                "a value fixed through the polish, pin it (sigma: 0); to "
-                "keep the seeds as the start, set seed_polish: false.\n"
-                + "?"
-                * 60
+        report_polish_moves(auditor.polish_moves(build_start_values))
+
+
+def report_polish_moves(moves):
+    """Log the seed polish's moves of the user's start values: every move at
+    DEBUG, and ONE WARNING listing the moves larger than
+    LARGE_POLISH_MOVE_SIGMA of the element's own width (``n_sigma`` from
+    ``ModelAuditor.polish_moves``; None for an element the sampler does not
+    move, which never warns).  Returns the list of moves that warned."""
+
+    def _move_str(m):
+        rel = (
+            f"{m['rel']:+.3g} from 0"
+            if m.get("absolute")
+            else f"{m['rel']:+.0%}"
+        )
+        if m["n_sigma"] is None:
+            return f"{rel}; not sampled"
+        return f"{rel}, {m['n_sigma']:.3g} sigma"
+
+    for m in moves:
+        logger.debug(
+            f"  seed polish: {m['key']}: you set {m['requested']:.6g}, "
+            f"the polish moved the start to {m['polished']:.6g} "
+            f"({_move_str(m)})"
+        )
+    large = [
+        m
+        for m in moves
+        if m["n_sigma"] is not None and m["n_sigma"] > LARGE_POLISH_MOVE_SIGMA
+    ]
+    if large:
+        logger.warning(
+            f"The seed polish moved {len(large)} of your start values by "
+            f"more than {LARGE_POLISH_MOVE_SIGMA:g} sigma:\n"
+            + bullets(
+                f"{m['key']}: {m['requested']:.6g} -> {m['polished']:.6g} "
+                f"({m['n_sigma']:.3g} sigma)"
+                for m in large
             )
+            + '\nSet "sampler: {seed_polish: false}" to start at the seeds or '
+            '"sigma: 0" in the params file to fix it throughout the fit.'
+        )
+    elif moves:
+        logger.debug(
+            f"seed polish moved {len(moves)} start value(s) you set, none by "
+            f"more than {LARGE_POLISH_MOVE_SIGMA:g} sigma."
+        )
+    return large
 
 
 def _add_sampler_prose(system, method, swap_schedule="deo"):
@@ -2979,6 +3152,8 @@ def _format_summary(idata, diag, system=None, exclude=()):
             f"[{hit['lower']:.4g}, {hit['upper']:.4g}] -- {what}; the "
             f"reported interval is cut off there, not measured"
         )
+    for msg in getattr(system, "_posterior_warnings", None) or []:
+        header.append(f"# WARNING: {msg}")
     drift = diag.get("drift")
     if drift is not None:
         flag = "" if drift["stationary"] else "WARNING: "
@@ -2991,7 +3166,6 @@ def _format_summary(idata, diag, system=None, exclude=()):
             f"Rhat<={diag.get('max_rhat_threshold')}, "
             f"ESS>={diag.get('min_ess_threshold')}"
         )
-    header += ["# " + line for line in branch_summary_lines(idata)]
     # to_string(), not str(): str(df) elides middle columns ("...") at
     # narrow terminal widths, silently dropping ess_bulk/ess_tail/r_hat --
     # the columns downstream tooling (e.g. examples/DC2018's collector)
@@ -3099,6 +3273,7 @@ def _element_coord_labels(da):
 # forking; child processes inherit them via copy-on-write without IPC.
 _LP_FN = None
 _LP_POINT_MAP = None
+_LP_DRAWS = None
 
 
 def _write_trace_atomic(idata, trace_path):
@@ -3131,9 +3306,26 @@ def _save_sampled_trace(idata, trace_path, *, nthin, seed, stamp):
     The write itself can still fail (a full disk).  Then the draws are
     pickled beside the trace as a last record and the ORIGINAL error
     propagates -- this never continues past an unsaved trace.
+
+    Storage thinning happens ONCE per group.  The PTDE samplers thin their
+    T=1 draws in memory (review 6.4.7) and mark the trace with
+    ``posterior.attrs[NTHIN_IN_MEMORY_ATTR]``; for a marked trace only the
+    groups the sampler did NOT thin (the hot-rung group) are thinned here,
+    as they always were.  An unmarked trace -- NUTS, numpyro, blackjax,
+    nutpie, demc -- is thinned here whole, as before.  run_fit hands the
+    samplers the same nthin it hands this function.
     """
     if nthin > 1:
-        idata = idata.sel(draw=slice(None, None, nthin))
+        if NTHIN_IN_MEMORY_ATTR in idata.posterior.attrs:
+            for group in [
+                g
+                for g in idata.children
+                if g not in IN_MEMORY_THINNED_GROUPS
+                and "draw" in idata[g].dims
+            ]:
+                idata[group] = idata[group].sel(draw=slice(None, None, nthin))
+        else:
+            idata = idata.sel(draw=slice(None, None, nthin))
     # Record the storage thinning on the trace.  Consecutive stored draws
     # that are really nthin sampler steps apart make mode changes look more
     # independent than they are, so outputs.modes must be told rather than
@@ -3164,7 +3356,9 @@ def _save_sampled_trace(idata, trace_path, *, nthin, seed, stamp):
     return idata
 
 
-def _finish_saved_trace(idata, model, system, trace_path, cores=None):
+def _finish_saved_trace(
+    idata, model, system, trace_path, cores=None, eval_timeout=None
+):
     """The post-save half of the save path; returns whether it ran.
 
     A trace stamped ``POSTERIOR_UNITS_UNFINISHED`` (a fresh one, or one
@@ -3179,7 +3373,13 @@ def _finish_saved_trace(idata, model, system, trace_path, cores=None):
         return False
     # Ensure lp is in sample_stats; computed and persisted once, so no later
     # reader (modes, mkparam, the plotters) has to recompute it.
-    _ensure_lp(idata, model, cores=cores, trace_path=trace_path)
+    _ensure_lp(
+        idata,
+        model,
+        cores=cores,
+        trace_path=trace_path,
+        eval_timeout=eval_timeout,
+    )
     # Convert sampled variables to user-facing units before archiving, so
     # the trace file, trace plots, ArviZ summary and mkparam output all use
     # the units the user specified.
@@ -3218,7 +3418,7 @@ def _hot_search_from_trace(idata, modes_cfg):
     """
     if modes_cfg.get("rerun_hot_search", False):
         if HOT_SEARCH_ATTR in idata.attrs:
-            logger.info(
+            logger.debug(
                 "hot-chain suppressed-mode search: the trace carries a "
                 "completed search, but modes: {rerun_hot_search: true} asks "
                 "for a fresh one; searching again."
@@ -3260,7 +3460,7 @@ def _persist_hot_search(trace_path, idata, seed_ledger, hot_status):
     blob = hot_search_to_json(seed_ledger, hot_status)
     stamp_trace_attr(trace_path, HOT_SEARCH_ATTR, blob)
     idata.attrs[HOT_SEARCH_ATTR] = blob
-    logger.info(
+    logger.debug(
         "hot-chain suppressed-mode search stamped on %s (%s); a "
         "recompute_trace: false rerun reuses it.",
         trace_path,
@@ -3289,20 +3489,29 @@ def _seed_ledger_from_trace(idata, trace_path):
     return ledger_from_json(blob)
 
 
-def _lp_eval_chain(args):
-    """Evaluate logp for every draw in one chain (runs in a forked child)."""
-    chain_data, chain_idx, n_draws = args
-    lp_chain = np.full(n_draws, np.nan)
-    for d in range(n_draws):
-        point = {
-            _LP_POINT_MAP[tname]: np.atleast_1d(chain_data[tname][d])
-            for tname in chain_data
-        }
-        lp_chain[d] = float(_LP_FN(point))
-    return chain_idx, lp_chain
+def _lp_eval_range(lo, hi):
+    """lp at flattened draws [lo, hi) (in a forked worker, or in-process).
+
+    Reads the compiled logp, the trace->value-variable name map and the
+    (chain*draw, ...) draw arrays from the module globals
+    _compute_lp_from_model sets before samplers._common.map_draws forks.
+    """
+    return [
+        float(
+            _LP_FN(
+                {
+                    _LP_POINT_MAP[tname]: np.atleast_1d(_LP_DRAWS[tname][i])
+                    for tname in _LP_DRAWS
+                }
+            )
+        )
+        for i in range(lo, hi)
+    ]
 
 
-def _ensure_lp(idata, model=None, cores=None, trace_path=None):
+def _ensure_lp(
+    idata, model=None, cores=None, trace_path=None, eval_timeout=None
+):
     """Make sure ``idata.sample_stats["lp"]`` exists; return whether it does.
 
     NUTS writes lp itself; the Metropolis/DE families and PTDE do not, so it
@@ -3334,9 +3543,13 @@ def _ensure_lp(idata, model=None, cores=None, trace_path=None):
     if model is None:
         return False
 
-    logger.info("lp is not in the trace -- computing it from the model")
-    lp_vals = _compute_lp_from_model(
-        model, idata, cores=cores, trace_path=trace_path
+    logger.debug("lp is not in the trace -- computing it from the model")
+    lp_vals, n_timed_out = _compute_lp_from_model(
+        model,
+        idata,
+        cores=cores,
+        trace_path=trace_path,
+        eval_timeout=eval_timeout,
     )
 
     import xarray as xr
@@ -3351,10 +3564,15 @@ def _ensure_lp(idata, model=None, cores=None, trace_path=None):
             "draw": idata.posterior.draw,
         },
     )
+    # How many of those draws have NaN lp because their call outlasted
+    # eval_timeout (review 2.6.44): on the trace, not only in the log.
+    idata.sample_stats["lp"].attrs["n_eval_timeout"] = int(n_timed_out)
     return True
 
 
-def _compute_lp_from_model(model, idata, cores=None, trace_path=None):
+def _compute_lp_from_model(
+    model, idata, cores=None, trace_path=None, eval_timeout=None
+):
     """Compute log posterior at each draw by evaluating the compiled model logp.
 
     Used when the sampler (Metropolis) doesn't write lp to sample_stats.
@@ -3396,26 +3614,23 @@ def _compute_lp_from_model(model, idata, cores=None, trace_path=None):
                 f"trace's posterior"
             )
 
-        logger.info(
-            f"Computing lp for {n_chains}×{n_draws} draws "
+        logger.debug(
+            f"Computing lp for {n_chains}x{n_draws} draws "
             f"({len(point_map)} unconstrained vars)"
         )
 
-        # Extract per-chain numpy arrays (picklable; logp_fn is NOT pickled —
-        # it's inherited by child processes via fork).
-        chain_arrays = []
-        for c in range(n_chains):
-            chain_arrays.append(
-                {
-                    tname: idata.posterior[tname].values[c]
-                    for tname in point_map
-                }
-            )
-
-        # Set module-level globals so forked workers inherit them without pickling.
-        global _LP_FN, _LP_POINT_MAP
+        # The draws, flattened to (chain*draw, ...), and the compiled logp
+        # go in module globals the forked workers inherit -- nothing but two
+        # integers per task crosses IPC, and logp_fn is never pickled.
+        global _LP_FN, _LP_POINT_MAP, _LP_DRAWS
         _LP_FN = logp_fn
         _LP_POINT_MAP = point_map
+        _LP_DRAWS = {
+            tname: np.asarray(idata.posterior[tname].values).reshape(
+                (n_chains * n_draws,) + idata.posterior[tname].values.shape[2:]
+            )
+            for tname in point_map
+        }
 
         # RESPECT THE USER'S GRANT (review 2.3.9).  This read
         # mp.cpu_count() directly, which is the NODE's CPU count and not
@@ -3427,32 +3642,54 @@ def _compute_lp_from_model(model, idata, cores=None, trace_path=None):
         # destroyed the WRAP-UP of three completed multi-day runs at 771,
         # 613 and 705 GB (severed-v3/v5/v6, all exit 137, all after sampling
         # finished and the trace was written).  cores=None means AUTO, the
-        # same convention as _common.default_cores everywhere else.
-        grant = default_cores() if cores is None else max(1, int(cores))
-        n_workers = min(n_chains, grant)
-        ctx = mp.get_context("fork")
+        # same convention as _common.default_cores everywhere else, which
+        # create_pool (inside map_draws) applies.
+        #
+        # BELOW ONE TASK PER CHAIN, UNDER eval_timeout (review 2.6.44).  It
+        # was one pool.map task per chain with no timeout: a hung call held
+        # its chain, and so the trace's finish, forever, and with more
+        # chains than cores the last round ran one chain per worker while
+        # the rest idled.  map_draws cuts the draws into ranges sized to
+        # the pool and writes off a call past eval_timeout.
         try:
-            with ctx.Pool(n_workers) as pool:
-                results = pool.map(
-                    _lp_eval_chain,
-                    [(arr, c, n_draws) for c, arr in enumerate(chain_arrays)],
-                )
+            values, timed_out = map_draws(
+                _lp_eval_range,
+                n_chains * n_draws,
+                cores=cores,
+                eval_timeout=eval_timeout,
+                label="lp from the model",
+                log=logger,
+            )
         finally:
             # Also 2.3.9: these kept the compiled logp alive for the whole
             # of wrap-up, which is the other half of the footprint the fork
             # above multiplies.
             _LP_FN = None
             _LP_POINT_MAP = None
+            _LP_DRAWS = None
 
-        lp_vals = np.full((n_chains, n_draws), np.nan)
-        for chain_idx, chain_lp in results:
-            lp_vals[chain_idx] = chain_lp
-            logger.info(
-                f"  chain {chain_idx}: lp range "
-                f"[{chain_lp.min():.1f}, {chain_lp.max():.1f}]"
+        # A draw whose call outlasted eval_timeout has NO lp: NaN, which
+        # every lp consumer already reads as an invalid draw (the mode
+        # pass's invalid-draw gate counts it).  Counted, logged, and
+        # stamped on the trace -- never a silent hole.
+        flat = np.array(
+            [np.nan if v is None else v for v in values], dtype=float
+        )
+        lp_vals = flat.reshape(n_chains, n_draws)
+        if timed_out:
+            logger.warning(
+                f"lp: {len(timed_out)} of {flat.size} draw(s) exceeded "
+                f"eval_timeout={float(eval_timeout):g}s; their lp is NaN, "
+                f"so the mode pass counts them as invalid draws "
+                f"(sample_stats['lp'].attrs['n_eval_timeout'])."
             )
+        for chain_idx in range(n_chains):
+            chain_lp = lp_vals[chain_idx]
+            seen = chain_lp[~np.isnan(chain_lp)]
+            lo, hi = (seen.min(), seen.max()) if seen.size else (np.nan,) * 2
+            logger.debug(f"  chain {chain_idx}: lp range [{lo:.1f}, {hi:.1f}]")
 
-        return lp_vals
+        return lp_vals, len(timed_out)
 
     except Exception as exc:
         raise RuntimeError(
@@ -3634,7 +3871,7 @@ def _split_degenerate_vars(idata, var_names, group="posterior"):
         for i in bad:
             _, label, vals = rows[i]
             reason = _dist_degeneracy(vals)
-            logger.warning(
+            logger.debug(
                 f"trace plot: no density for {label} ({reason}); its trace "
                 "panel is still drawn"
             )

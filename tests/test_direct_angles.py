@@ -158,13 +158,21 @@ def switched(tight):
     handler = _Records()
     log = logging.getLogger("exozippy")
     log.addHandler(handler)
+    saved_level = log.level
+    log.setLevel(logging.DEBUG)  # the measurement detail is a DEBUG line
     try:
         choices, _ = angles.choose_direct_angles(
             system, latent_model, raw, lpf
         )
     finally:
         log.removeHandler(handler)
+        log.setLevel(saved_level)
     out["warnings"] = [m for m in handler.messages if "DIRECTLY" in m]
+    # The measurement detail (how the marginal sigma was taken) is the
+    # DEBUG line beside the warning (docs/logging.md: headline + remedy).
+    out["details"] = [
+        m for m in handler.messages if "marginal sigma from" in m
+    ]
     out["choices"] = choices
     model = angles.adopt_direct_angles(system, latent_model, raw, choices)
     system.recenter_whitening_anchor(model)
@@ -421,13 +429,13 @@ def test_fit_true_with_a_user_bound_raises(tmp_path):
 
 def test_a_flag_with_nothing_to_switch_raises(tmp_path):
     """
-    Given 'fitomega: true' on an orbit sampling sqrt(e)cos/sin (its omega has
-      no direction latents),
+    Given 'fitvcvephi: true' on an orbit sampling sqrt(e)cos/sin (vcvephi is
+      not sampled there),
     When the System is prepared,
     Then it raises naming the flag, rather than ignoring it.
     """
-    with pytest.raises(ValueError, match="fitomega"):
-        _system(tmp_path, 60.0, orbit_extra={"fitomega": True})
+    with pytest.raises(ValueError, match="fitvcvephi"):
+        _system(tmp_path, 60.0, orbit_extra={"fitvcvephi": True})
 
 
 # ---------------------------------------------------------------------------
@@ -492,7 +500,9 @@ def test_seeds_that_disagree_by_a_half_turn_keep_the_latents(tmp_path, caplog):
     )
     model = system.build_model()
     raw = system.get_raw_start(model)
-    with caplog.at_level(logging.WARNING, logger="exozippy"):
+    # DEBUG: keeping the latents is the model the user wrote, so the
+    # decision is not a WARNING (docs/logging.md).
+    with caplog.at_level(logging.DEBUG, logger="exozippy"):
         choices, _ = angles.choose_direct_angles(
             system, model, raw, model.compile_logp()
         )
@@ -553,12 +563,15 @@ def test_the_marginal_sigma_is_recorded_and_matches_the_prior(switched):
       correlated with it),
     When the switch is decided,
     Then the Laplace MARGINAL sigma it records is the same 0.1 deg (to 2%),
-      and the warning reports it beside the conditional one.
+      and the warning reports it beside the conditional one, with how it
+      was measured in the DEBUG detail line.
     """
     rec = switched["choices"]["orbit.bigomega"]
     assert rec["marginal_sigma"][0] == pytest.approx(0.1 * _DEG, rel=0.02)
     (msg,) = switched["warnings"]
-    assert "marginally" in msg and "gradient calls" in msg
+    assert "marginally" in msg
+    (detail,) = switched["details"]
+    assert "gradient calls" in detail
 
 
 def test_a_conditionally_tight_but_degenerate_angle_keeps_its_latents(
@@ -592,7 +605,7 @@ def test_a_conditionally_tight_but_degenerate_angle_keeps_its_latents(
     (slot,) = angles.find_slots(system)
     assert angles.measure_angle_sigma(slot, raw, logp)[1] is not None
 
-    with caplog.at_level(logging.INFO, logger="exozippy"):
+    with caplog.at_level(logging.DEBUG, logger="exozippy"):
         choices, _ = angles.choose_direct_angles(system, model, raw, logp)
 
     assert choices == {}
@@ -600,3 +613,51 @@ def test_a_conditionally_tight_but_degenerate_angle_keeps_its_latents(
         r.getMessage() for r in caplog.records if "keeps its" in r.getMessage()
     ]
     assert msgs and all("marginal" in m.lower() for m in msgs), msgs
+
+
+# ---------------------------------------------------------------------------
+# Direction latents are whitened to their prior's width (whitening.md)
+# ---------------------------------------------------------------------------
+
+
+def _latent_slope(par, raw_start):
+    """d latent / d raw at the start, by central difference."""
+    r = float(raw_start[f"{par.label}_raw"][0])
+    h = 1e-4
+    return (
+        float(par.element_phys_from_raw(0, r + h))
+        - float(par.element_phys_from_raw(0, r - h))
+    ) / (2 * h)
+
+
+@pytest.mark.parametrize("node_sigma_deg", [60.0, 0.1])
+def test_direction_latents_take_their_priors_width(tmp_path, node_sigma_deg):
+    """
+    Given a node known to 60 deg (latents kept) or to 0.1 deg (a ray the
+      probe measures as tight),
+    When the model is whitened,
+    Then one raw unit is one unit of each latent at the start -- the width of
+      its N(0, 1) prior -- whatever the probe measured, while a probed
+      element (cosi) is still whitened from the data.
+    """
+    from exozippy.whitening import measure_and_whiten
+
+    system = _system(tmp_path, node_sigma_deg)
+    model = system.build_model()
+    lpf = model.compile_logp()
+    system.recenter_whitening_anchor(model)
+    report = measure_and_whiten(
+        system, model, system.get_raw_start(model), lpf
+    )
+    raw = system.get_raw_start(model)
+    for name in ("xbigomega", "ybigomega"):
+        par = getattr(system.orbit, name)
+        assert _latent_slope(par, raw) == pytest.approx(1.0, rel=1e-6)
+        # The barrier pass steps by the probe's sigma, not the prior width.
+        assert np.all(np.isfinite(par._barrier_step))
+        assert np.all(par._barrier_step > 0)
+    if node_sigma_deg < 1.0:
+        assert np.all(system.orbit.xbigomega._barrier_step < 0.1)
+    cosi = system.orbit.cosi
+    assert np.all(np.isfinite(report["multipliers"][f"{cosi.label}_raw"]))
+    assert report["raw_scales"][f"{cosi.label}_raw"] == pytest.approx(1.0)

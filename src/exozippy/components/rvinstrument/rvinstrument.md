@@ -23,6 +23,22 @@ phase terms and Taylor `VZ(t) - VZ(rv_epoch)` columns, `RVInstrument._rv_model`)
 file's Rossiter-McLaughlin anomaly where `rm:` asks for one. `data_format` absent is
 byte-identical to the file before the key existed.
 
+**Rossiter-McLaughlin line broadening** (`rm:` files; `components/rm.py`). The Hirano+2011
+kernel has two widths, and each stellar term has one home. The Gaussian width is
+`beta = sqrt(beta_IP^2 + 2 k teff / m_Fe + vmicro^2)` (Hirano+2011 Eq. 20,
+`rm.hirano_beta`): `star.vmicro` is the microturbulence xi and belongs HERE (pinned at
+1000 m/s by default, since no fitted data constrain it; give a sigma to fit it), the thermal
+term reads the transited star's teff, and `beta_IP = c / (R 2 sqrt(ln 2))` comes from the
+file's required `resolution:` key. Every term is a 1/e half-width, because Eq. 14 writes
+the Gaussian as `exp(-v^2/beta^2)`, so `beta_IP` divides the FWHM `c/R` by `2 sqrt(ln 2)`,
+not by the `2 sqrt(2 ln 2)` that gives sigma. The Lorentzian width is `star.vgamma`
+(pinned at 1000 m/s by default) and the radial-tangential macroturbulence is
+`star.vmacro`. Before 2026-12, `vmicro` was passed to the kernel as the Lorentzian width
+and a sampled `star.vbeta` stood in for the Gaussian one; `star.vbeta` is now rejected
+with the migration (`config._reject_retired_vbeta`). Tests: `tests/test_rm_beta.py`.
+
+**The kernel's quadrature is sized from vsini/beta at build time** (`rm.rm_quadrature`, #685's follow-up). The Hirano+2011 Fourier integral stops where the intrinsic line's factor `exp(-2 pi^2 beta^2 sigma^2)` reaches 1e-5 (#685), and across that range the rotational factor oscillates ~0.76 vsini/beta times, so both static node counts scale with the ratio r. Measured against a dense Eq. 16: the error stays below 0.05 m/s while `n_sigma >= 3.2 r` and `n_gl >= 2 r` (64 below r ~ 20), and below those it does not degrade gently but jumps to thousands of m/s. So the build reads vsini, teff and vmicro at the model's start (evaluated from the graph at `System.get_raw_start`: vsini is usually derived from sqrt(vsini) cos/sin lambda, and a derived parameter's `initval` is its defaults.yaml value), takes `r_max = max(40, 1.5 r)`, and sizes `n_sigma = 4 r_max`, `n_gl = max(64, 2 r_max)` -- the floor covering vsini <= 160 km/s at beta = 4 km/s from any start, at master's former 201 x 64 cost; the build log states the counts and the vsini they hold to. The counts are fixed per file at the first (build) evaluation and reused by the charts (`RVInstrument._rm_quadrature`). Because vsini is sampled, the posterior is checked after the fit (`Component.posterior_warnings`, components.md): draws past `r_max` were scored by a wrong kernel, the run says so in its results header, and a rerun from the restart file -- whose vsini start is the posterior's -- re-sizes. Tests: `tests/test_rossiter.py` (`test_the_sized_quadrature_converges_up_to_its_stated_ratio`), `tests/test_model_builder_parity.py` (`test_the_rm_kernel_is_sized_at_build_and_its_posterior_checked`).
+
 **The star's own light-travel time** (`light_travel_time:`, per file, default ON; JDE
 2026-11-04: "we should do it right and include the ltt term and recompute the logp").
 The times are BJD_TDB ARRIVAL times, and the reflex light left the star at its EMISSION
@@ -137,9 +153,9 @@ rvinstrument:
   2457389.0, Gaia DR3's J2016.0). One star, one set of astrometric parameters, one epoch:
   with absolute astrometry in the system the astrometry's reference epoch is used and a
   raw file's `epoch:` that disagrees raises; without it every raw file must name it.
-- **The exposure**: optional columns named in `columns:` (`exptime`, `t_rms`,
-  `t_skew3`, in seconds of the file's own time scale), an optional `exposure_meter:`
-  file, and `ninterp:` for the nodes ("The exposure average", below).
+- **The exposure**: an optional `exptime_s` column named in `columns:` (seconds of the
+  file's own time scale), an optional `exposure_meter:` file, and `ninterp:` for the
+  nodes ("The exposure average", below).
 - **`star.rv` must carry a prior** (next section). `observer_location` and `epoch` on a
   corrected file raise. Corrected and raw files may be mixed in one system; the raw rows
   are written into the likelihood's model with `pt.set_subtensor` on their concrete rows.
@@ -320,15 +336,18 @@ retarded emission time, the astrometric wobble and the companion potential -- ov
 quadrature nodes in the exposure. In `RVInstrument._raw_rv_model` the nodes are the rows
 of the geometry, `_rv_model` runs on their emission times, and an `inc_subtensor` segment
 sum by a constant index forms each row's mean. Per exposure, the most complete
-description it has wins (`RVInstrument._exposure_nodes`; the rules are in `redshift.py`):
+description it has wins (`Instrument.exposure_node_table`, the Instrument base's since
+review 4.5.4 folded #565's machinery into it, #588; the rules are in `components/exposure.py`):
 
 1. **`exposure_meter: <file>`**, the full record. Long format, one row per meter bin:
    `t_mid` (the exposure's midpoint EXACTLY as the data file's time column writes it --
-   that is how a bin finds its exposure: within 1e-6 d, and no match or two matches
+   that is how a bin finds its exposure: within 1e-6 d, and no match or two exposures
    raise; bins of a masked exposure are ignored), `t` (the bin center, in the data file's
-   time system), `dt` (the bin width, s) and `counts`. Each bin is a uniform box of
-   photons. The model uses the `ninterp`-node Gauss rule OF THAT PHOTON DISTRIBUTION
-   (Golub-Welsch on the discrete measure, `redshift.weighted_exposure_rule`): positive
+   time system), `dt` (the bin width, s), `counts`, and optionally a fifth column, the
+   `channel` whose record the bin belongs to (per-order rows read their own channel's
+   record; "Per-order rows and the chromatic exposure meter", below). Each bin is a
+   uniform box of photons. The model uses the `ninterp`-node Gauss rule OF THAT PHOTON DISTRIBUTION
+   (Golub-Welsch on the discrete measure, `exposure.weighted_exposure_rule`): positive
    weights, nodes inside the record, and the photon-weighted mean of every polynomial of
    degree `2 ninterp - 1` reproduced exactly, so a 1000-bin record costs 3 model
    evaluations, not 1000. A meter whose photon-weighted mean time differs from the tag by
@@ -336,20 +355,25 @@ description it has wins (`RVInstrument._exposure_nodes`; the rules are in `redsh
    gradient inside a bin moves the mean time by ~`dt^2 f' / (12 f)`. For a linear ramp to
    zero over a 10-min exposure that is 1 s (3 cm/s) in 60-s bins and 0.03 mm/s in 2-s
    bins.
-2. **`t_rms` (and `t_skew3`) columns**: the flux-weighted RMS of the photon arrival times
-   about the flux-weighted midpoint (s) and their third central moment (s^3; needs
-   `t_rms`). The 2-node rule with exactly those moments (`redshift.moment_rule`) is
-   exact for every cubic in time, which covers the curvature and the skew terms. What it
-   cannot know is the 4th moment: 0.43 mm/s at 60 min for a uniform exposure and 0.26
-   mm/s for the ramp, scaling as T^4.
-3. **`exptime` column** (s): uniform flux over `[t - exptime/2, t + exptime/2]`,
-   `ninterp`-node Gauss-Legendre. (Its `t_rms` is `exptime / sqrt(12)`; the column adds
-   the shape.)
+2. **`exptime_s` column** (s): uniform flux over `[t - exptime/2, t + exptime/2]`,
+   `ninterp`-node Gauss-Legendre.
+3. **The file's `exptime_s:` key** (s): the same Gauss-Legendre rule for every exposure,
+   with the file's `ninterp` (chosen when unstated, as for every component:
+   `components/instrument.md`, "Choosing ninterp").
 4. **Nothing**: one node at the tag, the model at the midpoint, wrong by the Tronsgaard
    term above. That is what corrected-RV practice does, and the reason
    `docs/raw_redshift_data.md` asks a release for the meter record.
 
-**`ninterp:`** (default 3, `redshift.DEFAULT_EXPOSURE_NODES`) is read by rules 1 and 3.
+A photon-time MOMENT description (`t_rms`/`t_skew3` columns, a 2-node rule) existed from
+#565 and was removed in #595; naming either role now raises, pointing at the meter record
+or an `exptime_s` column (`docs/raw_redshift_data.md` says why and how to revive it).
+
+**`ninterp:`** is read by rules 1, 2 and 3. Unstated, it is CHOSEN per file at the build
+start -- the smallest count whose smearing error is below Delta chi2 = 0.1 against the
+file's error bars -- and may be raised after the seed polish (`components/instrument.md`,
+"Choosing ninterp"; #591). The load-time SEEDS (the start-star correction) read a
+per-row description with 3 nodes (`exposure.DEFAULT_ROW_NODES`) before that choice.
+`check_exposure: false` switches off the check of a stated `ninterp`.
 Gaussian rules converge far faster than the transit component's midpoint grid, which is
 built for light curves with kinks at contact; the redshift is smooth. Against a
 4001-point Simpson reference, a 60-min exposure 5 h from the meridian is off by 1.2 m/s
@@ -358,18 +382,133 @@ on top, every n >= 3 sits at the float64 time-resolution floor (~0.1 mm/s for th
 JD carries 40 us). The cost is `ninterp` times the raw rows' geometry and Kepler solves.
 
 The exposure columns are not detrend columns (they are split off before the detrend
-block), and a corrected file refuses them (`columns:` names an unknown role). The plots
+block, `Instrument._read_data_with_exposure`). The column is `exptime_s`, the same
+seconds and the one spelling of the per-file key; the old `exptime` role raises. The plots
 read the tag: `self.time` is the start star's BJD_TDB of the midpoint. The seed
 correction is photon-averaged like the model.
 
-Tests (`tests/test_raw_redshift.py`): the rules' moment exactness; the averaged
+Tests (`tests/test_raw_redshift.py`): the rules' exactness; the averaged
 correction against barycorrpy integrated densely
 (`tests/fixtures/raw_redshift/barycorrpy_exposure.txt`: two sites x two stars x hour
 angles -5..+5 h x 10/30/60 min, uniform and ramp exposures), where the averaging shift,
-up to 1.13 m/s, agrees to 0.0012 mm/s with Gauss-Legendre, 0.034 mm/s with a 2-s meter
-and 0.43/0.26 mm/s with the moment rules; convergence with a fast binary; and the
-example's likelihood against `make_data.py`'s 9-point-per-step integration, for all
-three kinds of input.
+up to 1.13 m/s, agrees to 0.0012 mm/s with Gauss-Legendre and 0.034 mm/s with a 2-s
+meter; convergence with a fast binary; the removed moment roles raising; and the
+example's likelihood against `make_data.py`'s 9-point-per-step integration, for both
+kinds of input.
+
+### Per-order rows and the chromatic exposure meter
+
+A cross-dispersed spectrograph measures a redshift per ORDER, and each order has its own
+photon arrival distribution: extinction, seeing and atmospheric dispersion are functions
+of wavelength, so as the airmass and the seeing change during an exposure the blue and
+red photons arrive with different mean times, and each order's redshift is the mean of
+the instantaneous one over ITS photons. A white-light meter averages every order with
+the wrong weights. `scripts/chromatic_exposure_effect.py` measures the error with this
+model (`redshift.py`), at Las Campanas with a G-CLEF-like fiber (0.35 arcsec radius) and
+a simple, stated flux model (Rayleigh plus aerosol extinction, seeing `~ lambda^-0.2
+X^0.6`, Edlen dispersion with an ADC leaving 5% of it, or none). The white-light record
+is the photon-weighted sum over 350-950 nm; each cell is the order's chromatic minus
+achromatic `c z_meas`, at 380 / 900 nm:
+
+| dec | HA (center) | T | zenith angle | ADC, steady seeing | ADC, seeing 0.65 -> 0.85" | no ADC, seeing 0.65 -> 0.85" |
+|---|---|---|---|---|---|---|
+| 0 | 0 h | 30 min | 29 deg | < 0.001 / < 0.001 mm/s | -13.6 / +8.1 cm/s | +216 / +19 cm/s |
+| 0 | 0 h | 60 min | 30 deg | -0.007 / +0.002 mm/s | -26.6 / +16.1 cm/s | +444 / +39 cm/s |
+| 0 | 3 h | 30 min | 49-55 deg | -26.6 / +5.3 cm/s | -31.7 / +9.1 cm/s | +230 / +24 cm/s |
+| 0 | 3 h | 60 min | 46-58 deg | -105.6 / +20.9 cm/s | -113.5 / +28.4 cm/s | -403 / -32 cm/s |
+| -70 | 0 h | 30 min | 41 deg | < 0.001 / < 0.001 mm/s | -4.1 / +2.6 cm/s | +188 / +16 cm/s |
+| -70 | 0 h | 60 min | 41 deg | -0.002 / < 0.001 mm/s | -8.1 / +5.1 cm/s | +376 / +33 cm/s |
+| -70 | 3 h | 30 min | 47-49 deg | -3.0 / +0.6 cm/s | -5.4 / +2.2 cm/s | +154 / +15 cm/s |
+| -70 | 3 h | 60 min | 46-50 deg | -11.9 / +2.4 cm/s | -16.5 / +5.7 cm/s | +208 / +20 cm/s |
+
+The mechanism is the order's photon-weighted mean time, shifted from the white light's
+by `Delta t_c`, times the slope of the barycentric velocity (3.5 cm/s per second here at
+dec 0 on the meridian: the Earth's rotation, 3.0, plus its orbital acceleration): shifts
+of up to 46 s with an ADC, 60-290 s without one. An exposure centered on the meridian under
+a steady sky is symmetric in airmass and the shift vanishes (< 0.01 mm/s); anything that
+breaks the symmetry -- an off-meridian exposure, the seeing drifting, a cloud -- moves
+the blue and red ends by centimeters to a meter per second in OPPOSITE directions. So
+the effect matters at 1 cm/s for nearly every exposure, and at 1 mm/s for every one
+that is not exactly symmetric. It is not a constant: it changes sign across the
+meridian and with the sky, and nothing absorbs it. A pipeline that combines its orders
+into one velocity weights them by their Doppler information, not by the white light, so
+its combined velocity carries the information-weighted mean of these residuals.
+
+**The spelling.** A raw (or corrected) file may carry several rows per exposure, one per
+order, each with its own `c z_meas` and error and all with the exposure's time tag:
+
+```yaml
+    columns: {time: 0, rv: 1, err: 2, exptime_s: 3, channel: 4, err_shared: 5}
+    exposure_meter: "star.GCLEF.expmeter"
+```
+
+- **`channel`** (a number: an order number, a central wavelength in nm, any label written
+  the same way in both files) names the exposure-meter channel whose record describes
+  the row's photons. Several orders may share one channel. The meter file's optional
+  FIFTH column is that channel: a five-field bin belongs to its channel's record, a
+  four-field bin to the exposure's white-light (achromatic) record, and one file may
+  hold both.
+- **Per row, the most complete description wins** (`Instrument.exposure_node_table`,
+  `_read_exposure_meter`): its own channel's bins in its exposure -> the exposure's
+  white-light bins -> its `exptime_s` column -> the file's `exptime_s:` key -> one node
+  at the tag (with the warning naming such rows). These are documented defaults for
+  user input, the ladder an achromatic file always had with one rung added at the top:
+  a meter that records only some channels, or only some exposures, is used where it
+  exists.
+- **Refusals**: a five-field bin when the data file names no `channel` column (it cannot
+  be assigned); a meter channel no row of the data file names (a typo would drop the
+  record silently); several rows sharing one tag in a file WITHOUT a `channel` column
+  when a meter names that tag (an exposure is then one row, as before); a line of other
+  than four or five fields; a non-finite channel. Channels are numbers, so there is no
+  case question; they match by exact equality of the parsed values.
+
+**Correlated errors between orders: `err_shared`.** The orders of one spectrum share
+error sources -- the simultaneous-reference drift correction, the wavelength solution's
+common mode, the time tag, the common-mode part of telluric or activity residuals -- so
+their errors are not independent. `err_shared` (same `unit:` as `err`, one value per
+exposure, repeated on each of its rows) is that common-mode error: within an exposure
+every two rows covary by `err_shared^2`, and each row's variance is `err^2 + jitter^2 +
+err_shared^2`. Exposures are the rows with one time tag. The likelihood
+(`Instrument.shared_noise_logp`, one `pm.Potential` per such file,
+`rvinstrument.model.shared.<name>`) is exact: each exposure's covariance is the diagonal
+plus a rank-one block, so the matrix determinant lemma and Sherman-Morrison give it in
+closed form with segment sums -- O(N), no matrix, no branch, and the plain Normal exactly
+when `err_shared = 0`. Why this and not a full per-exposure covariance: no pipeline
+estimates an n_orders x n_orders covariance well per spectrum, the dominant correlated
+terms are common-mode (rank one), the per-order independent part already is `err` plus
+the fitted jitter, and the closed form drops into the existing likelihood without a
+dense solve. A full covariance (or a fitted common-mode jitter) would be the next step
+if a pipeline ever publishes one. `err_shared` with `gp:` or `likelihood:` on the same
+file raises (each is its own likelihood for the rows); `noise_model: err_scale` scales
+`err` and leaves `err_shared` alone. The shared term enters only the likelihood: the
+`ninterp` choice, the plots and the robust audit read the diagonal sigma, and the rows
+of such a file are not in the observed Normal's pointwise log-likelihood (as for a
+`likelihood: hogg` file).
+
+Tests: `tests/test_chromatic_exposure_meter.py` -- a simulated chromatic exposure (three
+orders ramping up, flat and down across an hour) recovered to < 1 mm/s per channel,
+while the white-light record leaves exactly the forward model's residual (meters per
+second); the ladder rung by rung; the refusals; `shared_noise_logp` against scipy's
+dense multivariate normal; and a built model's Potential against the same.
+
+### Corrected velocities are exposure-averaged too
+
+The same description averages a CORRECTED file (`data_format: rv`): its model is then
+`gamma + <reflex>`, the star's velocity -- every orbit, and an `rm:` file's anomaly --
+evaluated at each node by the one builder (`_rv_model`) and averaged with the node weights
+(`RVInstrument._smear_corrected`, `Instrument.node_mean`). The star's flux is constant over
+an exposure, so the weights are the exposure's own (uniform, or its meter).
+EXOFASTv2 never averaged RVs; the target here is correctness, not parity. The size: a
+uniform exposure T of a sinusoid of period P is attenuated by `sinc(pi T / P)`, so a
+K = 200 m/s, P = 1 d orbit loses ~0.6 m/s at the extremes in a 1-hour exposure
+(`tests/test_rv_exposure.py` recovers the sinc). Off unless a file states an exposure
+(nothing shipped does); the corrected model is then unchanged.
+
+The plots draw an averaged corrected file the way they draw a raw one: the curve is the
+instantaneous `gamma + reflex`, and each datum is `gamma + reflex(tag)` plus its own
+likelihood residual from the exposure mean (`_plotted_rv`, from `_rv_bary_data_node`, the
+gap between the likelihood's model and the plotted one), so every plotted residual is the
+likelihood's.
 
 ### The instrument zero point, and what the data constrain
 
@@ -571,4 +710,4 @@ WE14; the TEMPO comparison rules it out as a term this model misses).
 6. Default ephemeris `builtin` (0.27 cm/s against DE430); `time_ephemeris: de440` is
    one key away.
 
-Tests: `tests/test_raw_redshift.py`, `tests/test_raw_redshift_orbits.py`, `tests/test_raw_redshift_time_dilation.py`.
+Tests: `tests/test_raw_redshift.py`, `tests/test_raw_redshift_orbits.py`, `tests/test_raw_redshift_time_dilation.py`, `tests/test_chromatic_exposure_meter.py`.

@@ -47,11 +47,14 @@ The two products a joint Hipparcos + Gaia fit of one star reads
 
 * **Gaia DR4 epoch astrometry** (``--gaia-epoch-astrometry``): the
   ``EPOCH_ASTROMETRY`` DataLink product of the Gaia archive, written as the
-  archive delivers it (a VOTable in the RAW data structure: one row per
-  field-of-view transit, the per-CCD quantities as arrays), which is exactly
-  what ``data_format: gaia_epoch`` reads.  DR4 is public on 2026-12-02; until
-  then the archive refuses the retrieval type, and this says so and points
-  at ``--gaia-prerelease``: the June 2026 pre-release of twelve sources
+  archive delivers it (a VOTable in the DATAMODEL_GAIA data structure --
+  the archive refuses the older RAW one since DR4 -- one row per
+  field-of-view transit, the per-CCD quantities as arrays, the same columns
+  as the pre-release's RAW table), which is exactly what ``data_format:
+  gaia_epoch`` reads.  The target is the DR4 source_id: a DR3 one is
+  mapped through ``gaiadr4.dr3_neighbourhood`` (utilities/gaiaarchive.py).
+  DR4 is public on 2026-12-02; before then the archive refused the
+  retrieval type, and this says so and points at ``--gaia-prerelease``: the June 2026 pre-release of twelve sources
   (Gaia Collaboration, DPAC), whose zip holds the same RAW VOTable for all
   twelve; the target's rows are extracted by source_id (binary2 encoding,
   so the values round-trip exactly).
@@ -512,18 +515,36 @@ class GaiaReleaseNotAvailable(RuntimeError):
 
 
 def fetch_gaia_epoch_astrometry(
-    source_id, release=GAIA_DR4_RELEASE, timeout=300
+    source_id, release=GAIA_DR4_RELEASE, timeout=300, archive=None
 ):
-    """The RAW epoch-astrometry VOTable of ``source_id`` from the Gaia
-    archive's DataLink service, as bytes.  Raises GaiaReleaseNotAvailable
-    when the archive does not serve EPOCH_ASTROMETRY for ``release``."""
+    """The epoch-astrometry VOTable of ``source_id`` (a DR4 source_id) from
+    the Gaia archive's DataLink service, as bytes.
+
+    The request names ``DATA_STRUCTURE = DATAMODEL_GAIA``: since DR4 the
+    data server refuses ``RAW`` with HTTP 500 ("The 'RAW' data structure
+    has been deprecated - use 'DATAMODEL_GAIA' instead", 2026-12-02).
+    ``archive`` (a gaiaarchive.GaiaArchive) sends it through that session,
+    logged in when it is; None sends it anonymously through ``http_get``.
+    Raises GaiaReleaseNotAvailable when the archive does not serve
+    EPOCH_ASTROMETRY for ``release``, and ValueError when the source has
+    none."""
     import urllib.error
 
+    from exozippy.utilities.gaiaarchive import unpack_datalink_zip
+
+    if archive is not None:
+        xml = archive.datalink(source_id, "EPOCH_ASTROMETRY", release=release)
+        if xml is None:
+            raise ValueError(
+                f"the Gaia archive has no {release} epoch astrometry for "
+                f"source {source_id}."
+            )
+        return xml
     params = {
         "ID": str(int(source_id)),
         "RELEASE": release,
         "RETRIEVAL_TYPE": "EPOCH_ASTROMETRY",
-        "DATA_STRUCTURE": "RAW",
+        "DATA_STRUCTURE": "DATAMODEL_GAIA",
         "FORMAT": "votable",
         "USE_ZIP_ALWAYS": "true",
         "VALID_DATA": "false",
@@ -553,14 +574,13 @@ def fetch_gaia_epoch_astrometry(
                 f"of the June 2026 pre-release exist: use --gaia-prerelease."
             ) from e
         raise
-    with zipfile.ZipFile(io.BytesIO(body)) as z:
-        xml = [n for n in z.namelist() if n.endswith(".xml")]
-        if len(xml) != 1:
-            raise ValueError(
-                f"the DataLink bundle for {source_id} holds {z.namelist()}; "
-                f"expected one VOTable."
-            )
-        return z.read(xml[0])
+    xml = unpack_datalink_zip(body, source_id, "EPOCH_ASTROMETRY")
+    if xml is None:
+        raise ValueError(
+            f"the Gaia archive has no {release} epoch astrometry for source "
+            f"{source_id}."
+        )
+    return xml
 
 
 def _prerelease_votable(src=None, timeout=300):
@@ -602,21 +622,45 @@ def select_source_votable(xml_bytes, source_id, out_path):
 
 
 def get_gaia_epoch_astrometry(
-    name, path=".", source_id=None, prerelease=False, prerelease_file=None
+    name,
+    path=".",
+    source_id=None,
+    prerelease=False,
+    prerelease_file=None,
+    archive=None,
+    overwrite=True,
 ):
     """Fetch and write one source's DR4 epoch astrometry for ``data_format:
-    gaia_epoch``.  Returns the written path."""
+    gaia_epoch``.  Returns the written path.
+
+    ``source_id`` is the DR4 source_id when given.  Otherwise the name is
+    resolved to a DR3 source_id (resolve_source_id) and, for the archive
+    (not the pre-release, whose identifiers are DR3's), mapped to DR4
+    through ``gaiadr4.dr3_neighbourhood`` -- most bright stars keep their
+    identifier, but not all do.  ``overwrite=False`` keeps an existing
+    file."""
     sid = resolve_source_id(name, source_id)
+    is_dr4_name = re.match(r"\s*Gaia\s*DR4\b", str(name)) is not None
+    if source_id is None and not prerelease and not is_dr4_name:
+        from exozippy.utilities import gaiaarchive
+
+        if archive is None:
+            archive = gaiaarchive.GaiaArchive()
+        sid, note = gaiaarchive.dr4_source_id(archive, sid)
+        print(note)
     out = os.path.join(
         path,
         f"Gaia{sid}."
         + ("DR4prerelease" if prerelease else "DR4")
         + ".epoch_astrometry.xml",
     )
+    if not overwrite and os.path.isfile(out):
+        print(f"{out} exists; kept (overwrite to refetch).")
+        return out
     if prerelease:
         xml = _prerelease_votable(prerelease_file)
     else:
-        xml = fetch_gaia_epoch_astrometry(sid)
+        xml = fetch_gaia_epoch_astrometry(sid, archive=archive)
     n = select_source_votable(xml, sid, out)
     print(
         f"Wrote {out}: {n} field-of-view transits of Gaia source {sid}.\n"

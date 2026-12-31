@@ -1,10 +1,10 @@
 # Microlensing `alpha` conventions -- the 2026-10-02 measurement
 
-This is the measurement record behind conventions.md **C18, C21 and C22**
+This is the measurement record behind conventions.md **C8.2, C8.5 and C8.6**
 (`src/exozippy/components/mulensing/conventions.md`). The rules themselves live
 there; this file keeps the chi2 tables they were read from, so a reader can
 check a claim without re-running anything. Landed in #371 (KMT-2019-BLG-1806
-start sign) and #372 (C21/C22 and the DC2018 truth comparison).
+start sign) and #372 (C8.5/C8.6 and the DC2018 truth comparison).
 
 Everything below is MEASURED (chi2 or `A(t)` against the shipped data), not read
 off a docstring. MulensModel as installed in the project venv, VBMicrolensing
@@ -25,8 +25,8 @@ pairs it produced are copied into `tests/test_dc18_alpha_mapping.py`.
    `u_0` kept (equivalently `alpha_paper + 180` with `u_0` flipped -- no
    parallax, so the two are the same statement). The two KMTNet-era papers
    therefore differ from each other by the sense of rotation; there is no single
-   "KMTNet convention" (C21).
-4. **DC2018 answer key**: mappable, by an event-dependent rule (C22):
+   "KMTNet convention" (C8.5).
+4. **DC2018 answer key**: mappable, by an event-dependent rule (C8.6):
 
        alpha_EXZ  = alpha_key + 180 - theta_axis(t_0)      (u_0 kept)
        theta_axis = atan2(sin(phase) cos(inc), cos(phase))
@@ -84,7 +84,7 @@ MulensModel on the raw files.
 
 The Outer `u_0 < 0` and Inner `u_0 > 0` solutions give the same ranking. The
 `(u_0, alpha) -> -(u_0, alpha)` mirror is exact without parallax and costs only
-0.3-0.5 with Zang's small parallax (C23's ecliptic degeneracy), so this event
+0.3-0.5 with Zang's small parallax (C4.6's ecliptic degeneracy), so this event
 pins Zang's `alpha` only modulo that mirror; what it excludes, by 842-1347
 chi2, are the two rules that do not pair with the mirror. Zang Outer
 `u_0 > 0` -> 303.24 deg = -56.76 deg agrees with MMEXOFAST's independent
@@ -114,7 +114,7 @@ file; 4300 points in 7 files.
 Under Zang's rule (`180 + alpha`, `u_0` kept) this event costs +42,197; under
 Jung's rule Zang's event costs +842 or +934. Neither paper's rule may be
 applied to the other's. `(-u_0, 180 - alpha)` is the +42,197 row, which is why
-C21's earlier explanation of ob161003 ("the source-trajectory shift composed
+C8.5's earlier explanation of ob161003 ("the source-trajectory shift composed
 with the opposite `u_0` branch") was wrong.
 
 ## 4. DC2018 (the 2018 Roman/WFIRST data challenge answer key)
@@ -181,4 +181,4 @@ lens-orbital-motion events are excluded from the static 2L1S sweep
 (`examples/DC2018/dc18_common.py`, `SHORT_PERIOD_YR`).
 
 What stays unidentifiable is only what is unidentifiable for every
-no-parallax event: the `(u_0, alpha) -> -(u_0, alpha)` mirror (C23).
+no-parallax event: the `(u_0, alpha) -> -(u_0, alpha)` mirror (C4.6).

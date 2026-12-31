@@ -491,7 +491,13 @@ def test_gradients_are_finite_in_c_and_jax(sim_files):
     grads = jax.grad(
         lambda *v: logp_fn(list(v)), argnums=tuple(range(len(vals)))
     )(*vals)
-    assert lp_j == pytest.approx(lp_c, rel=1e-9, abs=1e-6)
+    # abs=1e-5, not 1e-6: the astrometric residuals are differences of
+    # absolute sky positions, so the two backends' rounding (and the C
+    # compiler's multiply-add contraction) moves this logp by ~1e-6 on its
+    # own -- 9.6e-7 on the locked deps, 1.2e-6 on pytensor 3.4.1 + jax
+    # 0.12.1, both at the same point.  A real backend disagreement (a
+    # dropped term, a where-trap branch) is O(1).
+    assert lp_j == pytest.approx(lp_c, rel=1e-9, abs=1e-5)
     assert all(np.all(np.isfinite(np.asarray(g))) for g in grads)
 
 

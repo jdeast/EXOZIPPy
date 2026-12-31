@@ -1022,13 +1022,16 @@ def test_ladder_round_trips_quoted_separately_from_mode_changes():
 
 
 class _PipelineStubSystem(_StubSystem):
-    """_StubSystem plus the one extra hook build_mode_reports calls."""
+    """_StubSystem plus the hooks build_mode_reports calls."""
 
     def __init__(self):
         self.distributed = 0
 
     def distribute_posterior(self, idata):
         self.distributed += 1
+
+    def posterior_warnings(self):
+        return []
 
 
 def _all_lp_nan_idata(rng):
@@ -1489,7 +1492,8 @@ def test_a_bound_pileup_with_an_ordinary_lp_is_kept_valid(caplog):
       not fire) but inside the bulk's lp range,
     When identify_modes runs,
     Then none is invalid: they are counted as a bound pileup, the dimension
-      is named with its draw count, a warning says so, the report text
+      is named with its draw count, a DEBUG line says so (the per-parameter
+      WARNING is diagnostics.log_bound_pileups'), the report text
       carries the pileup line instead of the numerical-failure banner, and
       the pileup is clustered with the bulk rather than reported as a
       second mode (its stretched coordinate would otherwise split off).
@@ -1497,7 +1501,7 @@ def test_a_bound_pileup_with_an_ordinary_lp_is_kept_valid(caplog):
     rng = np.random.default_rng(217)
     idata, pile = _wall_pileup_idata(rng)
 
-    with caplog.at_level("WARNING", logger="exozippy.outputs.modes"):
+    with caplog.at_level("DEBUG", logger="exozippy.outputs.modes"):
         rep = identify_modes(idata)
 
     assert rep.n_invalid == 0

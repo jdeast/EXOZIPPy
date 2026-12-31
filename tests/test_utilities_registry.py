@@ -16,7 +16,7 @@ import pytest
 
 from exozippy.components.component import Component
 from exozippy.components.transit.transit import Transit
-from exozippy.utilities import getdata, mkticsed, registry
+from exozippy.utilities import getdata, mkticsed, prepplanet, registry
 from exozippy.utilities.registry import (
     UtilitySpec,
     parser_to_schema,
@@ -40,6 +40,7 @@ def test_parser_to_schema_is_json_serializable_for_all_real_parsers():
     parsers = [
         getdata.build_parser(),
         mkticsed.build_parser(),
+        prepplanet.build_parser(),
     ]
 
     # Act / Assert

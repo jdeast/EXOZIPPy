@@ -62,6 +62,7 @@ for _tvar in (
 # import that spins up a native thread pool, and isort treats a statement as
 # a wall, so an import moved above it would be silently hoisted past it.
 from exozippy.constants import CORE_FRACTION
+from exozippy.logger import ProgressCadence
 
 logger = logging.getLogger(__name__)
 
@@ -405,12 +406,42 @@ def create_pool(cores, total_proposals, label, log):
             f"{label}: cores={cores} exceeds physical core count ({phys_cores}); "
             f"over-subscription will slow sampling via context switching."
         )
-    pool = (
-        mp.get_context("fork").Pool(actual_cores, initializer=_worker_init)
-        if actual_cores > 1
-        else None
-    )
+    pool = fork_pool(actual_cores) if actual_cores > 1 else None
     return pool, actual_cores
+
+
+def fork_pool(n_proc):
+    """Fork a worker pool whose workers SHARE the parent's heap.
+
+    Every worker pool in exozippy is forked, so the workers inherit the
+    compiled logp, the model and the System copy-on-write.  But CPython's
+    cyclic collector, running in a worker, writes the gc header of every
+    tracked object it inherited, and each page it writes is copied into that
+    worker.  So each worker gradually took a private copy of most of the
+    parent's Python heap: measured on examples/kelt4, 0.30 GB private per
+    worker against a 0.81 GB parent; on a 108-parameter, 36k-point transit
+    fit ~2.5 GB per worker, which is what forced it down to 4 workers on a
+    30 GB machine.
+
+    ``gc.freeze()`` just before the fork moves every tracked object into
+    the permanent generation, which no collection in the CHILD scans, so the
+    children leave those pages alone (kelt4: 0.01 GB private per worker).
+    The parent unfreezes right after the fork: its own objects become
+    collectable again, and when its collector does touch them the parent
+    takes ONE copy of its heap, not one per worker.  multiprocessing.Pool
+    forks all its workers in its constructor, so they are all covered.
+
+    No ``gc.collect()`` first: a full collection of a large heap takes
+    seconds, a pool is forked at every recycle as well as at startup, and
+    the only cost of skipping it is that garbage already in the heap is
+    frozen in the children too (never collected there, never written
+    either).  recycle_pool collects anyway, to free the old pool's fds.
+    """
+    gc.freeze()
+    try:
+        return mp.get_context("fork").Pool(n_proc, initializer=_worker_init)
+    finally:
+        gc.unfreeze()
 
 
 def recycle_pool(pool, actual_cores):
@@ -423,7 +454,7 @@ def recycle_pool(pool, actual_cores):
     """
     _shutdown_pool(pool)
     gc.collect()
-    return mp.get_context("fork").Pool(actual_cores, initializer=_worker_init)
+    return fork_pool(actual_cores)
 
 
 def warn_serial_eval_timeout(eval_timeout, pool, actual_cores, label, log):
@@ -564,7 +595,7 @@ class StepAlarm:
             if len(self._history) > self._history_len:
                 self._history.pop(0)
         if alarmed:
-            self.log.warning(
+            self.log.debug(
                 f"{self.label}: slow step {step} finished after "
                 f"{total:.0f} s -- " + self._split(phases, total) + "."
             )
@@ -769,7 +800,7 @@ def resolve_n_chains(n_chains, n_params, label, log):
     if n_chains is None:
         n_chains = max(2 * n_params, MIN_DE_CHAINS)
         if n_chains > 2 * n_params:
-            log.info(
+            log.debug(
                 f"{label}: default n_chains = 2 x n_params = "
                 f"{2 * n_params} is below the DE minimum; using "
                 f"{n_chains} chains/rung."
@@ -1042,9 +1073,11 @@ def resolve_store_hot_chains(
 
     if n_temps < 2:
         if hot_thin:
-            log.info(
+            log.log(
+                logging.DEBUG if auto else logging.WARNING,
                 f"{label}: store_hot_chains is set but n_temps={n_temps} "
-                f"leaves no hot rungs; nothing will be stored."
+                f"leaves no hot rungs, so nothing will be stored.  Raise "
+                f"n_temps, or remove store_hot_chains.",
             )
         return 0
 
@@ -1052,7 +1085,7 @@ def resolve_store_hot_chains(
         n_temps, hot_thin, n_raw_elements, n_out_elements
     )
     if auto and hot_thin:
-        log.info(
+        log.debug(
             f"{label}: store_hot_chains: auto -> ON (thin {hot_thin}). "
             f"Component(s) {named} expect posterior-suppressed modes, so "
             f"thinned draws from the {n_temps - 1} hot rungs are kept to "
@@ -1062,7 +1095,7 @@ def resolve_store_hot_chains(
             f"`store_hot_chains: false` to opt out."
         )
     elif auto:
-        log.info(
+        log.debug(
             f"{label}: store_hot_chains: auto -> OFF. No active component "
             f"expects posterior-suppressed modes, so hot-rung draws are not "
             f"kept and NO search for suppressed modes will run. Set "
@@ -1071,12 +1104,12 @@ def resolve_store_hot_chains(
             f"to the trace file)."
         )
     elif hot_thin:
-        log.info(
+        log.debug(
             f"{label}: store_hot_chains set explicitly -> ON (thin "
             f"{hot_thin}), roughly {100 * share:.0f}% of the trace file."
         )
     else:
-        log.info(
+        log.debug(
             f"{label}: store_hot_chains set explicitly -> OFF; no search "
             f"for posterior-suppressed modes will run."
         )
@@ -1236,7 +1269,7 @@ def resolve_start_dispersion(spec, temperatures, n_params, log=None):
         disp = base * np.sqrt(temps)
         desc = f"auto ({base:g}*sqrt(T))"
         if log is not None and not np.isclose(legacy, base):
-            log.warning(
+            log.debug(
                 f"PTDE start dispersion: T=1 is now {base:g} (absolute, "
                 f"review 8.4.7) where the previous rule min(sqrt(500/D), 3) "
                 f"gave {legacy:.3f} for D={int(n_params)}. This model starts "
@@ -1316,7 +1349,7 @@ def report_rung_dispersion(populations, scales, temperatures, rung_lps, log):
                 )
                 spread_txt = f", median spread {med:.2f} probe-sigma"
         if finite.size:
-            log.info(
+            log.debug(
                 f"PTDE rung {k} (T={T:.3g}): start lp median "
                 f"{np.median(finite):.1f} [min {finite.min():.1f}, max "
                 f"{finite.max():.1f}]{spread_txt}"
@@ -1627,11 +1660,27 @@ def compile_conversions(model):
         )
         for v in model.free_RVs
     ]
+    # vectorize_graph adds the sample axis only to outputs that depend on a
+    # batched input: a deterministic no free RV reaches (a pinned planet
+    # mass, a constant) comes back WITHOUT it, and every caller indexes the
+    # outputs by sample.  So every output gets the axis here, broadcast from
+    # the batch size, rather than each caller guessing which are constant.
+    n_batch = batched_inputs[0].shape[0]
+    batched_outputs = [
+        out
+        if out.ndim == var.ndim + 1
+        else pt.broadcast_to(out, (n_batch,) + tuple(out.shape))
+        for var, out in zip(
+            output_vars,
+            vectorize_graph(
+                output_vars,
+                replace=dict(zip(model.free_RVs, batched_inputs)),
+            ),
+        )
+    ]
     raw_to_phys_batched = pytensor.function(
         inputs=batched_inputs,
-        outputs=vectorize_graph(
-            output_vars, replace=dict(zip(model.free_RVs, batched_inputs))
-        ),
+        outputs=batched_outputs,
         on_unused_input="ignore",
     )
     raw_var_names = [v.name for v in model.free_RVs]  # ordered input names
@@ -1759,6 +1808,209 @@ class StartEvaluator:
             )
             self.pool = recycle_pool(self.pool, self.cores)
         return [float(v) for v in raw]
+
+
+# ---------------------------------------------------------------------------
+# Wrap-up evaluations over posterior draws (review 2.6.44)
+# ---------------------------------------------------------------------------
+
+# A task (a contiguous range of draws) is sized to take about this long, so
+# a fast model is not paying one IPC round trip per microsecond logp.  A
+# slower model (one call >= this) gets one draw per task, where the per-call
+# eval_timeout is exact.
+DRAW_TASK_TARGET_S = 1.0
+# A multi-draw task's deadline is eval_timeout PLUS this many times its
+# expected legitimate work (m draws x the measured per-draw time), so a hung
+# call is still caught within ~eval_timeout and ordinary jitter never is.
+DRAW_TASK_SLACK = 10.0
+# Wall-clock interval between progress lines (the 2.6.41 probe's cadence).
+DRAW_PROGRESS_S = 60.0
+
+
+def _run_draw_range(task):
+    """Pool worker: ``worker(lo, hi)`` over one range of draws, timed.
+
+    ``worker`` is a module-level function (pickled by reference) that reads
+    its compiled function and its draws from fork-inherited globals the
+    caller set before the pool was created, so a task's IPC payload is two
+    integers.  It is NOT wrapped in an except: a failure here is a model or
+    bookkeeping bug, and it re-raises in the parent from ``get()``.
+    """
+    worker, lo, hi = task
+    t0 = time.perf_counter()
+    out = list(worker(lo, hi))
+    return out, time.perf_counter() - t0
+
+
+def map_draws(worker, n_items, *, cores, eval_timeout, label, log=None):
+    """Evaluate ``worker`` over ``n_items`` draws on the sampler's grant.
+
+    The wrap-up passes that re-evaluate the model at every posterior draw
+    (lp for a sampler that writes none, the branch weights of a V_c/V_e
+    fit, the evidence bridge) used to fork one task per CHAIN (or per
+    worker block) with no eval_timeout: one hung call held its whole chain,
+    and so the stage, forever, and a run with more chains than cores waited
+    a full extra chain for the remainder (review 2.6.44).  Here the draws
+    are cut into ranges and dispatched on the same machinery StartEvaluator
+    uses -- ``create_pool``, ``_map_logp_timeout``, ``recycle_pool`` -- one
+    task per worker in flight, each under its own deadline:
+
+      1. a first batch of single draws, one per worker, measures the
+         per-draw time (it is also real work: those draws are done);
+      2. the rest go out in ranges of ``m = DRAW_TASK_TARGET_S / t_draw``
+         draws (1 for any model slower than that), at most as many as
+         keep every worker busy, each under ``eval_timeout`` for m == 1 or
+         ``eval_timeout + DRAW_TASK_SLACK * m * t_draw`` for a range;
+      3. a range that timed out is re-run ONE DRAW PER TASK under
+         ``eval_timeout``, so only the draws that really hang are lost.
+
+    The pool is recycled after any batch with a timeout (a hung worker never
+    rejoins).  ``worker(lo, hi)`` must be a module-level function returning
+    ``hi - lo`` results and reading its state from globals set BEFORE this
+    is called (create_pool forks).  Serial (``cores`` resolving to 1) is one
+    in-process ``worker(0, n_items)``: there is nothing to time out against,
+    which ``warn_serial_eval_timeout`` says.
+
+    Returns ``(results, timed_out)``: ``results[i]`` is draw i's output, or
+    None for a draw that outlasted ``eval_timeout``; ``timed_out`` is the
+    sorted list of those indices.  The caller reports them -- a timed-out
+    draw is never silently dropped.  Which range a draw lands in changes
+    no value: every draw is the same pure function of its inputs.
+    """
+    log = logger if log is None else log
+    n_items = int(n_items)
+    if n_items == 0:
+        return [], []
+    pool, n_proc = create_pool(cores, n_items, label, log)
+    warn_serial_eval_timeout(eval_timeout, pool, n_proc, label, log)
+    if pool is None:
+        return list(worker(0, n_items)), []
+
+    results = [None] * n_items
+    timed_out = []
+    t_start = time.monotonic()
+    state = {"done": 0, "last": t_start}
+    log.debug(
+        f"{label}: {n_items} draw(s) on {n_proc} worker(s), "
+        + (
+            f"each logp call under eval_timeout={float(eval_timeout):g}s"
+            if eval_timeout is not None
+            else "no eval_timeout (a hung call is not written off)"
+        )
+    )
+
+    cadence = ProgressCadence()
+
+    def _progress(force=False):
+        now = time.monotonic()
+        if not force and now - state["last"] < DRAW_PROGRESS_S:
+            return
+        state["last"] = now
+        # Every line to the file log; one per INFO_PROGRESS_S (and the
+        # closing one) to the console (docs/logging.md).
+        level = cadence.level(force=force)
+        done = state["done"]
+        el = now - t_start
+        eta = (
+            f", ETA {el * (n_items - done) / done:.0f} s"
+            if 0 < done < n_items
+            else ""
+        )
+        log.log(
+            level,
+            f"{label}: {done}/{n_items} draw(s) evaluated, "
+            f"{len(timed_out)} timed out, {el:.0f} s{eta}",
+        )
+
+    def _batches(ranges, timeout):
+        """Run ranges, n_proc in flight; return (timed-out ranges, s/draw)."""
+        nonlocal pool
+        lost, per_draw = [], []
+        for b in range(0, len(ranges), n_proc):
+            batch = ranges[b : b + n_proc]
+            out, to = _map_logp_timeout(
+                pool,
+                [(worker, lo, hi) for lo, hi in batch],
+                timeout,
+                fn=_run_draw_range,
+            )
+            to = set(to)
+            for j, (lo, hi) in enumerate(batch):
+                if j in to:
+                    lost.append((lo, hi))
+                    continue
+                vals, dt = out[j]
+                if len(vals) != hi - lo:
+                    raise RuntimeError(
+                        f"{label}: the worker returned {len(vals)} result(s) "
+                        f"for the {hi - lo} draw(s) [{lo}, {hi})"
+                    )
+                results[lo:hi] = vals
+                per_draw.append(dt / (hi - lo))
+                state["done"] += hi - lo
+            if to:
+                log.debug(
+                    f"{label}: {len(to)} task(s) exceeded their deadline "
+                    f"({timeout:.0f} s); recycling the worker pool."
+                )
+                pool = recycle_pool(pool, n_proc)
+            _progress()
+        return lost, per_draw
+
+    try:
+        n_first = min(n_proc, n_items)
+        lost, per_draw = _batches(
+            [(i, i + 1) for i in range(n_first)], eval_timeout
+        )
+        timed_out.extend(lo for lo, _hi in lost)
+        t_draw = float(np.median(per_draw)) if per_draw else np.inf
+        rest = n_items - n_first
+        if rest > 0:
+            if not np.isfinite(t_draw) or t_draw >= DRAW_TASK_TARGET_S:
+                m = 1
+            else:
+                m = max(
+                    1,
+                    min(
+                        int(DRAW_TASK_TARGET_S / max(t_draw, 1e-9)),
+                        -(-rest // n_proc),
+                    ),
+                )
+            if eval_timeout is None:
+                timeout = None
+            elif m == 1:
+                timeout = float(eval_timeout)
+            else:
+                timeout = float(eval_timeout) + DRAW_TASK_SLACK * m * t_draw
+            ranges = [
+                (lo, min(lo + m, n_items)) for lo in range(n_first, n_items, m)
+            ]
+            lost, _ = _batches(ranges, timeout)
+            singles = []
+            for lo, hi in lost:
+                if hi - lo == 1:
+                    timed_out.append(lo)
+                else:
+                    singles.extend((i, i + 1) for i in range(lo, hi))
+            if singles:
+                log.debug(
+                    f"{label}: re-running the {len(singles)} draw(s) of "
+                    f"{len(lost)} timed-out range(s) one per task, so only "
+                    f"the draws that hang are lost."
+                )
+                lost, _ = _batches(singles, eval_timeout)
+                timed_out.extend(lo for lo, _hi in lost)
+    finally:
+        _shutdown_pool(pool)
+    timed_out.sort()
+    if timed_out:
+        log.error(
+            f"{label}: {len(timed_out)} of {n_items} draw(s) exceeded "
+            f"eval_timeout={float(eval_timeout):g}s and were not evaluated "
+            f"(first: draw {timed_out[0]})."
+        )
+    _progress(force=time.monotonic() - t_start >= DRAW_PROGRESS_S)
+    return results, timed_out
 
 
 def _make_starts(
@@ -1946,7 +2198,7 @@ def _make_starts(
         if system is not None
         else None
     )
-    logger.info(
+    logger.debug(
         f"{label}: MAP lp={map_lp:.1f}, n_params={n_params}, factor={factor:.2f}, "
         f"jitter={'physical (truncated)' if _jitter else 'raw (fallback)'}"
         + (
@@ -1970,7 +2222,7 @@ def _make_starts(
     first_nan = None
     if overdisperse:
         if K > max_exact:
-            logger.info(
+            logger.debug(
                 f"PTDE init: {K} seeds > {max_exact} exact-start budget "
                 f"(half the {n_chains} chains); the rest start jittered around "
                 f"their seed to keep restart overdispersion."
@@ -1980,7 +2232,7 @@ def _make_starts(
         # above does not apply: EVERY chain starts exactly at its round-robin
         # seed.  The population's affine hull is therefore the hull of the
         # UNIQUE seeds, which is what the two-tier warning measures.
-        logger.info(
+        logger.debug(
             f"PTDE init: `overdisperse: false` -- all {n_chains} chains start "
             f"exactly at their round-robin seed (no jitter), from {K} seeds."
         )
@@ -2304,7 +2556,7 @@ def build_rung_populations(
             desc + " (initvals: one start per chain, replicated)",
         )
 
-    log.info(
+    log.debug(
         f"PTDE start dispersion: {desc}, {n_rungs} rung(s), "
         f"T=1 {dispersions[0]:.3g} -> T={temps[-1]:.3g} {dispersions[-1]:.3g} "
         f"(probe-scale units)"
@@ -2370,7 +2622,7 @@ def plot_start_ensemble(
     batched fn). No-op when plot_prefix is None."""
     if plot_prefix is None:
         return
-    log.info("Generating ensemble start plots...")
+    log.debug("Generating ensemble start plots...")
     batched_vals = raw_to_phys_batched(
         *[np.stack([s[k] for s in t1_starts], axis=0) for k in raw_var_names]
     )
@@ -2486,6 +2738,7 @@ def assemble_inference_data(
     chain_seed_index,
     label,
     log,
+    nthin=1,
 ):
     """Convert the stored T=1 raw draws to physical space and build the
     arviz.InferenceData (posterior + sample_stats.lp + multi-seed attrs).
@@ -2493,8 +2746,14 @@ def assemble_inference_data(
     Flattens (n_chains, draws) -> (n_total,) per raw variable and runs the
     batched converter in chunks (bounds memory for large n_params/draws;
     chunk_size is independent of param count/shape, only of sample count).
+
+    ``actual_draws`` counts STORED draws.  With ``nthin`` > 1 those are the
+    in-memory-thinned draws 0, nthin, 2*nthin, ..., and the `draw`
+    coordinate carries those true draw numbers -- the coordinate save-time
+    `sel` thinning used to leave -- so the trace plots keep plotting
+    against the sampler's real draw count.
     """
-    log.info(
+    log.debug(
         f"{label}: converting {n_chains} x {actual_draws} draws to "
         f"physical space..."
     )
@@ -2531,11 +2790,16 @@ def assemble_inference_data(
             (n_chains, actual_draws) + arr.shape[1:]
         )
 
+    # nthin == 1 keeps az.from_dict's default coordinate, untouched.
+    coords = (
+        {"draw": np.arange(actual_draws) * int(nthin)} if nthin > 1 else None
+    )
     idata = az.from_dict(
         {
             "posterior": posterior_dict,
             "sample_stats": {"lp": stored_lp[:, :actual_draws]},
-        }
+        },
+        coords=coords,
     )
 
     # Multi-seed provenance (P4): record which solved seed each T=1 chain was
@@ -2546,7 +2810,7 @@ def assemble_inference_data(
     # attribution is wired; for now the per-chain attr is the source of truth.
     idata.posterior.attrs["chain_seed_index"] = list(chain_seed_index)
     if len(set(chain_seed_index)) > 1:
-        log.info(
+        log.debug(
             f"{label} multi-seed provenance (chain -> seed): "
             f"{list(chain_seed_index)}"
         )
@@ -2557,6 +2821,51 @@ def assemble_inference_data(
 # that the reallocation is rare (one per 10k draws/chain), small enough that
 # a run stopped early has not reserved a trace it never wrote.
 DRAW_CHUNK = 10000
+
+
+# ---------------------------------------------------------------------------
+# In-memory thinning of the T=1 draws (`sampler: {nthin: N}`, review 6.4.7)
+#
+# Both PTDE loops keep only every nthin-th post-tune T=1 draw -- draw
+# numbers 0, nthin, 2*nthin, ... counted from the first post-tune draw, the
+# same draws run.py's save-time `sel(draw=slice(None, None, nthin))` keeps
+# -- at buffer index draw // nthin.  nthin used to act only at the save, so
+# the buffers held EVERY draw: ~190 kB/draw on a ~40-parameter fit, and four
+# nthin=10, draws=100000 fits were killed at 19-24 GB on a 30 GB machine.
+#
+# The trace a PTDE sampler returns is therefore already thinned, and says
+# so with posterior.attrs[NTHIN_IN_MEMORY_ATTR]; run._save_sampled_trace
+# reads that marker so it does not thin the same groups a second time.
+# Every other sampler (NUTS, numpyro, blackjax, nutpie, demc) returns no
+# marker and is still thinned at the save.  The marker covers exactly
+# IN_MEMORY_THINNED_GROUPS: the hot-rung group has its own thinning
+# (store_hot_chains) and is left to the save exactly as before.
+# ---------------------------------------------------------------------------
+
+NTHIN_IN_MEMORY_ATTR = "nthin_in_memory"
+IN_MEMORY_THINNED_GROUPS = ("posterior", "sample_stats")
+
+
+def validate_nthin(nthin, label):
+    """Return ``nthin`` as a plain int >= 1, or raise naming the sampler.
+
+    An integer type is required (a bool is refused): a float or a string
+    here is a caller bug, and silently truncating 2.5 to 2 would store a
+    different trace than the one asked for.
+    """
+    if isinstance(nthin, bool) or not isinstance(nthin, (int, np.integer)):
+        raise TypeError(
+            f"{label}: nthin must be an integer >= 1, got {nthin!r}"
+        )
+    if nthin < 1:
+        raise ValueError(f"{label}: nthin must be >= 1, got {nthin}")
+    return int(nthin)
+
+
+def n_stored_draws(n_draws, nthin):
+    """How many of the first ``n_draws`` post-tune draws are stored:
+    ceil(n_draws / nthin), i.e. draws 0, nthin, 2*nthin, ... below n_draws."""
+    return -(-int(n_draws) // int(nthin))
 
 
 def grow_draw_storage(stored_raw, stored_lp, needed, chunk=DRAW_CHUNK):
@@ -2913,6 +3222,11 @@ def progress_state(
     them.  The only thing that differed was the FIRST value -- sync counts
     draws taken, async the draw index it just checked at -- so that is the
     argument and the other eight are not.
+
+    ``n_draws`` is in STORED draws (after the in-memory nthin thinning,
+    review 6.4.7), because the GUI snapshot writer slices the live buffers
+    with it: ``stored_raw[k][:, :n_draws]``.  It is therefore also the
+    number of draws the saved trace will hold, not the sampler's step count.
     """
     return {
         "n_draws": n_draws,
@@ -2980,6 +3294,7 @@ class PtdeRun:
         "lp_guard",
         "de_mode_hop",
         "draws",
+        "nthin",
         "pool",
         "actual_cores",
     )
@@ -3015,6 +3330,7 @@ def prepare_ptde_run(
     store_hot_chains,
     cores=None,
     eval_timeout=None,
+    nthin=1,
 ):
     """Build the shared prologue for either PTDE sampler.  See PtdeRun.
 
@@ -3027,6 +3343,7 @@ def prepare_ptde_run(
     down; it is shut down here if the build raises.
     """
     de_mode_hop = validate_shared_ptde_args(swap_schedule, de_mode_hop, label)
+    nthin = validate_nthin(nthin, label)
     lp_guard = LpPlausibilityGuard(lp_plausibility_ceiling, label, log)
     rng = np.random.default_rng(seed)
 
@@ -3053,7 +3370,7 @@ def prepare_ptde_run(
     n_chains = resolve_n_chains(n_chains, n_params, label, log)
     if gamma is None:
         gamma = 2.38 / np.sqrt(2 * n_params)
-    log.info(
+    log.debug(
         f"{label}: {n_params} params, {n_chains} chains/rung, "
         f"gamma={gamma:.4f}"
     )
@@ -3143,6 +3460,7 @@ def prepare_ptde_run(
         lp_guard=lp_guard,
         de_mode_hop=de_mode_hop,
         draws=draws,
+        nthin=nthin,
         pool=pool,
         actual_cores=actual_cores,
     )
@@ -3171,6 +3489,12 @@ def finish_ptde_run(
     furthest-ahead chain; sync has neither concept), `summary_kwargs` is
     passed through to stamp_and_log_run_summary, and `notes` are warnings
     emitted after the ladder report (async's "adapt_ladder never fired").
+
+    ``actual_draws`` is the number of post-tune T=1 draws TAKEN (per chain,
+    the slowest chain's for async); the buffers hold
+    n_stored_draws(actual_draws, run.nthin) of them, which is what the
+    trace is built from.  The trace is stamped NTHIN_IN_MEMORY_ATTR so the
+    save does not thin it again.
     """
     label, log = run.label, run.log
     if actual_draws == 0:
@@ -3189,7 +3513,7 @@ def finish_ptde_run(
     idata = assemble_inference_data(
         stored_raw,
         stored_lp,
-        actual_draws,
+        n_stored_draws(actual_draws, run.nthin),
         run.n_chains,
         run.raw_start,
         run.raw_var_names,
@@ -3198,7 +3522,9 @@ def finish_ptde_run(
         run.chain_seed_index,
         label,
         log,
+        nthin=run.nthin,
     )
+    idata.posterior.attrs[NTHIN_IN_MEMORY_ATTR] = int(run.nthin)
     run.hot.attach(idata, run.temperatures, log)
 
     # Ladder communication statistics, stamped on the trace so the mode
@@ -3378,7 +3704,7 @@ class HotChainRecorder:
                 ),
             },
         )
-        log.info(
+        log.debug(
             f"{self.label}: stored {n_hot} thinned hot draws/chain from "
             f"{self.n_temps - 1} rungs x {self.n_chains} chains "
             f"(store_hot_chains={self.spec}, thin={self.thin})"
@@ -3480,7 +3806,7 @@ def log_mode_hop_summary(label, log, de_mode_hop, n_hop_accept, n_hop_propose):
         return
     n_accept = int(n_hop_accept)
     n_propose = int(n_hop_propose)
-    log.info(
+    log.debug(
         f"{label} DE mode hops (gamma=1, p={de_mode_hop:g}): "
         f"{n_accept}/{n_propose} accepted "
         f"({n_accept / max(n_propose, 1):.4f}); excluded "

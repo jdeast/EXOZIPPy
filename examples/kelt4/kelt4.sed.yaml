@@ -58,16 +58,40 @@ filters:
       mag: 8.6
       err: 0.387
 
-    # Resolved B-vs-C differential magnitude: components appear about
-    # equally bright in Fig. 8 (Eastman+2016 discovery paper), same NIRC2
-    # Kp AO frame as the KA/KBC photometry in KELT-4_A-BC.rel.dat. Very
-    # loose by-eye estimate, not a formal measurement.
+    # Resolved B-vs-C differential magnitudes, mag = m_B - m_C, from our
+    # own reduction of the raw Keck/NIRC2 frames in the Keck Observatory
+    # Archive (2012-05-07 Kp + J, PI Crepp; 2015-12-20 Ks, PI Knutson).  B and
+    # C (~48 mas apart) are fit as two scaled, shifted copies of A's own
+    # image in the same frame; B is the component defined in
+    # KELT-4_B-C.rel.dat.  B is fainter than C in every K frame.
+    # Uncertainties are NOT the frame scatter (0.02-0.04): the same fit on
+    # three KELT-4-like triples in the archive (50-85 mas pairs with a single
+    # star ~1" away, 20 nights) repeats night to night only to +/-0.04
+    # (68%: 0.03-0.05) on top of the within-night error, so one night of K
+    # data is good to ~0.05; J (worse PSF match, 0.10 frame rms) to ~0.10.
     - name: "Keck/NIRC2.Kp"
-      mag: 0.0
-      err: 0.5
+      mag: 0.067
+      err: 0.05
       photType:
         pos: [B]
         neg: [C]
+      # 2012-05-07, 5 frames
+
+    - name: "Keck/NIRC2.Ks"
+      mag: 0.082
+      err: 0.05
+      photType:
+        pos: [B]
+        neg: [C]
+      # 2015-12-20, 12 frames, 3 dither positions
+
+    - name: "Keck/NIRC2.J"
+      mag: 0.06
+      err: 0.10
+      photType:
+        pos: [B]
+        neg: [C]
+      # 2012-05-07, 5 frames
 
     # A-(B+C) differential photometry, historical astrometry/photometry
     # table (Eastman+2016 and refs therein; see KELT-4_A-BC.rel.dat for the
@@ -109,23 +133,35 @@ filters:
         neg: [B, C]
       # 1987.430, source 2
 
-    # 2012.3464, source 5 (same high-res AO epoch as the Kp B-C row above
-    # and the tight sep/PA rows in KELT-4_A-BC.rel.dat / KELT-4_B-C.rel.dat;
-    # assuming NIRC2 J to match the Kp filter, not verified)
+    # Keck/NIRC2 A-(B+C), 2012-05-07 (source 5; the same AO frames as the
+    # 2012 B-C rows above and KELT-4_A-BC.NIRC2_Kp.rel.dat; the frame headers
+    # confirm the NIRC2 J and Kp filters).  Our aperture photometry of the
+    # raw frames gives -1.72 (J) and -1.36 (Kp), within 0.03 of these.  err
+    # is a contrast across 1.6", where the 2015 dither positions below differ
+    # by 0.1 mag and 2MASS-resolved pairs in the archive scatter ~0.08 about
+    # 2MASS -- not the ~0.01 frame-to-frame scatter.
     - name: "Keck/NIRC2.J"
       mag: -1.747
-      err: 0.05
+      err: 0.08
       photType:
         pos: [A]
         neg: [B, C]
 
     - name: "Keck/NIRC2.Kp"
       mag: -1.378
-      err: 0.05
+      err: 0.08
       photType:
         pos: [A]
         neg: [B, C]
-      # 2012.3464, source 5
+
+    # Keck/NIRC2 A-(B+C), 2015-12-20: our 0.4" aperture photometry of the 12
+    # raw frames; the three dither positions give -1.28, -1.39 and -1.38.
+    - name: "Keck/NIRC2.Ks"
+      mag: -1.35
+      err: 0.08
+      photType:
+        pos: [A]
+        neg: [B, C]
 
     # - name: "TYCHO/TYCHO.B"
     #   mag: 10.605

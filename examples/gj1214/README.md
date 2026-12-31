@@ -6,6 +6,13 @@ and stellar density, combines that with the Mann mass-Ks relation to
 constrain the radius, combines that with the SED to constrain the
 bolometric flux/temperature.
 
+The JWST MIRI LRS light curve is the Tiberius reduction
+(`n20220721.MIRILRS.JWST.GJ1214.tiberius.dat`), the one the paper fit, so
+this example is a like-for-like check against its published values. The
+Eureka! reduction of the same visit
+(`n20220720.MIRILRS.JWST.GJ1214.EUREKA.dat`) is kept for comparison;
+switch the `MIRILRS` transit's `file:` in `gj1214.yaml` to fit it instead.
+
 ## The loggsed barrier (history)
 
 GJ 1214 is an M dwarf whose mass and radius give logg = 5.022. Until

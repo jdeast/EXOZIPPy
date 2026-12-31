@@ -17,7 +17,7 @@
 > trap a reader can walk into:
 >
 > 1. The first verified only the shift TRACK and the derived quantities,
->    never the likelihood.  The C25 mapping and the xallarap projection
+>    never the likelihood.  The C5.2 mapping and the xallarap projection
 >    each carried a sign error that cancelled in the track comparison and
 >    inverted the shift the light curve applied, so the "verified" start
 >    fit this photometry WORSE than switching xallarap off (chi2 781,739
@@ -34,7 +34,7 @@
 
 The shipped worked example of a source on a keplerian orbit (the source
 entry's `orbit:`)
-(conventions.md **C25**; review 8.6.9): a planetary microlensing event
+(conventions.md **C5.2**; review 8.6.9): a planetary microlensing event
 whose light-curve asymmetry is modeled as the SOURCE orbiting a dark
 companion, entering the trajectory at exactly the slot the parallax
 occupies -- with **no new sampled parameters**.  The orbit's period,
@@ -45,7 +45,7 @@ barycentric scale `a_1/(D_S theta_E)`) are the coordinates.
   reproduces (2L1S/2L2S + parallax + xallarap).  Their "ET" mode samples
   the source's physical parameters directly, which is EXOZIPPy's native
   architecture; their "Std" mode uses the Zhai et al. (2024) `xi_*`
-  elements, which map onto this config through C25's verified closed form.
+  elements, which map onto this config through C5.2's verified closed form.
 * Poleski et al. 2021 (arXiv:2104.02079) -- the discovery analysis
   (wide-orbit planet candidate; superseded by the above).
 
@@ -88,7 +88,7 @@ Two data caveats, both material:
 
 Orbit `S` (`Source` + `SComp`) drives the source's barycentric sky track;
 the source entry's `orbit: "S"` projects it onto the
-trajectory (C25).  Everything is coupled through the graph: `xi_a` is not
+trajectory (C5.2).  Everything is coupled through the graph: `xi_a` is not
 a parameter but the derived `a_1/(D_S theta_E)`, so the same masses that
 set the orbit set the amplitude -- at the seeds, `xi_a` derives to 0.2004
 against the published 0.200, which is the closure check.
@@ -109,7 +109,7 @@ solution set this example seeds only ONE of).
 Seeded from Mroz+26 Table B.1 "Std: 2L1S" (the BIC-preferred model), with
 four traps (the details are in "Details behind the parameter file" below):
 
-1. **The `xi_*` -> EXOZIPPy mapping** (C25, verified against
+1. **The `xi_*` -> EXOZIPPy mapping** (C5.2, verified against
    MulensModel's implementation at the light-curve level -- the code the
    paper used): `bigomega = phi_pi + xi_Omega + 180`, `i = xi_i`,
    `omega_* = xi_omega`, `nu(t0_par) = xi_u - xi_omega -> tp`.  (Until
@@ -124,7 +124,7 @@ four traps (the details are in "Details behind the parameter file" below):
    `phi_pi = 37.244` deg against 37.252) -- close, but measure rather
    than assume "exactly".  Seeding them alongside would over-determine
    the engine (measured: `phi_pi` rotated 35 deg, corrupting the
-   xallarap track through C25's `bigomega = phi_pi + xi_Omega + 180`).
+   xallarap track through C5.2's `bigomega = phi_pi + xi_Omega + 180`).
 3. **`orbit.S.tc`** is seeded at the conjunction one period forward of
    the tp-implied one: the tc hard window and the tp->tc solver disagreed
    about the mod-P wrap for this omega quadrant (filed for review).
@@ -140,7 +140,7 @@ These notes used to sit inline in `ob170114.params.yaml`.
 **`t_E` and `pi_E` are derived, not seeded.** Seeding them alongside the
 proper-motion and distance seeds over-determines the engine at equal
 rank: measured 2026-08-27, the reconciliation rotated `phi_pi` from 37.25
-to 2.5 deg and inflated `t_E` to 205 d, which through C25's
+to 2.5 deg and inflated `t_E` to 205 d, which through C5.2's
 `bigomega = phi_pi + xi_Omega + 180` corrupted the xallarap track. The
 mass/distance/pm seeds reproduce them as derived quantities instead.
 Measured at the built start (2026-09, after the mass reseed below):
@@ -151,7 +151,7 @@ Measured at the built start (2026-09, after the mass reseed below):
 re-measure and re-state these numbers rather than assuming "exactly".
 
 **`orbit.S.tc`.** `tp = 2457930.059` from `nu(t0par) = xi_u - xi_omega =
-28.8 deg` with `e = 0.615` (the C25 anomaly chain), seeded through the
+28.8 deg` with `e = 0.615` (the C5.2 anomaly chain), seeded through the
 equivalent `tc = tp + M_c(e, omega) P/(2 pi) = 2458125.06`, the
 conjunction one period forward. An `orbit.S.tp: 2457930.059` seed solves
 the same tc (2458125.076) and builds.

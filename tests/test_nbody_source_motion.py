@@ -1,5 +1,5 @@
 """Source orbital motion (xallarap) for EVERY source (review 8.6.9, the
-source twin of 8.6.33; conventions.md C25).
+source twin of 8.6.33; conventions.md C5.2).
 
 Until 2026-10 one event-level `mulensevent.source_orbit:` moved a single
 luminous source, and a multi-source event could not have source motion at
@@ -43,7 +43,7 @@ def _system(tmp_path, stars, orbits, sources, extra_params=None):
         "mulensevent": [{"finite_source": False, "t0_par": _T0_PAR}],
         "lens": [{"body": "star.L1"}],
         "source": sources,
-        "mulensinstrument": [{"name": "OGLE", "file": lc, "filter": "I"}],
+        "mulensinstrument": [{"name": "OGLE", "file": lc}],
     }
     params = {
         "mulensevent.t_E": {"initval": 45.0},

@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
@@ -12,11 +14,17 @@ from exozippy.components.relations import (
 
 from ..star.physics import calc_absmag
 
-# A_Ks / A_V of the SHIPPED extinction law (models/extinction_law.ascii,
-# ext(2.159 um) / ext(0.55 um) = 26.462 / 212.097) -- the same law make_bc
-# bakes into the SED's bolometric-correction grids, so dereddening with this
-# ratio removes exactly the extinction a synthetic Ks contains.
-KS_AV_RATIO = 0.12476
+logger = logging.getLogger(__name__)
+
+# A_Ks / A_V of the tables' extinction law at 2.159 micron
+# (components/sed/extinction.py, a_lambda_over_av_table: CCM89 + O'Donnell
+# with a near-IR power law, R_V = 3.1, alpha = 1.85) -- the same law the BC
+# generator (models/NextGen/bolometric_correction.py) bakes into the SED's
+# bolometric-correction grids, so dereddening with this ratio removes the
+# extinction a synthetic Ks contains.  A literal, not a call, so this module
+# does not import the SED package; tests/test_mann.py pins it to the law.
+# (0.12476 until 2026-12, from the older models/extinction_law.ascii.)
+KS_AV_RATIO = 0.09513
 from . import physics
 
 # The bandpass the Mann relations are calibrated on.  EXOFASTv2 hardcodes
@@ -86,6 +94,33 @@ class Mann(StellarRelation, Component):
                 "accepts": None,
                 "required": False,
                 "doc": "Uncertainty on an observed apparent Ks. Default 0.02.",
+            },
+            {
+                "key": "feh",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Use the metallicity-dependent form of the relations (default true); false uses the [Fe/H]-independent form."
+                ),
+            },
+            {
+                "key": "mstar_floor",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Fractional systematic scatter floor on the predicted mass (default the relation's own)."
+                ),
+            },
+            {
+                "key": "rstar_floor",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Fractional systematic scatter floor on the predicted radius (default the relation's own)."
+                ),
             },
         ]
 
@@ -198,7 +233,8 @@ class Mann(StellarRelation, Component):
             message=(
                 "star '{star}' starts at [Fe/H] = "
                 "{value:.3f}, outside the Mann+ calibration range "
-                f"{physics.FEH_RANGE} dex."
+                f"{physics.FEH_RANGE} dex. If it stays there, prefer "
+                "MIST/PARSEC/Torres or a direct mass prior."
             ),
         )
 
@@ -249,7 +285,15 @@ class Mann(StellarRelation, Component):
         # A_Ks ~ 0.24) -- comparable to several times the relations' own
         # scatter.  The ratio matches the SED's own extinction law, so what
         # is added by the BC grid is exactly what is removed here.
-        a_ks = KS_AV_RATIO * star.av.value[smap]
+        a_ks = 0.0
+        if "av" in star.manifest:
+            a_ks = KS_AV_RATIO * star.av.value[smap]
+        else:
+            logger.warning(
+                f"[{self.prefix}] the fit has no extinction (no sed: block "
+                f"and no star.av entry), so the observed Ks is used as "
+                f"unextincted.  Give star.<name>.av a prior to deredden it."
+            )
         absks = calc_absmag(appks, distance) - a_ks
         pm.Deterministic(f"{self.prefix}.absks", absks)
 

@@ -9,14 +9,18 @@ import pytensor.tensor as pt
 
 from exozippy.components.instrument import Instrument
 from exozippy.components.limbdark import quad_limb_darkened_flux
-from exozippy.components.parameterization import pin_unselected
+from exozippy.components.parameterization import (
+    merge_overrides,
+    pin_unselected,
+)
 from exozippy.outputs.prose import get_collector
 from exozippy.outputs.texutils import latex_escape
 
 from .. import ltt
 from ..orbit import physics as orbit_physics
 from ..orbit.bodies import planet_membership
-from . import physics, spline
+from ..planet.epochs import RADICAND_FLOOR
+from . import physics, ramp, spline
 
 
 class Transit(Instrument):
@@ -43,9 +47,10 @@ class Transit(Instrument):
         ]
         if deprecated_filters:
             logger.warning(
-                "transit 'filter:' is deprecated and ignored; reference a "
-                "band: block instead (bands carry the filter identity and "
-                "limb darkening)."
+                "%s 'filter:' is ignored (deprecated).  Reference a band: "
+                "block instead (bands carry the filter identity and limb "
+                "darkening).",
+                self.log_tag(),
             )
         self.total_detrend_cols = 0
         # Light-travel-time (Roemer delay) correction, per file (see
@@ -60,6 +65,7 @@ class Transit(Instrument):
         )
         self._load_spline_config()
         self._load_dilution_config()
+        self._load_ramp_config()
 
     # EXOFASTv2's sed_frac_uncertainty (exofast_multised.pro): the fractional
     # systematic error on each star's SED-predicted band flux, propagated to
@@ -108,14 +114,26 @@ class Transit(Instrument):
                 )
             if "seddeblend_floor" in c and deb is False:
                 logger.warning(
-                    f"[{label}] seddeblend_floor is set but seddeblend is "
-                    f"false; there is no SED constraint for it to floor."
+                    f"{self.log_tag(i)} seddeblend_floor is ignored: "
+                    f"seddeblend is false, so there is no SED constraint for "
+                    f"it to floor.  Remove it, or set seddeblend: true."
                 )
             self.fitdilute.append(bool(fit))
             self.seddeblend_raw.append(
                 bool(deb) if isinstance(deb, (bool, np.bool_)) else list(deb)
             )
             self.seddeblend_floor.append(float(floor))
+
+    def sed_flux_bands(self, system):
+        """The bands of the files that ask the SED for their dilution
+        (``seddeblend`` true or a star list; ``Component.sed_flux_bands``).
+        Read from the construction-time ``seddeblend_raw``; whether the
+        request can be honored (an SED, two stars) is judged at stage 3."""
+        return {
+            band
+            for band, raw in zip(self.band_names, self.seddeblend_raw)
+            if band is not None and raw is not False
+        }
 
     @staticmethod
     def sed_reads_dilution(configs, n_stars):
@@ -217,9 +235,10 @@ class Transit(Instrument):
         missing = [p for p in paths if probed[p].value is None]
         if missing:
             logger.warning(
-                f"[{self.prefix}] cannot start dilute at the SED prediction: "
-                f"no start for {missing}; it starts at 0 and the seddeblend "
-                f"prior pulls it in."
+                f"{self.log_tag()} cannot start dilute at the SED "
+                f"prediction: no start for {', '.join(missing)}, so it starts "
+                f"at 0 and the seddeblend prior pulls it in.  Give those a "
+                f"start in the params file."
             )
             return
         values = {
@@ -280,11 +299,33 @@ class Transit(Instrument):
                 )
             if "splinespace" in c and not fit:
                 logger.warning(
-                    f"[{label}] splinespace is set but fitspline is not "
-                    f"true; no spline is fit, so splinespace is ignored."
+                    f"{self.log_tag(i)} splinespace is ignored: fitspline is "
+                    f"not true, so no spline is fit.  Remove it, or set "
+                    f"fitspline: true."
                 )
             self.fitspline.append(bool(fit))
             self.splinespace.append(float(space))
+
+    def _load_ramp_config(self):
+        """Read the per-file ``fitramp:`` key (at construction).
+
+        EXOFASTv2's per-transit FITRAMP (exofast_chi2v2.pro): the file's
+        model is multiplied by an exponential detector ramp with its own
+        ``transit.<name>.ramp_amp`` / ``ramp_tau`` (see ``_lc_model``).
+        Populates ``self.fitramp[i]`` (bool).  Absent everywhere, neither
+        parameter exists and the model is byte-for-byte what it was before
+        this feature existed.  Validated strictly, like ``fitspline``:
+        EXOFASTv2's 0/1 spelling raises.
+        """
+        self.fitramp = []
+        for i, c in enumerate(self.config):
+            fit = c.get("fitramp", False)
+            if not isinstance(fit, (bool, np.bool_)):
+                raise ValueError(
+                    f"[{self.prefix}[{self.names[i]}]] fitramp must be true "
+                    f"or false; got {fit!r}."
+                )
+            self.fitramp.append(bool(fit))
 
     def _ltt_active(self, orbits):
         """Per-file light-travel-time flags, forced off when the orbit
@@ -300,10 +341,11 @@ class Transit(Instrument):
             return self._light_travel_time_active
         if self._light_travel_time_active.any():
             logger.warning(
-                "transit: light-travel-time correction disabled -- the orbit "
-                "does not define %s (its bodies did not resolve; see the "
-                "orbit component's own warning). Set light_travel_time: "
-                "false on the affected transit file(s) to silence this.",
+                "%s light-travel-time correction disabled: the orbit does "
+                "not define %s (its bodies did not resolve).  Set "
+                "light_travel_time: false on the affected transit file(s) "
+                "to silence this.",
+                self.log_tag(),
                 ", ".join(ltt.REQUIRED_ORBIT_PARAMS),
             )
         return np.zeros_like(self._light_travel_time_active)
@@ -453,12 +495,41 @@ class Transit(Instrument):
                     "new spline segment. Used only with fitspline: true."
                 ),
             },
+            {
+                "key": "fitramp",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Multiply this file's model by an exponential detector "
+                    "ramp 1 - A*(1 - exp(-(t - t0)/tau)), t0 the file's "
+                    "earliest time (EXOFASTv2's FITRAMP; JWST/Spitzer), "
+                    "fitting transit.<name>.ramp_amp and ramp_tau. Default "
+                    "false."
+                ),
+            },
+            {
+                "key": "light_travel_time",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Per file, on by default: include the star's light-travel time across its orbits in this file's model (components/ltt.py). false turns it off."
+                ),
+            },
         ]
 
     def load_data(self, system):
         """Stage 1: Load CSVs and generate data-driven bounds/inits."""
         self.baseline_init = [1.0] * self.n_elements
         self.jittervar_lower = [0.0] * self.n_elements
+        # fitramp: per file, the ramp's zero point (the file's MINIMUM time,
+        # so an unsorted file cannot shift it), its time span (for tau's
+        # upper bound) and the data-derived (A, tau) start.  NaN / None on
+        # files without a ramp.
+        self.ramp_t0 = [np.nan] * self.n_elements
+        self.ramp_span = [np.nan] * self.n_elements
+        self.ramp_seed = [None] * self.n_elements
 
         # The exposure description (exptime_s / ninterp) is the base's,
         # parsed at construction (Instrument._load_exposure_config).
@@ -472,6 +543,8 @@ class Transit(Instrument):
             )
             self.baseline_init[i] = np.median(df.iloc[:, 1].values)
             self.jittervar_lower[i] = self._jitter_floor(df.iloc[:, 2].values)
+            if self.fitramp[i]:
+                self._seed_ramp_file(i, df)
 
             # fitspline: the spline columns join this file's detrend block;
             # without it the accumulator reads the block off df exactly as
@@ -503,6 +576,36 @@ class Transit(Instrument):
         # window at stage 2 from whatever start it can see).
         self.bls_signal = None
         self._seed_from_bls(system)
+
+    def _seed_ramp_file(self, i, df):
+        """Stage 1, ``fitramp`` files: the ramp's zero point, span and start.
+
+        ``t0`` is the file's minimum time and the span its range; a file
+        whose times do not span a positive interval has no ramp to fit and
+        RAISES.  The ``(baseline, A, tau)`` seed is ``ramp.seed_ramp``'s
+        least-squares fit of the decaying form; under the ``-A`` form
+        ``baseline`` is the flux at ``t0``, so it replaces the median as this
+        file's ``baseline_init`` (the median sits near the LATE level,
+        ``baseline * (1 - A)``).  Files without a ramp keep the median.
+        """
+        time = df.iloc[:, 0].values.astype(float)
+        span = float(np.max(time) - np.min(time))
+        if not np.isfinite(span) or span <= 0 or time.size < 3:
+            raise ValueError(
+                f"[{self.prefix}[{self.names[i]}]] fitramp needs at least 3 "
+                f"points spanning a positive time interval; got "
+                f"{time.size} point(s) over {span} d."
+            )
+        self.ramp_t0[i] = float(np.min(time))
+        self.ramp_span[i] = span
+        base, amp, tau = ramp.seed_ramp(
+            time,
+            df.iloc[:, 1].values,
+            df.iloc[:, 2].values,
+            ramp.TAU_FLOOR,
+        )
+        self.ramp_seed[i] = (amp, tau)
+        self.baseline_init[i] = base
 
     def _spline_columns(self, i, df):
         """File ``i``'s detrend block with its spline columns appended.
@@ -795,6 +898,27 @@ class Transit(Instrument):
             if any(self.deblend_stars):
                 self._hint_dilute_from_sed(system)
 
+        # Exponential ramp (EXOFASTv2's FITRAMP): parameters only where a
+        # file fits one, through the same OPT-IN pin as dilute.  tau's
+        # per-file upper bound, 10 x the file's span, goes through the
+        # "overrides" channel (resolve takes the tighter of it and a user
+        # bound); NaN leaves the pinned files' elements alone.  With both
+        # bounds finite tau is on the logit transform -- no hard chi2 wall.
+        if any(self.fitramp):
+            self.manifest["ramp_amp"] = pin_unselected(
+                self.n_elements, self.fitramp
+            )
+            self.manifest["ramp_tau"] = merge_overrides(
+                pin_unselected(self.n_elements, self.fitramp),
+                {
+                    "upper": [
+                        ramp.TAU_SPAN_FACTOR * s if fit else np.nan
+                        for fit, s in zip(self.fitramp, self.ramp_span)
+                    ]
+                },
+            )
+            self._hint_ramp()
+
     def _hint_baseline(self):
         """Push each light curve's median flux as a PRECEDENCE_DERIVED_DATA hint.
 
@@ -826,11 +950,24 @@ class Transit(Instrument):
             val = float(arr[i])
             if not np.isfinite(val):
                 logger.warning(
-                    f"transit {self.names[i]}: median flux is not finite; "
-                    f"leaving baseline at its defaults.yaml start value."
+                    f"{self.log_tag(i)} median flux is not finite, so "
+                    f"baseline starts at its defaults.yaml value.  Check the "
+                    f"file's flux column for non-finite values."
                 )
                 continue
             self.config_manager.add_hint(f"{self.prefix}.{i}.baseline", val)
+
+    def _hint_ramp(self):
+        """Push each ramp file's data-derived ``(A, tau)`` start
+        (``_seed_ramp_file``) as PRECEDENCE_DERIVED_DATA hints, so a user
+        ``initval`` still wins.  Pinned (non-ramp) elements keep the
+        defaults.yaml start, which is what their pin holds."""
+        for i, seed in enumerate(self.ramp_seed):
+            if seed is None:
+                continue
+            amp, tau = seed
+            self.config_manager.add_hint(f"{self.prefix}.{i}.ramp_amp", amp)
+            self.config_manager.add_hint(f"{self.prefix}.{i}.ramp_tau", tau)
 
     def _add_sed_deblend_prior(self, system):
         """Stage 7: the SED constraint on ``dilute`` (EXOFASTv2's SEDDEBLEND).
@@ -915,9 +1052,10 @@ class Transit(Instrument):
         The full equation, and how detrending and a GP compose with it, is
         in ``components/instrument.md`` ("The transit light-curve model").
 
-        Returns ``(lc_model, planet_terms)``:
+        Returns ``(lc_model, planet_terms, ramp)``:
 
-        ``lc_model`` ``(N,)`` -- ``baseline * rel`` with ``rel`` as above:
+        ``lc_model`` ``(N,)`` -- ``baseline * ramp * rel`` with ``rel`` as
+            above (``ramp`` is 1 except on ``fitramp`` files' rows):
             transit/eclipse/thermal/reflection exposure-smeared on each
             row's own sub-exposure grid, beaming + ellipsoidal un-smeared
             at the flat per-observation time.  WITHOUT the detrend term,
@@ -926,12 +1064,18 @@ class Transit(Instrument):
         ``planet_terms`` ``(N, N_planets)`` -- the change planet p's step
             makes to the running model, IN THE DATA'S FLUX UNITS
             (``baseline`` times the change to ``rel``), so
-            ``baseline[inst] + sum(planet_terms, axis=1)`` reproduces
-            ``lc_model`` for ANY planet count.  The ellipsoidal factor
+            ``ramp * (baseline[inst] + sum(planet_terms, axis=1))``
+            reproduces ``lc_model`` for ANY planet count.  The terms carry
+            NO ramp, so a phased model curve on a grid away from the data
+            is ramp-free; the phased panels divide the ramp out of the
+            DATA.  The ellipsoidal factor
             multiplies the running total (1 + the earlier planets), exactly
             as it does in the model itself; the old plot path folded only
             the baseline in per planet, which was exact for one planet and
             an approximation for more (reviews 1.5.6, 7.14.1).
+        ``ramp`` ``(N,)`` -- the per-row ramp factor (``_ramp_profile``);
+            ones when no file sets ``fitramp``, and then not multiplied in
+            at all, so ``lc_model`` is bit-identical to the ramp-free build.
 
         The op sequence inside the planet loop is the one the likelihood
         always had -- including associations kept for a 1-ulp reason (see
@@ -966,6 +1110,30 @@ class Transit(Instrument):
         period_p = orbits.period.value[planets.orbit_map]
         tc_p = orbits.tc.value[planets.orbit_map]
         ar_p = planets.ar.value
+
+        # 1c. Per-epoch transit offsets (planet ttv/tiv/tdeltav, review
+        # 8.5.1; components/planet/ttv.md): each (N, N_planets), the offset
+        # of the epoch each row falls in for each planet, zero outside the
+        # parameterized epochs -- or None when no planet carries that kind,
+        # and then nothing below changes (the graph is the one every fit
+        # had before).  The epoch map is structural, from the start
+        # ephemeris, and is read off the row's own timestamp, so every
+        # sub-exposure node of a row shares its row's epoch.
+        dt_obs = self._epoch_offsets(planets, "ttv", t)
+        dci_obs = self._epoch_offsets(planets, "tiv", t)
+        ddel_obs = self._epoch_offsets(planets, "tdeltav", t)
+        tdv_planets = (
+            set()
+            if ddel_obs is None
+            else {
+                j
+                for j, lk in enumerate(planets.epoch_offset_lookups("tdeltav"))
+                if lk is not None
+            }
+        )
+        cosi_p = None
+        if dci_obs is not None:
+            cosi_p = orbits.cosi.value[planets.orbit_map]
 
         # The per-planet transit/occultation geometry (impact
         # parameters and durations) used to be built here as bare
@@ -1103,6 +1271,22 @@ class Transit(Instrument):
             t_grid = t_sub[:, :, None]  # (n_g, k_g, 1)
             nets = []
 
+            # A TTV shifts the planet's TIME within its epoch's window, so
+            # the transit, the occultation and the phase curve of that
+            # epoch all move with it: t -> t - ttv, (n_g, k_g, N_planets).
+            if dt_obs is not None:
+                t_grid = t_grid - dt_obs[rows][:, None, :]
+            # A TIV offsets cos i per row and planet: cos_n = cos i + dcosi,
+            # sin_n = sqrt(1 - cos_n^2) with a STRICTLY positive radicand
+            # floor (the where-trap invariant; the planet's soft barrier
+            # pushes cos_n back inside [-1, 1]).  (n_g, 1, N_planets).
+            sin_i_g, cos_i_g = sin_i, cos_i
+            if dci_obs is not None:
+                cos_i_g = cosi_p[None, None, :] + dci_obs[rows][:, None, :]
+                sin_i_g = pt.sqrt(
+                    pt.maximum(1.0 - pt.sqr(cos_i_g), RADICAND_FLOOR)
+                )
+
             # Light-travel-time correction. The factor depends on WHICH
             # observable is being retarded, not on the timestamps, so one
             # corrected time array cannot serve the whole model (see
@@ -1140,7 +1324,7 @@ class Transit(Instrument):
                     ecc,
                     sinw,
                     cosw,
-                    sin_i,
+                    sin_i_g,
                     a_rel,
                     factor=role_factor,
                     z0=0.0,
@@ -1202,9 +1386,9 @@ class Transit(Instrument):
 
             # (n_g, k_g, N_planets)
             b = pt.sqrt(
-                pt.sqr(r_norm * cos_wf) + pt.sqr(r_norm * sin_wf * cos_i)
+                pt.sqr(r_norm * cos_wf) + pt.sqr(r_norm * sin_wf * cos_i_g)
             )
-            Z = r_norm * sin_wf * sin_i
+            Z = r_norm * sin_wf * sin_i_g
 
             u1_mapped = band.u1.value[obs_band_map[rows]]  # (n_g,)
             if "u2" in band.manifest:
@@ -1236,6 +1420,17 @@ class Transit(Instrument):
                     :, :, p_idx
                 ]  # (n_g, k_g) line-of-sight coord (+ = planet in front of star)
                 r_p = planets.p.value[p_idx]  # scalar R_p/R_*
+                if p_idx in tdv_planets:
+                    # TdeltaV: additive in DEPTH, p_n = sqrt(p^2 + ddelta_n),
+                    # per row, with a STRICTLY positive radicand floor (the
+                    # planet's soft barrier pushes the radicand back above
+                    # zero).  (n_g, 1), broadcast against b_p.
+                    r_p = pt.sqrt(
+                        pt.maximum(
+                            pt.sqr(r_p) + ddel_obs[rows, p_idx],
+                            RADICAND_FLOOR,
+                        )
+                    )[:, None]
 
                 # Limb-darkened flux fraction: 1.0 off-disk, <1.0 during transit.
                 # u1/u2_mapped are (n_g,); add the sub-exposure axis so they
@@ -1315,7 +1510,10 @@ class Transit(Instrument):
             # mixed three time references differing by ~a/c. Un-smeared,
             # so this is a flat (N,) correction, and it costs one Kepler
             # solve per planet only when a stellar term is on.
-            time_star = t
+            # The TTV moves the stellar terms of that epoch too (its window
+            # is the whole half period either side of the transit).
+            t_p = t if dt_obs is None else t - dt_obs[:, p_idx]
+            time_star = t_p
             need_stellar = beam_active or ellip_mapped is not None
             if (
                 need_stellar
@@ -1326,14 +1524,22 @@ class Transit(Instrument):
                 # for the sub-exposure grid; this term is un-smeared and
                 # per planet, so it needs the FLAT scalars -- indexing the
                 # 3-D versions with [p_idx] would slice axis 0 (size 1).
+                sin_i_star = sin_i[0, 0, p_idx]
+                if dci_obs is not None:
+                    sin_i_star = pt.sqrt(
+                        pt.maximum(
+                            1.0 - pt.sqr(cosi_p[p_idx] + dci_obs[:, p_idx]),
+                            RADICAND_FLOOR,
+                        )
+                    )
                 star_corrected, _ = ltt.retarded_time(
-                    t,
+                    t_p,
                     tp[0, 0, p_idx],
                     n[0, 0, p_idx],
                     ecc[0, 0, p_idx],
                     sinw[0, 0, p_idx],
                     cosw[0, 0, p_idx],
-                    sin_i[0, 0, p_idx],
+                    sin_i_star,
                     orbits.a.value[planets.orbit_map][p_idx],
                     factor=ltt_star_factor[p_idx],
                     z0=0.0,
@@ -1345,7 +1551,7 @@ class Transit(Instrument):
                     star_mask = pt.constant(
                         ltt_active[inst_map].astype("float64")
                     )
-                    time_star = pt.where(star_mask > 0.5, star_corrected, t)
+                    time_star = pt.where(star_mask > 0.5, star_corrected, t_p)
 
             # Beaming is diluted the same way thermal/reflect are above --
             # EXOFASTv2 parity: exofast_chi2v2.pro:1517/1556 pass both beam
@@ -1399,10 +1605,111 @@ class Transit(Instrument):
             planet_terms.append(baseline_obs * step)
 
         # 5. The normalization multiplies the WHOLE astrophysical model
-        # (EXOFASTv2's ``modelflux *= f0``): flux = baseline * rel.
-        lc_model = baseline_obs * lc_model
+        # (EXOFASTv2's ``modelflux *= f0``): flux = baseline * rel.  A
+        # fitramp file's exponential ramp multiplies with it (6.), averaged
+        # over each exposure on the planet terms' own nodes (EXOFASTv2
+        # evaluates it unsmeared, at the timestamp).
+        if "ramp_amp" in self.manifest:
+            ramp_obs = self._ramp_profile(t, blocks)
+            lc_model = (baseline_obs * ramp_obs) * lc_model
+        else:
+            ramp_obs = pt.ones_like(baseline_obs)
+            lc_model = baseline_obs * lc_model
 
-        return lc_model, pt.stack(planet_terms, axis=1)
+        # The per-row TTV of the last build, for the phased panels (they fold
+        # the data on each row's own epoch time); None without TTVs.
+        self._lc_last_ttv = dt_obs
+        return lc_model, pt.stack(planet_terms, axis=1), ramp_obs
+
+    def _epoch_offsets(self, planets, kind, t):
+        """``(N, N_planets)``: each row's per-epoch offset of ``kind`` for
+        each planet (zero outside the parameterized epochs), or None when no
+        planet carries that kind (components/planet/ttv.md).
+
+        The map is ``Planet.epoch_offset_lookups``, structural and built from
+        the START ephemeris: row t belongs to epoch ``round((t - tc0)/P0)``,
+        the half period either side of that transit, and reads its offset
+        through a constant integer table from ``concat([0], offsets)``.  A
+        gather, not a ``pt.where``: an epoch without an offset reads the
+        prepended exact zero.  The same expression serves the data and any
+        plot grid, so the plotted curve is the likelihood's."""
+        lookups = planets.epoch_offset_lookups(kind)
+        if lookups is None:
+            return None
+        padded = pt.concatenate([pt.zeros((1,)), getattr(planets, kind).value])
+        cols = []
+        for lk in lookups:
+            if lk is None:
+                cols.append(pt.zeros_like(t))
+                continue
+            tc0, period0, base, lut = lk
+            epoch = pt.round((t - tc0) / period0, mode="half_to_even")
+            slot = pt.clip(epoch.astype("int32") - base, 0, lut.size - 1)
+            cols.append(padded[pt.as_tensor_variable(lut)[slot]])
+        return pt.stack(cols, axis=1)
+
+    def epoch_offset_data(self, system):
+        """Every light curve's times and half exposure (days): the
+        observations the per-epoch offsets apply to
+        (``Component.epoch_offset_data``)."""
+        return [
+            (self.dataset_times(i), 0.5 * float(self.exptime_s[i]) / 86400.0)
+            for i in range(self.n_elements)
+        ]
+
+    def _ramp_profile(self, t, blocks):
+        """6. The per-row exponential ramp (EXOFASTv2's FITRAMP), ``(N,)``,
+        exposure-averaged.
+
+        For a ``fitramp`` file's rows,
+        ``R = 1 - A * (1 - exp(-(t - t0) / tau)) = 1 + A * expm1(-dt / tau)``
+        with ``t0`` the file's MINIMUM time: ``R(t0) = 1`` exactly and
+        ``R -> 1 - A`` late.  EXOFASTv2's ``-A`` reparameterization (its
+        comment: the leading term "looks a lot like F0"), so ``baseline`` is
+        the flux at ``t0``.  ``expm1`` keeps ``R`` exact near ``t0``.
+        TODO: if the baseline-A covariance is bad for a short tau, try the
+        plain ``1 + A * exp(-dt / tau)`` form (baseline = the late level).
+
+        ``R`` is averaged over each exposure on the SAME sub-exposure nodes
+        and weights as the planet terms (the base's ``smear``), so a file
+        with ``exptime_s``/``ninterp`` sees the exposure-mean ramp; the model
+        is then ``baseline * <R> * <rel>`` (instrument.md, "fitramp").  With
+        ``ninterp == 1`` the average is the identity and ``R`` is evaluated
+        at the timestamp.
+
+        Every other row is exactly 1.0 by construction (``set_subtensor``
+        onto ones, never ``pt.where``).  ``dt`` is clamped at 0 so neither a
+        plot grid that starts before the data (the phased window sits at the
+        seeded epoch, possibly periods away) nor the first exposure's early
+        sub-exposure nodes can overflow at a short tau; the clamp acts on a
+        time, not a parameter, and at ``dt == 0`` the gradient in ``A`` and
+        ``tau`` is exactly 0 (``expm1(0) == 0``, ``d/dtau = dt/tau**2 == 0``),
+        so there is no ``0 * inf`` to trap.
+        """
+        inst_map = self._blocks_inst_map(blocks)
+        fitramp = np.asarray(self.fitramp, dtype=bool)
+        ramp_t0 = np.asarray(self.ramp_t0, dtype=float)
+        amp = self.ramp_amp.value
+        tau = self.ramp_tau.value
+
+        def _ramp_nodes(t_sub, rows):
+            """The instantaneous ramp on one node group, ``(n_g, k_g)``."""
+            inst = inst_map[rows]
+            local = np.flatnonzero(fitramp[inst])
+            out = pt.ones_like(t_sub)
+            if local.size == 0:
+                return (out,)
+            inst_r = inst[local]
+            dt = pt.maximum(
+                t_sub[local] - pt.constant(ramp_t0[inst_r])[:, None], 0.0
+            )
+            r = 1.0 + amp[inst_r][:, None] * pt.expm1(
+                -dt / tau[inst_r][:, None]
+            )
+            return (pt.set_subtensor(out[local], r),)
+
+        (ramp_obs,) = self.smear(_ramp_nodes, t, blocks)
+        return ramp_obs
 
     def _data_blocks(self):
         """The data's own row blocks, ``[(i, rows_i), ...]`` in file order.
@@ -1417,6 +1724,20 @@ class Transit(Instrument):
             sl = self.rows(i)
             blocks.append((i, np.arange(sl.start, sl.stop)))
         return blocks
+
+    def _exposure_check_terms(self, system):
+        """``Instrument._exposure_check_terms``: the likelihood's
+        detrend-free light curve at the data (``_lc_model``, the one
+        builder) and its sigma, every row in flux."""
+        lc_model, _, _ = self._lc_model(
+            system, pt.as_tensor_variable(self.time), self._data_blocks()
+        )
+        sigma = self.total_sigma(pt.as_tensor_variable(self.err))
+        return [(self.inst_map, lc_model, sigma)]
+
+    def _refresh_exposure_state(self):
+        """The recorded node groups follow the node counts."""
+        self._record_exposure_groups(self.time, self.inst_map)
 
     def build_likelihood(self, model, system):
         self._add_sed_deblend_prior(system)
@@ -1435,11 +1756,14 @@ class Transit(Instrument):
         # the plotted model AT the observations (the phased panels' "other
         # planets" cleaning), and tests compile a one-off function from
         # _model_flux_node.
-        lc_model, planet_terms = self._lc_model(
+        lc_model, planet_terms, ramp_obs = self._lc_model(
             system, time, self._data_blocks()
         )
         self._lc_physical_node = lc_model
         self._lc_planet_terms_node = planet_terms
+        self._lc_ramp_node = ramp_obs
+        # (N_obs, N_planets) per-row TTVs, or None (compile_plotters).
+        self._lc_ttv_node = self._lc_last_ttv
 
         # Detrending: the shared base mechanism (additive here) -- the one
         # place the likelihood meets the trend, inverted onto the plotted
@@ -1588,6 +1912,7 @@ class Transit(Instrument):
         """
         t_input = pt.vector("lc_t_input")
         param_symbols = [p.value for p in system.plot_params]
+        self._lc_ttv_fn = None  # set below when a planet carries TTVs
         planets = getattr(system, "planet", None)
         orbits = getattr(system, "orbit", None)
 
@@ -1597,7 +1922,9 @@ class Transit(Instrument):
                 (i, np.arange(i * n_grid, (i + 1) * n_grid))
                 for i in range(self.n_elements)
             ]
-            lc_full_node, lc_matrix = self._lc_model(system, t_input, blocks)
+            lc_full_node, lc_matrix, _ = self._lc_model(
+                system, t_input, blocks
+            )
 
             # Retain the symbolic nodes and their time input so plot_data
             # can derive param_deps (graph walk) and hand the GUI the
@@ -1613,13 +1940,31 @@ class Transit(Instrument):
             )
             phys = getattr(self, "_lc_physical_node", None)
             terms = getattr(self, "_lc_planet_terms_node", None)
+            ramp_node = getattr(self, "_lc_ramp_node", None)
             self._lc_data_fn = (
                 pytensor.function(
                     inputs=param_symbols,
-                    outputs=[phys, terms],
+                    outputs=[phys, terms, ramp_node],
                     on_unused_input="ignore",
                 )
-                if phys is not None and terms is not None
+                if phys is not None
+                and terms is not None
+                and ramp_node is not None
+                else None
+            )
+
+            # Each row's TTV, for folding the phased data on its own epoch's
+            # transit time (planet ttv; None without TTVs).  The data
+            # evaluator above exists only once build_likelihood has run, and
+            # that same pass set _lc_ttv_node, so it is read directly.
+            self._lc_ttv_fn = (
+                pytensor.function(
+                    inputs=param_symbols,
+                    outputs=self._lc_ttv_node,
+                    on_unused_input="ignore",
+                )
+                if self._lc_data_fn is not None
+                and self._lc_ttv_node is not None
                 else None
             )
 
@@ -1652,8 +1997,14 @@ class Transit(Instrument):
     def _eval_lc_data(self, param_values):
         """The likelihood's own model at the observations: ``(lc_physical,
         planet_terms)`` as ``(N_obs,)`` and ``(N_obs, N_planets)``."""
-        phys, terms = self._lc_data_fn(*param_values)
-        return np.asarray(phys), np.asarray(terms)
+        phys, terms, _ = self._eval_lc_data_and_ramp(param_values)
+        return phys, terms
+
+    def _eval_lc_data_and_ramp(self, param_values):
+        """``_eval_lc_data`` plus the per-observation ramp factor ``(N_obs,)``
+        (ones without ``fitramp``), from the SAME compiled call."""
+        phys, terms, ramp_vals = self._lc_data_fn(*param_values)
+        return np.asarray(phys), np.asarray(terms), np.asarray(ramp_vals)
 
     def _lc_at_times(self, param_values, i, t):
         """Instrument ``i``'s plotted model at arbitrary times ``t``.
@@ -1737,7 +2088,7 @@ class Transit(Instrument):
         every instrument's panel.
         """
         param_values = self._point_to_plot_params(point, system)
-        _, data_terms = self._eval_lc_data(param_values)
+        _, data_terms, data_ramp = self._eval_lc_data_and_ramp(param_values)
         # The fitted trend is a per-observation term no pretty-grid curve
         # carries, so it comes off the data through the shared base inverse
         # of the likelihood's own combination (Instrument.detrend_corrected);
@@ -1760,6 +2111,17 @@ class Transit(Instrument):
             # (N_obs, N_planets): each planet's term at every observation,
             # from the likelihood's own node.
             "data_terms": data_terms,
+            # (N_obs,): the fitramp factor at every observation, from the
+            # same node (exactly 1.0 on files without a ramp).
+            "data_ramp": data_ramp,
+            # (N_obs, N_planets): each row's TTV (planet ttv), subtracted
+            # from its time before folding, so a planet with TTVs folds on
+            # each epoch's own transit; None without TTVs.
+            "data_ttv": (
+                None
+                if self._lc_ttv_fn is None
+                else np.asarray(self._lc_ttv_fn(*param_values))
+            ),
             "grid": {},
         }
 
@@ -1808,8 +2170,14 @@ class Transit(Instrument):
         P_ref = self._point_value(point, system.orbit.period, o_idx)
         tc_ref = self._point_value(point, system.orbit.tc, o_idx)
 
+        # A planet with per-epoch offsets is drawn at an epoch that carries
+        # none (Planet.epoch_offset_free_epoch; 0 for every other planet,
+        # which is the grid every fit had): the planet-level curve, against
+        # data folded on each epoch's own transit (data_ttv below).
+        e_free = planets.epoch_offset_free_epoch(p_idx)
+        t_mid = tc_ref + e_free * P_ref if e_free else tc_ref
         t_model = np.linspace(
-            tc_ref - 0.5 * P_ref, tc_ref + 0.5 * P_ref, self._PLOT_GRID_N
+            t_mid - 0.5 * P_ref, t_mid + 0.5 * P_ref, self._PLOT_GRID_N
         ).astype(np.float64)
         phase_model = ((t_model - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
         time_from_center_model = phase_model * P_ref
@@ -1824,13 +2192,24 @@ class Transit(Instrument):
         other_terms = np.sum(data_terms[:, other_mask], axis=1)
 
         baseline = self._point_value(point, self.baseline, i)
+        # The data are baseline * ramp * (1 + sum of steps), and the
+        # planet terms carry no ramp, so the data side divides by
+        # baseline * ramp while the model curve divides by baseline alone
+        # (it is a grid at the seeded epoch, where no ramp applies).
+        # Without fitramp the ramp is exactly 1.0, so every product below
+        # is exact and this is bit-for-bit the ramp-free expression.
+        ramp_rows = shared["data_ramp"][rows]
+        norm = baseline * ramp_rows
         cleaned_flux = (
             shared["flux_corrected"][rows]
-            - baseline
-            - other_terms
+            - norm
+            - other_terms * ramp_rows
             - shared["extra_signals"][rows]
-        ) / baseline
-        data_phases = ((self.time[rows] - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
+        ) / norm
+        t_rows = self.time[rows]
+        if shared["data_ttv"] is not None:
+            t_rows = t_rows - shared["data_ttv"][rows, p_idx]
+        data_phases = ((t_rows - tc_ref) / P_ref + 0.5) % 1.0 - 0.5
 
         return {
             "P_ref": P_ref,
@@ -1839,7 +2218,7 @@ class Transit(Instrument):
             "y_model": y_planet[sort_m] / baseline,
             "x_data": data_phases * P_ref,
             "y_data": cleaned_flux,
-            "yerr_data": shared["err_corrected"][rows] / baseline,
+            "yerr_data": shared["err_corrected"][rows] / norm,
         }
 
     def plot(self, system, points, filename_prefix="debug"):
@@ -1937,8 +2316,16 @@ class Transit(Instrument):
         baseline_label = getattr(
             getattr(self, "baseline", None), "label", None
         )
+        # The fitramp factor reaches the phased DATA the same way (it is
+        # divided out there, and the planet terms carry none of it).
+        ramp_labels = [
+            getattr(self, name).label
+            for name in ("ramp_amp", "ramp_tau")
+            if name in self.manifest
+        ]
         numpy_deps = (
             ([baseline_label] if baseline_label else [])
+            + ramp_labels
             + self.detrend_dep_labels()
             + self.gp_dep_labels()
         )
@@ -1965,7 +2352,10 @@ class Transit(Instrument):
             try:
                 curves = self._unphased_lc_curves(system, point)
             except Exception as e:  # noqa: BLE001 - bad point/draw
-                logger.warning(f"LC model eval failed: {e}")
+                logger.warning(
+                    f"{self.log_tag()} light-curve model evaluation failed, "
+                    f"so the unphased plots show the data only: {e}"
+                )
         for i in range(self.n_elements):
             mask = self.inst_map == i
             traces = []
@@ -2047,7 +2437,11 @@ class Transit(Instrument):
                             system, point, p_idx, i, shared=shared
                         )
                     except Exception as e:  # noqa: BLE001 - bad point/draw
-                        logger.warning(f"LC phased model eval failed: {e}")
+                        logger.warning(
+                            f"{self.log_tag(i)} phased light-curve model "
+                            f"evaluation failed, so its phased plot for "
+                            f"planet {planets.names[p_idx]} is skipped: {e}"
+                        )
                         continue
                     mask = self.inst_map == i
                     traces = [
@@ -2090,7 +2484,11 @@ class Transit(Instrument):
                             + " in "
                             + latex_escape(self.names[i])
                             + ", other planets removed and normalized "
-                            + "by the baseline."
+                            + (
+                                "by the baseline and the exponential ramp."
+                                if self.fitramp[i]
+                                else "by the baseline."
+                            )
                             + self.detrend_caption()
                         ),
                         # The phased DATA re-folds with tc/P and its cleaning

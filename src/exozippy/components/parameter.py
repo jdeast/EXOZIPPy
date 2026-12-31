@@ -727,7 +727,35 @@ class PosteriorSummary:
         return FormattedSummary(med_s, em_s, ep_s)
 
     def latex_value(self, sigfigs: int = 2) -> str:
+        """The value cell of the table, for math mode.
+
+        `format` with no 'e': '3.2e-07' typesets as an italic e plus a
+        spaced binary minus 7.  A result that is tiny as a whole (a flux in
+        cgs) goes over one power of ten; a small error on an ordinary value
+        (a period) is written out.
+        """
         med_s, em_s, ep_s = self.format(sigfigs=sigfigs)
+        size = max(abs(self.median), abs(self.err_minus), abs(self.err_plus))
+        has_e = any("e" in s for s in (med_s, em_s, ep_s))
+        if size > 0 and (
+            (has_e and size < 1e-4) or ("e" in med_s and size >= 1e6)
+        ):
+            exp = math.floor(math.log10(size))
+            scaled = PosteriorSummary(
+                *(
+                    v / 10.0**exp
+                    for v in (self.median, self.err_minus, self.err_plus)
+                )
+            ).latex_value(sigfigs=sigfigs)
+            equiv = scaled.startswith("\\equiv ")
+            body = scaled.removeprefix("\\equiv ")
+            if equiv:
+                return rf"\equiv {body}\times10^{{{exp}}}"
+            return rf"({body})\times10^{{{exp}}}"
+        med_s, em_s, ep_s = (
+            np.format_float_positional(float(v), trim="-") if "e" in v else v
+            for v in (med_s, em_s, ep_s)
+        )
         if em_s == ep_s == "0":
             # Zero spread = effectively fixed; render like the fixed path
             # rather than 'x \pm 0'.
@@ -1070,6 +1098,11 @@ class Parameter:
     # barrier): the shared barrier-scale vector plus the pinned/needs masks
     # set_barrier_scales consults. See set_barrier_scales.
     _barrier_state: Optional[dict] = field(default=None, init=False)
+    # The startup probe's measured width of each GAUSSIAN-prior sampled
+    # element, in units of its prior sigma ({element index: factor}); the
+    # probe never rescales those elements, so this is the only record of
+    # what it measured.  Reset by every build_pymc.  See start_width.
+    _probed_width_factor: dict = field(default_factory=dict, init=False)
     # REPORTED elements awaiting their second build phase (set in build_pymc,
     # consumed by finalize_deferred): the expressions to patch in and the shape
     # to broadcast to.  None for every parameter without role-3 elements, which
@@ -1211,6 +1244,15 @@ class Parameter:
     # start value as (mkparam; `orbit.tc_sampled` -> `tc`).  Declared in
     # defaults.yaml, never by a user.  See run.md.
     restart_as: Optional[str] = None
+    # One of the (x, y) latents an angle is sampled through (defaults.yaml
+    # `direction_latents:` on the angle; config.resolve sets it).  The
+    # whitening sets its scale to its N(0, 1) prior's width instead of the
+    # probe's (whitening.md, "Direction latents take their prior's width").
+    direction_latent: bool = False
+    # Per sampled element of a direction latent: the probe's 1-sigma step
+    # in the current raw units, which measure_barrier_scales steps by
+    # (whitening.py); None on every other parameter.
+    _barrier_step: Any = field(default=None, init=False)
     # The elements of an ANGLE sampled directly instead of through its
     # direction latents (src/exozippy/angles.py; parameter.md, "Structural
     # priors"): {"center": [...], "halfwidth": [...], "scale": [...]}, one
@@ -1227,6 +1269,10 @@ class Parameter:
     # draws (a mode split by the cut needs its own recentering).  Dropped by
     # the `posterior` setter with the other draw-derived caches.
     _recenter_period: Any = field(default=None, init=False)
+    # The model node of the sibling a `periodic: {param: ...}` names, set by
+    # Component.add_parameter before build_pymc: a Gaussian prior or a
+    # two-sided bound on a recurring epoch is taken modulo that period.
+    periodic_node: Any = field(default=None, init=False)
     # Per element (or one bool for all): this element's UPPER bound is a
     # modelling cap rather than a physical or validity limit -- the hogg
     # mixture's out_scale (10x the median error) and out_frac (0.5) -- so a
@@ -1248,6 +1294,20 @@ class Parameter:
     # A manifest option, declared at stage 3 (Instrument.
     # _detrend_manifest_entry); component-set, never a user's.
     element_owners: Optional[Sequence[str]] = None
+    # Per element: the SUFFIX that names it among its owner's elements, in
+    # place of its position k -- for a vector whose elements carry a
+    # meaningful label of their own.  The live case is the planet's
+    # per-epoch transit offsets (`planet.ttv`/`tiv`/`tdeltav`), whose
+    # elements are named by their epoch relative to the user's `tc`
+    # (`planet.b.ttv_12`, `planet.b.ttv_m3`; components/planet/ttv.md).
+    # Requires `element_owners`; one label per element, unique per owner,
+    # letters and digits only (every path parser splits on `.`, the owned
+    # spelling on the last `_`).  A params-file key naming a label the
+    # vector no longer has is STALE (the labels come from the data and the
+    # start ephemeris) and is dropped with a warning rather than refused
+    # (ConfigManager.adopt_element_owners).  A manifest option, component-
+    # set, never a user's.
+    element_suffixes: Optional[Sequence[str]] = None
     # Prior terms added from OUTSIDE this Parameter -- a component's
     # pm.Potential -- declared via add_prior_contribution so the reported
     # tables can describe them. See PriorContribution.
@@ -1395,6 +1455,39 @@ class Parameter:
         self.lower = put(self.lower, center - half)
         self.upper = put(self.upper, center + half)
         self.init_scale = put(self.init_scale, scale)
+
+    def start_width(self, index=0):
+        """The best per-element width (1 sigma, INTERNAL units) known at the
+        start, or None for an element the sampler does not move.
+
+        For a bounded (logit) element it is ``init_scale``, which after the
+        startup probe is the measured 0.5-nat step, i.e. the 1-sigma
+        conditional width at the start (whitening.md).  For a Gaussian-prior
+        element ``init_scale`` stays the PRIOR sigma (the probe never
+        rescales it), so the probe's measured factor, when there is one, is
+        applied here.  Before any probe (``measure_scales: false``) both are
+        the preliminary scale -- still the best width available then.
+
+        Read by run.inspect_start to judge how far the seed polish moved a
+        user's start in units of the parameter's own uncertainty
+        (docs/logging.md).
+        """
+        if not self.element_is_sampled(index):
+            return None
+        n = self._n_elements()
+        width = to_vec(
+            self.init_scale, n, fill=np.nan, where=f"{self.label}.init_scale"
+        )[index]
+        factor = self._probed_width_factor.get(index)
+        if factor is not None:
+            width = width * factor
+        width = abs(float(width))
+        if not np.isfinite(width) or width <= 0.0:
+            raise ValueError(
+                f"Parameter '{self.label}': sampled element {index} has no "
+                f"finite positive start width (init_scale {width!r})."
+            )
+        return width
 
     def element_is_sampled(self, index=0):
         """True if element ``index`` is a FREE sampled element of this vector.
@@ -1602,7 +1695,8 @@ class Parameter:
     def owner_slot(self, index):
         """``(owner, k, n)`` for element ``index`` of a vector with
         ``element_owners``: the owning instance's name, the element's
-        position among that instance's elements, and their count.  None when
+        position among that instance's elements (or its label, when the
+        vector declares ``element_suffixes``), and their count.  None when
         the elements are one per instance."""
         if self.element_owners is None:
             return None
@@ -1613,6 +1707,14 @@ class Parameter:
                 f"but the parameter has {self._n_elements()}"
             )
         owner = owners[index]
+        if self.element_suffixes is not None:
+            suffixes = [str(x) for x in self.element_suffixes]
+            if len(suffixes) != len(owners):
+                raise ValueError(
+                    f"{self.label}: element_suffixes names {len(suffixes)} "
+                    f"elements but the parameter has {len(owners)}"
+                )
+            return owner, suffixes[index], owners.count(owner)
         return owner, owners[:index].count(owner), owners.count(owner)
 
     def _owned_symbol(self, index, with_owner):
@@ -2337,12 +2439,11 @@ class Parameter:
             if fields:
                 logger.warning(
                     f"Parameter '{self.get_display_label(int(i))}': your "
-                    f"{'/'.join(fields)}{where} is DROPPED -- this element is "
+                    f"{'/'.join(fields)}{where} is DROPPED: this element is "
                     f"not a parameter of its instance's parameterization, so "
-                    f"it is held at a bookkeeping value, given no prior, and "
-                    f"reported nowhere. Put the constraint on the quantity "
-                    f"this instance actually samples, or change the "
-                    f"instance's parameterization if you meant to fit it."
+                    f"it is held at a bookkeeping value with no prior.  Put "
+                    f"the constraint on the quantity this instance samples, "
+                    f"or change its parameterization to fit it."
                 )
 
             # A START VALUE IS DROPPED JUST AS SILENTLY, and until 2026-09
@@ -2383,13 +2484,11 @@ class Parameter:
                 logger.warning(
                     f"Parameter '{self.get_display_label(int(i))}': "
                     f"{whose}{where if start_src == 'user' else ''} is "
-                    f"DROPPED -- this element is not a parameter of its "
-                    f"instance's parameterization, so it is held at a "
-                    f"bookkeeping value whatever start was supplied, while "
-                    f"OTHER elements of this parameter are live -- so the "
-                    f"value most likely went to the wrong element. If a "
-                    f"component wrote this, it is seeding an element that no "
-                    f"longer samples: check the path it pushed."
+                    f"DROPPED: this element is not a parameter of its "
+                    f"instance's parameterization, while other elements of "
+                    f"this parameter are live, so the value most likely went "
+                    f"to the wrong element.  Check the key (for a "
+                    f"data-derived start, the path the component pushed)."
                 )
         self.is_sampled = is_sampled
         self.is_derived = is_derived
@@ -2559,16 +2658,13 @@ class Parameter:
                 if q_init != q_raw:
                     nudged_to = lowers[i] + q_init * span
                     logger.warning(
-                        f"Parameter '{self.label}'[{i}]: start value "
-                        f"{inits[i]} sits on (or unrepresentably close to) "
-                        f"its bounds [{lowers[i]}, {uppers[i]}], where the "
-                        f"logit transform diverges and no raw start exists; "
-                        f"nudged inward to {nudged_to}, a move of "
-                        f"{abs(nudged_to - inits[i]):.3g} (internal units). "
-                        f"This is the ON-THE-BOUND case only -- a start "
-                        f"OUTSIDE the bounds is refused outright, never "
-                        f"clipped. Set an 'initval' further inside the bound "
-                        f"to remove this nudge."
+                        f"Parameter '{self.get_display_label(i)}': start "
+                        f"value {float(inits[i])} sits on (or unrepresentably "
+                        f"close to) its bounds [{float(lowers[i])}, "
+                        f"{float(uppers[i])}], where no raw start exists, so "
+                        f"it is nudged inward to {float(nudged_to)} (a move "
+                        f"of {abs(nudged_to - inits[i]):.3g}, internal "
+                        f"units).  Set an 'initval' further inside the bound."
                     )
                 logit_q_inits[i] = np.log(q_init / (1.0 - q_init))
                 jac = (
@@ -2700,6 +2796,7 @@ class Parameter:
                     name=f"{self.label}_gaussian_scale",
                     shape=gaussian_scales.shape,
                 )
+                self._probed_width_factor = {}
                 self._whiten_state = {
                     "sv_logit_q_inits": sv_logit_q_inits,
                     "sv_scale_logits": sv_scale_logits,
@@ -3088,7 +3185,9 @@ class Parameter:
             penalty = (
                 -0.5
                 * (
-                    (val_flat - pt.as_tensor_variable(prior_mus))
+                    self._periodic_residual(
+                        val_flat - pt.as_tensor_variable(prior_mus)
+                    )
                     / pt.as_tensor_variable(np.where(sigmas > 0, sigmas, 1.0))
                 )
                 ** 2
@@ -3112,7 +3211,9 @@ class Parameter:
             mu_t = spec["fn"](val_flat)
             pm.Potential(
                 f"link_mu.{self.label}.{i}",
-                -0.5 * ((val_flat[i] - mu_t) / sig_i) ** 2,
+                -0.5
+                * (self._periodic_residual(val_flat[i] - mu_t, i) / sig_i)
+                ** 2,
             )
 
         # A3. TRUNCATION NORMALIZATION for a DYNAMIC (linked) bound combined
@@ -3315,7 +3416,9 @@ class Parameter:
             if np.any(low_now):
                 mask = pt.as_tensor_variable(low_now)
                 penalty = soft_lower_bound(
-                    val_flat, pt.as_tensor_variable(safe_lowers), sv_barrier
+                    self._periodic_in_window(val_flat, lowers, uppers),
+                    pt.as_tensor_variable(safe_lowers),
+                    sv_barrier,
                 )
                 pm.Potential(
                     f"low_bound.{self.label}",
@@ -3325,7 +3428,9 @@ class Parameter:
             if np.any(up_now):
                 mask = pt.as_tensor_variable(up_now)
                 penalty = soft_upper_bound(
-                    val_flat, pt.as_tensor_variable(safe_uppers), sv_barrier
+                    self._periodic_in_window(val_flat, lowers, uppers),
+                    pt.as_tensor_variable(safe_uppers),
+                    sv_barrier,
                 )
                 pm.Potential(
                     f"up_bound.{self.label}",
@@ -3387,6 +3492,57 @@ class Parameter:
             )
 
         return self.value
+
+    def _period_internal(self, index=None):
+        """The period of a `periodic:` quantity in INTERNAL units, or None.
+
+        A constant period is converted from the unit it is declared in; a
+        sibling period (`periodic: {param: ...}`) is that parameter's model
+        node, `periodic_node`, which Component.add_parameter supplies.
+        """
+        spec = self.periodic
+        if spec is None:
+            return None
+        if "param" in spec:
+            node = self.periodic_node
+            return node if node is None or index is None else node[index]
+        value = float(spec["value"])
+        if spec["unit"]:
+            value = float(
+                u.Quantity(value, u.Unit(spec["unit"]))
+                .to(self.internal_unit)
+                .value
+            )
+        return value
+
+    def _periodic_residual(self, resid, index=None):
+        """`resid` less whole periods, in [-P/2, P/2]; unchanged if aperiodic.
+
+        A prior center on an angle or a recurring epoch names every
+        equivalent value: omega = 200 deg IS -160 deg, which is what arctan2
+        returns.  EXOFASTv2 does the same (exofast_chi2v2.pro).
+        """
+        period = self._period_internal(index)
+        if period is None:
+            return resid
+        return resid - period * pt.round(resid / period, mode="half_to_even")
+
+    def _periodic_in_window(self, val, lowers, uppers, index=None):
+        """`val`, each two-sided-bounded periodic element represented by its
+        equivalent nearest the center of [lower, upper].
+
+        A one-sided bound on a cyclic quantity has no such center and is left
+        a statement about the reported branch.
+        """
+        both = np.isfinite(lowers) & np.isfinite(uppers)
+        if self._period_internal() is None or not np.any(both):
+            return val
+        sub = np.flatnonzero(both)
+        sub_t = pt.as_tensor_variable(sub)
+        per_idx = sub_t if index is None else index[sub_t]
+        center = 0.5 * (lowers[sub] + uppers[sub])
+        near = center + self._periodic_residual(val[sub_t] - center, per_idx)
+        return pt.set_subtensor(val[sub_t], near)
 
     def finalize_deferred(self, specs=None):
         """Patch REPORTED elements and create this parameter's Deterministic.
@@ -3504,6 +3660,7 @@ class Parameter:
         prior_mask = state.get("prior_mask")
         if prior_mask is not None and np.any(prior_mask):
             idx = np.flatnonzero(prior_mask)
+            idx_t = pt.as_tensor_variable(idx)
             sigmas = state["sigmas"][idx]
             centres = state["prior_mus"][idx]
             pm.Potential(
@@ -3511,9 +3668,9 @@ class Parameter:
                 pm.math.sum(
                     -0.5
                     * (
-                        (
-                            val_flat[pt.as_tensor_variable(idx)]
-                            - pt.as_tensor_variable(centres)
+                        self._periodic_residual(
+                            val_flat[idx_t] - pt.as_tensor_variable(centres),
+                            idx_t,
                         )
                         / pt.as_tensor_variable(
                             np.where(sigmas > 0, sigmas, 1.0)
@@ -3534,13 +3691,19 @@ class Parameter:
             if mask is None or not np.any(mask):
                 continue
             idx = np.flatnonzero(mask)
+            idx_t = pt.as_tensor_variable(idx)
             pm.Potential(
                 f"{name}.{self.label}.late",
                 pm.math.sum(
                     helper(
-                        val_flat[pt.as_tensor_variable(idx)],
+                        self._periodic_in_window(
+                            val_flat[idx_t],
+                            state["lowers"][idx],
+                            state["uppers"][idx],
+                            idx_t,
+                        ),
                         pt.as_tensor_variable(state[bound_key][idx]),
-                        sv_barrier[pt.as_tensor_variable(idx)],
+                        sv_barrier[idx_t],
                     )
                 ),
             )
@@ -3888,6 +4051,11 @@ class Parameter:
                 scale_logits[i] *= m
                 rescaled[j] = True
             else:
+                # Not a rescale: the probe's own measurement of this
+                # element's width, in units of its (prior) sigma, kept for
+                # start_width() -- the posterior width the data imply, which
+                # the prior sigma alone overstates.
+                self._probed_width_factor[i] = m
                 # NON-LOGIT elements are never rescaled.  Their raw N(0,1)
                 # is kept (only logit raws are flat, _raw_logp), so
                 # the raw prior IS this element's prior, N(mu, sigma) (a
@@ -3948,11 +4116,16 @@ class Parameter:
         nonzero ``raw_initval``, and ``System.recenter_whitening_anchor``
         hands it to ``Model.set_initval`` instead.
 
-        THE PHYSICAL START DOES NOT MOVE, exactly: the new anchor is the old
-        ``lq`` AT the start, so the value ``raw = 0`` decodes to is the value
-        the displaced coordinate decoded to.  That is what makes a
-        re-centered build's start logp bit-identical to the same physical
-        start in the old coordinates.
+        THE PHYSICAL START DOES NOT MOVE: the new anchor is the old ``lq`` AT
+        the start, so the value ``raw = 0`` decodes to is the value the
+        displaced coordinate decoded to, up to the rounding of one
+        multiply-add.  ``lq_start`` below is computed in numpy with two
+        roundings, while the compiled graph may contract ``anchor +
+        scale*raw`` into a fused multiply-add with one, depending on the C
+        compiler and the code around it (pytensor 3.4's float64 clip bounds
+        were enough to switch it on), so a re-centered build's start can
+        differ from the same physical start in the old coordinates by an
+        ulp or so -- never by a physical amount.
 
         Returns the list of element indices whose anchor moved (empty when
         nothing was displaced, which is every unpolished run).
@@ -3979,8 +4152,8 @@ class Parameter:
                 # move to, and silently pinning it at raw = 0 would invent a
                 # physical start.  Leave the displacement where it is so the
                 # existing start-value checks keep reporting it.
-                logger.warning(
-                    f"Parameter '{self.label}'[{i}]: raw start {ri[j]} puts "
+                logger.debug(
+                    f"Parameter '{self.get_display_label(int(i))}': raw start {ri[j]} puts "
                     f"the logit anchor at {lq_start}; leaving the anchor "
                     f"where it is rather than re-centering on a "
                     f"non-representable point."
@@ -4006,13 +4179,11 @@ class Parameter:
                 q = 1.0 / (1.0 + np.exp(-np.clip(lq_start, -100.0, 100.0)))
                 if q < qf or q > 1.0 - qf:
                     logger.warning(
-                        f"Parameter '{self.label}'[{i}]: the polished start "
-                        f"sits within q_floor ({qf:.3g}) of its bounds "
-                        f"[{tf['lowers'][i]}, {tf['uppers'][i]}] (q="
-                        f"{q:.3g}); the re-centered anchor is kept there "
-                        f"rather than nudged inward, so raw = 0 still means "
-                        f"the value the polish found. A start pinned on a "
-                        f"wall usually means the bound, not the start, is "
+                        f"Parameter '{self.get_display_label(int(i))}': the "
+                        f"polished start sits within q_floor ({qf:.3g}) of "
+                        f"its bounds [{float(tf['lowers'][i])}, "
+                        f"{float(tf['uppers'][i])}] (q={q:.3g}).  A start on "
+                        f"a wall usually means the bound, not the start, is "
                         f"the thing to revisit." + self.remedy_suffix()
                     )
 
@@ -4410,7 +4581,7 @@ class Parameter:
             )
         return tf
 
-    def raw_from_initval(self, initval_internal):
+    def raw_from_initval(self, initval_internal, exact_logits=None):
         """Map an alternate physical initval (internal units) to the raw
         start for this parameter's sampled elements, using the frozen forward
         transform from build_pymc.
@@ -4423,6 +4594,12 @@ class Parameter:
         or if a logit element's value falls outside its [lower, upper] bound
         -- a clipped start would sit in no basin, so the caller must skip that
         seed loudly rather than silently move it.
+
+        ``exact_logits`` ({element index: lq}) gives the logit coordinate of
+        a logit element directly, for a seed an optimizer polished
+        (System._exact_logits_for): the raw start is then exactly
+        (lq - anchor) / scale, with no q_floor nudge and no loss of digits
+        from recovering q out of the physical value.
         """
         tf = getattr(self, "_raw_transform", None)
         if tf is None:
@@ -4450,7 +4627,11 @@ class Parameter:
                     f"{self.label}[{i}] seed initval is {v[i]} -- a seed must "
                     f"say where it starts"
                 )
-            if tf["use_logit"][i]:
+            if tf["use_logit"][i] and exact_logits and i in exact_logits:
+                raw[j] = (exact_logits[i] - tf["logit_q_inits"][i]) / max(
+                    tf["init_scale_logits"][i], 1e-30
+                )
+            elif tf["use_logit"][i]:
                 lower, upper = tf["lowers"][i], tf["uppers"][i]
                 span = upper - lower
                 q = (v[i] - lower) / span
@@ -4477,6 +4658,24 @@ class Parameter:
                     tf["gaussian_scales"][i], 1e-30
                 )
         return raw
+
+    def logits_from_raw(self, raw_vec):
+        """The logit coordinate lq = anchor + scale * raw of each sampled
+        logit element, UNCLIPPED, as a full-length element vector (NaN for
+        Gaussian and non-sampled elements).  Unlike the physical value, lq
+        survives re-centering and re-whitening exactly; see
+        System._exact_logits_for.
+        """
+        tf = self._raw_transform
+        raw = np.asarray(raw_vec, dtype=float).reshape(-1)
+        out = np.full(self._n_elements(), np.nan)
+        for j, i in enumerate(tf["sampled_idx"]):
+            if tf["use_logit"][i]:
+                out[i] = (
+                    tf["logit_q_inits"][i]
+                    + tf["init_scale_logits"][i] * raw[j]
+                )
+        return out
 
     def phys_from_raw(self, raw_vec):
         """Map raw coordinates to physical values (internal units).
@@ -4625,7 +4824,7 @@ class Parameter:
                 return r"\nodata"
             if not np.isfinite(v):
                 return r"\nodata"
-            return rf"\equiv {v:.6g}"
+            return PosteriorSummary(v, 0.0, 0.0).latex_value()
 
         # FIXED PARAMETER PATH
         if self.posterior is None:
@@ -5045,8 +5244,8 @@ class Parameter:
         for c in text:
             if c not in _PASSTHROUGH_LOGGED:
                 _PASSTHROUGH_LOGGED.add(c)
-                logger.info(
-                    f"{self.label}: citation {c!r} is not a references.bib "
+                logger.debug(
+                    f"Parameter '{self.label}': citation {c!r} is not a references.bib "
                     "key; printed as text in the table note -- replace it "
                     "with a \\citet by hand when writing the paper."
                 )
@@ -5453,8 +5652,8 @@ class Parameter:
                 self.posterior = old.copy(data=new)
             else:
                 self.posterior = new
-        logger.info(
-            f"[{self.label}] reported at the epoch least correlated with "
+        logger.debug(
+            f"Parameter '{self.label}': reported at the epoch least correlated with "
             f"'{sib_label}': {shifts.tolist()} period(s) from the sampled "
             f"epoch."
         )
@@ -5486,9 +5685,10 @@ class Parameter:
             sibling = param_lookup.get(f"{prefix}.{spec['param']}")
             if sibling is None:
                 logger.warning(
-                    f"[{self.label}] periodic: sibling parameter "
-                    f"'{prefix}.{spec['param']}' not found; the posterior "
-                    "is not recentered."
+                    f"Parameter '{self.label}': periodic sibling "
+                    f"'{prefix}.{spec['param']}' not found, so the posterior "
+                    "is not recentered and its reported interval may "
+                    "straddle the wrap."
                 )
                 return None
             if sibling.posterior is not None:
@@ -5513,9 +5713,10 @@ class Parameter:
                 sib_internal = np.repeat(sib_internal, n)
             if sib_internal.size != n:
                 logger.warning(
-                    f"[{self.label}] periodic: sibling '{sibling.label}' has "
-                    f"{sib_internal.size} elements for {n}; the posterior "
-                    "is not recentered."
+                    f"Parameter '{self.label}': periodic sibling "
+                    f"'{sibling.label}' has {sib_internal.size} elements for "
+                    f"{n}, so the posterior is not recentered and its "
+                    "reported interval may straddle the wrap."
                 )
                 return None
             internal = sib_internal
@@ -5560,8 +5761,9 @@ class Parameter:
             return
         if arr.ndim > 1 and int(np.prod(arr.shape[:-1])) != period.size:
             logger.warning(
-                f"[{self.label}] periodic: {period.size} periods for a "
-                f"posterior of shape {arr.shape}; not recentered."
+                f"Parameter '{self.label}': {period.size} periods for a "
+                f"posterior of shape {arr.shape}, so it is not recentered and "
+                f"its reported interval may straddle the wrap."
             )
             return
         new = recenter_periodic(arr, period, label=self.label)

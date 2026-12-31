@@ -219,7 +219,6 @@ def _light_curve_system(kind, n=500, n_bad=8, out_frac=0.05, cap=None):
     system = types.SimpleNamespace(
         active_components={"dummy": inst, "event": _Event()},
         plot_params=[],
-        plot_branch_labels=set(),
     )
     return system, (t, y, err, bad)
 

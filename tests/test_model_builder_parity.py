@@ -449,7 +449,13 @@ def _kelt17_split(tmp_path, n_rm=40, dense=False, tc_epoch=None):
     with open(os.path.join(exdir, "kelt17.yaml")) as fh:
         cfg = yaml.safe_load(fh)
     cfg["rvinstrument"] = [
-        {"name": "TRES_RM", "file": "rm_inst.rv", "rm": "b", "rm_band": "V"},
+        {
+            "name": "TRES_RM",
+            "file": "rm_inst.rv",
+            "rm": "b",
+            "rm_band": "V",
+            "resolution": 44000,
+        },
         {"name": "TRES_ORB", "file": "orb_inst.rv"},
     ]
     cfg["planet"].append({"name": "c"})
@@ -702,3 +708,50 @@ def test_phased_cleaning_subtracts_no_rm_from_the_rm_free_instrument(
         matrix[rows_rm][:, col_b] - kep_rm[:, col_b]
     ) * rv._rv_factor()
     assert np.max(np.abs(excess_ms)) > 100.0
+
+
+def test_the_rm_kernel_is_sized_at_build_and_its_posterior_checked(rm_split):
+    """
+    Given the KELT-17 split (vsini 44 km/s, beta ~4.5 km/s at the start),
+    When the RM file's kernel is sized at build time and a posterior is
+      distributed,
+    Then the start gets the floor's grid, a posterior inside the ratio it
+      resolves draws no warning, and one that runs past it does -- through
+      Component.posterior_warnings, as run.py's results header reads it.
+    """
+    from exozippy.components import rm
+
+    # Arrange
+    system, _, _, _ = rm_split
+    rv = system.rvinstrument
+    n_sigma, n_gl, r_max = rv._rm_quadrature[0]
+    pars = (system.orbit.vsini, system.star.teff)
+    saved = [p.posterior for p in pars]
+
+    def give(vsini_ms):
+        n = vsini_ms.size
+        vs = np.vstack([vsini_ms, np.full(n, 5e3)])  # orbits b, c
+        system.orbit.vsini.posterior = np.vstack(
+            [system.orbit.vsini.from_internal(vs[i], index=i) for i in (0, 1)]
+        )
+        system.star.teff.posterior = system.star.teff.from_internal(
+            np.full((1, n), 7454.0), index=0
+        )
+
+    try:
+        # Act
+        give(np.full(200, 44e3))
+        inside = rv.posterior_warnings(system)
+        give(np.r_[np.full(150, 44e3), np.full(50, 400e3)])
+        beyond = system.posterior_warnings()
+    finally:
+        for p, post in zip(pars, saved):
+            p.posterior = post
+
+    # Assert
+    assert r_max == rm.RM_RATIO_FLOOR
+    assert (n_sigma, n_gl) == rm.rm_quadrature(1.0)[:2]
+    assert inside == []
+    assert len(beyond) == 1
+    assert "25% of the posterior" in beyond[0]
+    assert "TRES_RM" in beyond[0] and "orbit b" in beyond[0]

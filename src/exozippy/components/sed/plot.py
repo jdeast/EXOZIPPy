@@ -12,7 +12,6 @@ import pandas as pd
 import yaml
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
-from scipy import interpolate
 
 # from exozippy.constants import *
 from ...constants import *
@@ -96,16 +95,6 @@ class Plot:
     linetypes = ["solid", "dashed", "dashdot", "dotted"]
     markers = ["o", "D", "v", "s", "^", "P", "X", "*"]
 
-    # read in extinction values
-    extinction_dir = DEFAULT_MODEL_ROOT / "extinction_law.ascii"
-    extinction_df = pd.read_csv(
-        extinction_dir,
-        names=["wavelength", "extinction"],
-        delimiter=" ",
-        index_col=False,
-        skipinitialspace=True,
-    )
-
     # No magnitude-system table here: the observed magnitudes are
     # system.sed.mag, already on the BC columns' Vega system
     # (SED._convert_to_bc_system), which is what the Vega zeropoints below
@@ -168,8 +157,15 @@ class Plot:
             getattr(system.sed, "model_root", DEFAULT_MODEL_ROOT)
         )
         self.ndraws = len(draws)
-        self.nstars = self.system.sed.nstars
-        self.star_names = self.system.star.names
+        # The SOURCES the SED evaluates: the stars, then the flux sources
+        # other components provide (sed.md, "SED flux sources") -- each
+        # drawn as its own spectrum.  `nstars`/`star_names` keep their
+        # names for the model plot classes; they count sources.
+        self.nstars = self.system.sed.nsources
+        self.star_names = list(self.system.sed.source_names)
+        # ...of which the first n_stars_only are stars (the blended total
+        # and the "all stars" combination are over these only).
+        self.n_stars_only = self.system.sed.nstars
         self.filters = self.system.sed.filters
         self.nfilters = len(self.filters)
         # one observation per filter row (blended or differential mags;
@@ -177,8 +173,26 @@ class Plot:
         # on the BC columns' Vega system: AB rows arrive converted
         self.mag_obs = self.system.sed.mag  # (nfilters,)
         self.mag_obs_err = self.system.sed.err  # (nfilters,)
-        self.blend_matrix = self.system.sed.blend_matrix  # (nfilters, nstars)
+        # star membership of each row's two sides, (nfilters, nstars) 0/1
+        self.pos_matrix = self.system.sed.pos_matrix
+        self.neg_matrix = self.system.sed.neg_matrix
         self.combo_labels = self.system.sed.combo_labels
+        # A color row's neg side is in a second filter: neg_filters names
+        # it (None on every other row), neg_col is the predicted-magnitude
+        # column each row's neg side reads, and n_row_columns counts the
+        # columns the rows read (the compiled per-star magnitudes' width).
+        self.neg_filters = self.system.sed.neg_filters
+        self.neg_col = self.system.sed.neg_col
+        # A DIFFERENTIAL color row (color_filter) is four fluxes in two
+        # filters with no flux of its own at any one wavelength: it plots
+        # no photometry point, only its residual, between its two filters
+        # (row_wave_eff), styled by its row label (row_only_labels).
+        self.color_filters = self.system.sed.color_filters
+        self.dcolor_rows = np.asarray(self.system.sed.dcolor_rows, bool)
+        self.row_only_labels = [
+            self.combo_labels[r] for r in np.flatnonzero(self.dcolor_rows)
+        ]
+        self.n_row_columns = len(self.system.sed.row_filters)
 
         # Expand each filter row into one "plot point" per side: a blended
         # row (no neg) contributes one point (its pos side); a differential
@@ -186,25 +200,40 @@ class Plot:
         # model-anchored flux from the same measurement, so both
         # constituent parts get their own marker (e.g. "A-(B+C)" plots an
         # "A" point and a "B+C" point). point_row maps each point back to
-        # its originating filter row (shared wavelength/mag_obs/err);
-        # point_side is +1/-1 for which side of that row it represents.
+        # its originating filter row (shared mag_obs/err); point_side is
+        # +1/-1 for which side of that row it represents.  A color row's
+        # two sides are in different filters, so each point also carries
+        # its own filter (point_filter, for the zero point and wavelength)
+        # and its own predicted-magnitude column (point_col).
         point_row, point_side, point_label = [], [], []
+        point_filter, point_col = [], []
         for row in range(len(self.combo_labels)):
-            bm = self.blend_matrix[row]
-            pos_idx = np.where(bm > 0)[0]
-            neg_idx = np.where(bm < 0)[0]
+            if self.dcolor_rows[row]:
+                continue
+            pos_idx = np.flatnonzero(self.pos_matrix[row])
+            neg_idx = np.flatnonzero(self.neg_matrix[row])
             point_row.append(row)
             point_side.append(1)
             point_label.append("+".join(self.star_names[i] for i in pos_idx))
+            point_filter.append(self.filters[row])
+            point_col.append(row)
             if neg_idx.size > 0:
                 point_row.append(row)
                 point_side.append(-1)
                 point_label.append(
                     "+".join(self.star_names[i] for i in neg_idx)
                 )
+                point_filter.append(
+                    self.neg_filters[row]
+                    if self.neg_filters[row] is not None
+                    else self.filters[row]
+                )
+                point_col.append(int(self.neg_col[row]))
 
         self.point_row = np.array(point_row, dtype=int)
         self.point_side = np.array(point_side, dtype=int)
+        self.point_filter = point_filter
+        self.point_col = np.array(point_col, dtype=int)
         self.point_labels = point_label
         self.npoints = len(point_row)
 
@@ -249,6 +278,9 @@ class Plot:
         # fit its figures -- but it is narrow now. A bare `except`
         # swallowed a corrupt CSV, a MemoryError and a KeyboardInterrupt
         # alike, and then reported all of them as "no spectra found".
+        # The model whose spectra (and so whose grid description) the
+        # figure draws: this one, or NextGen after the fallback below.
+        self._spectra_grid_yaml = spec_dir / f"{self.sedmodel}.grid.yaml"
         if not (spec_path.is_file() and wave_path.is_file()):
             fallback = DEFAULT_MODEL_ROOT / "NextGen" / "BCs"
             logger.warning(
@@ -262,6 +294,10 @@ class Plot:
             )
             spec_path = fallback / "NextGen.spectra.csv"
             wave_path = fallback / "NextGen.wavelength.csv"
+            # Its grid description too, even when this model has a grid
+            # yaml of its own (PHOENIX: the BC tables' axes, not those of
+            # the spectra being interpolated).
+            self._spectra_grid_yaml = fallback / "NextGen.grid.yaml"
 
         df_spec = _read_spectra_csv(spec_path)
         df_wave = _read_wavelength_csv(wave_path)
@@ -270,13 +306,10 @@ class Plot:
         self.df_wave = df_wave
 
     def _grid_yaml_path(self):
-        """Where this model's grid description lives, under ITS root."""
-        return (
-            self.model_root
-            / self.sedmodel
-            / "BCs"
-            / f"{self.sedmodel}.grid.yaml"
-        )
+        """The grid description of the spectra the figure draws: this
+        model's, under ITS root, or NextGen's once _load_spectra_data has
+        fallen back to the NextGen spectra."""
+        return self._spectra_grid_yaml
 
     def _load_model_grid_yaml(self):
         """
@@ -322,7 +355,13 @@ class Plot:
 
         """
         filter_dict = {}
-        for filter in self.filters:
+        for filter in (
+            list(self.filters)
+            + [f for f in self.neg_filters if f is not None]
+            + [f for f in self.color_filters if f is not None]
+        ):
+            if filter in filter_dict:
+                continue
             SVO_name = resolve_filter_name(filter, self.filter_alias_df, "SVO")
             filter_dict[filter] = VOID.Filter(SVO_name)
 
@@ -362,6 +401,53 @@ class Plot:
         """
         pass
 
+    def _calc_source_inputs(self):
+        """Per draw, each source's spectrum inputs -- {key: (nsources,)}
+        for teffsed, feh, av, radiussed, distance (and rv_dust and the sight
+        line's nir_alpha under fit_rv_dust) -- from the SED's compiled ``_compiled_source_inputs``,
+        i.e. off the very nodes the forward model reads.
+
+        Created Class Attribute
+        -------
+            self.source_input_draws  :  list of dict, one per draw
+        """
+        sed = self.system.sed
+        fn = sed._compiled_source_inputs
+        keys = sed._source_input_keys
+        out = []
+        for params in self._plot_param_values():
+            vals = fn(*params)
+            out.append(
+                {
+                    k: np.atleast_1d(np.asarray(v, float))
+                    for k, v in zip(keys, vals)
+                }
+            )
+        self.source_input_draws = out
+
+    def _plot_param_values(self):
+        """Per draw, the plot-parameter bundle the compiled functions take
+        (vectors stay vectors)."""
+        out = []
+        for draw in self.draws:
+            out.append(
+                [
+                    (
+                        float(
+                            np.squeeze(
+                                np.asarray(draw.get(p.label, p.initval))
+                            )
+                        )
+                        if getattr(p.value, "ndim", 0) == 0
+                        else np.atleast_1d(
+                            draw.get(p.label, p.initval)
+                        ).astype(np.float64)
+                    )
+                    for p in self.system.plot_params
+                ]
+            )
+        return out
+
     ######## functions used in calculating flux ########
 
     def _normalize_optical_depth(self):
@@ -372,31 +458,48 @@ class Plot:
         -------
             self.optical_depth_draws   :  np.ndarray, shape (ndraws, nstars, len(self.df_wave))
         """
-        # interpolate extinction function onto same wavelength scale, but in microns
-        V_BAND_MICRON = 0.55
-        extinction_func = interpolate.interp1d(
-            self.extinction_df["wavelength"],
-            self.extinction_df["extinction"],
-            fill_value="extrapolate",
-        )
-        V_band_extinction = extinction_func(V_BAND_MICRON)
-        extinction_modeled = extinction_func(self.df_wave["wavelength_micron"])
-        extinction_modeled = np.broadcast_to(
-            extinction_modeled[np.newaxis],
-            (self.nstars, *extinction_modeled.shape),
-        )
+        from .extinction import MAG_PER_TAU, a_lambda_over_av_table
 
         optical_depth_draws = np.zeros(
             (self.ndraws, self.nstars, len(self.df_wave))
         )
-        for d, draw in enumerate(self.draws):
-            av = draw.get("star.av")
-            optical_depth = (
-                (extinction_modeled / V_band_extinction)
-                * av[:, np.newaxis]
-                / 1.086
+        # The fitted-R_V mode reddens with CCM89 + the near-IR power law at
+        # each star's own R_V and the sight line's alpha (sed.md, "The
+        # spectral mode"), so the figure must too, or it would draw a
+        # spectrum the fit never evaluated.  getattr: the plot classes are
+        # also driven from tests with a stubbed system (see model_root).
+        if getattr(self.system.sed, "fit_rv_dust", False):
+            from .extinction import ccm89_nir_basis
+            from .sed import NIR_ALPHA, RV_DUST
+
+            ext_a, ext_b, ext_L = ccm89_nir_basis(
+                np.asarray(self.df_wave["wavelength_micron"], float)
             )
-            optical_depth_draws[d, :] = optical_depth
+            for d in range(self.ndraws):
+                av = self.source_input_draws[d]["av"]
+                rv = self.source_input_draws[d][RV_DUST]
+                alpha = self.source_input_draws[d][NIR_ALPHA]
+                optical_depth_draws[d, :] = (
+                    av[:, np.newaxis]
+                    * (
+                        ext_a[np.newaxis]
+                        + ext_b[np.newaxis] / rv[:, np.newaxis]
+                    )
+                    * np.exp(alpha[:, np.newaxis] * ext_L[np.newaxis])
+                    / MAG_PER_TAU
+                )
+            self.optical_depth_draws = optical_depth_draws
+            return
+        # Table mode: the tables' own law (sed/extinction.py, TABLE_LAW),
+        # the one the BC columns' A_V axis was computed with.
+        a_over_av = a_lambda_over_av_table(
+            np.asarray(self.df_wave["wavelength_micron"], float)
+        )
+        for d in range(self.ndraws):
+            av = self.source_input_draws[d]["av"]
+            optical_depth_draws[d, :] = (
+                a_over_av[np.newaxis] * av[:, np.newaxis] / MAG_PER_TAU
+            )
 
         self.optical_depth_draws = optical_depth_draws
 
@@ -412,9 +515,9 @@ class Plot:
         flux_model_draws = np.zeros(
             (self.ndraws, self.nstars, len(self.df_wave))
         )
-        for d, draw in enumerate(self.draws):
-            radiussed = draw.get("star.radiussed")
-            distance = draw.get("star.distance")
+        for d in range(self.ndraws):
+            radiussed = self.source_input_draws[d]["radiussed"]
+            distance = self.source_input_draws[d]["distance"]
             f_model = (
                 self.model_spectrum_flux_draws[d, :]
                 * np.exp(-self.optical_depth_draws[d, :])
@@ -441,7 +544,10 @@ class Plot:
         F_neg(model, median draw) * 10**(-0.4*mag_obs) (the positive
         stars' flux implied by the observed magnitude difference), and the
         neg-side point is F_pos(model, median draw) * 10**(+0.4*mag_obs)
-        (the same, solved for the negative side instead).
+        (the same, solved for the negative side instead).  A color row is
+        the same with each side in its own filter: a side's point is at
+        its own filter's wavelength, through its own zero point, anchored
+        on the other side's model magnitude in the OTHER filter.
 
         Created Class Attributes
         -------
@@ -466,24 +572,29 @@ class Plot:
         # _calc_compiled_func before this method)
         mag_pred_med = np.median(
             self.mag_pred_draws, axis=0
-        )  # (nstars, nfilters)
+        )  # (nstars, n_row_columns)
 
         for p in range(self.npoints):
             row = self.point_row[p]
             side = self.point_side[p]
-            filter = self.filters[row]
+            filter = self.point_filter[p]
             mag_obs = self.mag_obs[row]
             mag_obs_err = self.mag_obs_err[row]
 
             # flux calculations
             zp = self.filter_params[filter]["zp"]
 
-            other_stars = np.where(self.blend_matrix[row] == -side)[0]
+            if side > 0:
+                other_stars = np.flatnonzero(self.neg_matrix[row])
+                other_col = int(self.neg_col[row])
+            else:
+                other_stars = np.flatnonzero(self.pos_matrix[row])
+                other_col = row
             if other_stars.size > 0:
                 # differential row: anchor this side on the model's flux
-                # for the OTHER side (whose sign is -side)
+                # for the OTHER side, in the other side's filter
                 scale = np.sum(
-                    zp * 10 ** (-0.4 * mag_pred_med[other_stars, row])
+                    zp * 10 ** (-0.4 * mag_pred_med[other_stars, other_col])
                 )
             else:
                 scale = zp
@@ -509,6 +620,21 @@ class Plot:
         self.wave_err = wave_err
 
     ######## functions used for plotting ########
+
+    def row_wave_eff(self):
+        """Effective wavelength (angstrom) at which each ROW's residual is
+        drawn: its filter's, or for a color row the geometric mean of its
+        two filters' (the midpoint on the plot's log axis)."""
+        waves = []
+        for row, f in enumerate(self.filters):
+            w = self.filter_params[f]["wave_eff"]
+            nf = self.neg_filters[row]
+            if nf is None:
+                nf = self.color_filters[row]
+            if nf is not None:
+                w = np.sqrt(w * self.filter_params[nf]["wave_eff"])
+            waves.append(w)
+        return np.asarray(waves, dtype=float)
 
     def _get_ylim(self):
         """

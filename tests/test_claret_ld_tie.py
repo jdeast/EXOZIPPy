@@ -103,6 +103,10 @@ _V_UNTIED = {"name": "V", "filter": "V", "star_constrains_ld": False}
         ("Generic/Cousins.R", "R"),
         ("Sloani", "Sloani"),
         ("2MASS/2MASS.Ks", "K"),
+        # Claret & Bloemen's U B V are the Johnson-Cousins system.
+        ("Generic/Johnson.U", "U"),
+        ("Generic/Johnson.B", "B"),
+        ("Generic/Johnson.V", "V"),
     ],
 )
 def test_filter_labels_resolve_to_claret_tables(label, claret):
@@ -114,7 +118,17 @@ def test_filter_labels_resolve_to_claret_tables(label, claret):
     assert claret_band_name(label, "test") == claret
 
 
-@pytest.mark.parametrize("label", ["GAIA/GAIA2r.G", "NoSuchFilter"])
+@pytest.mark.parametrize(
+    "label",
+    [
+        "GAIA/GAIA2r.G",
+        "NoSuchFilter",
+        # Johnson R/I/J are not Claret's Cousins R/I or 2MASS-like J.
+        "Generic/Johnson.R",
+        "Generic/Johnson.I",
+        "Generic/Johnson.J",
+    ],
+)
 def test_a_filter_with_no_claret_table_raises(label):
     """
     Given a filter the alias table marks Unsupported, or does not know,
@@ -215,25 +229,146 @@ def test_star_constrains_ld_must_be_a_yaml_boolean():
         band.load_data(system=None)
 
 
-def test_a_microlensing_only_band_cannot_be_tied(monkeypatch):
+def _write_pspl_lc(path, t0=2460025.0, te=30.0, u0=0.1, n=60):
+    t = np.linspace(t0 - 2 * te, t0 + 2 * te, n)
+    u = np.sqrt(u0**2 + ((t - t0) / te) ** 2)
+    amp = (u**2 + 2.0) / (u * np.sqrt(u**2 + 4.0))
+    mag = 18.0 - 2.5 * np.log10(amp)
+    np.savetxt(path, np.column_stack([t, mag, np.full(n, 0.01)]))
+    return str(path)
+
+
+def _prepared_fspl(tmp_path, band, galactic=False):
+    """A finite-source PSPL whose only limb-darkening reader is the
+    microlensing light curve, with a lens (star 0) and a source (star 1)
+    whose Teff/[Fe/H]/radius the params file states."""
+    lc = _write_pspl_lc(tmp_path / "lc.dat")
+    config = {
+        "star": [{"name": "Lens"}, {"name": "Source"}],
+        "mulensevent": [
+            {"finite_source": True, "t0_par": 2460025.0, "use_op": False}
+        ],
+        "lens": [{"body": "star.Lens"}],
+        "source": [{"body": "star.Source"}],
+        "band": [band],
+        "mulensinstrument": [{"name": "OGLE", "file": lc, "band": "I"}],
+    }
+    if galactic:
+        config["galacticmodel"] = [{"name": "gm", "anchor_idx": 1}]
+    params = {
+        "source.Source.t_0": {"initval": 2460025.0},
+        "source.Source.u_0": {"initval": 0.1},
+        "source.Source.rho": {"initval": 1.0e-3},
+        "mulensevent.t_E": {"initval": 30.0},
+        "star.Source.teff": {"initval": 4800.0, "sigma": 200.0},
+        "star.Source.feh": {"initval": 0.1, "sigma": 0.2},
+        "star.Source.radius": {"initval": 1.2, "sigma": 0.1},
+    }
+    for nm in ("Lens", "Source"):
+        params[f"star.{nm}.ra"] = {"initval": 264.0, "sigma": 0}
+        params[f"star.{nm}.dec"] = {"initval": -27.0, "sigma": 0}
+    system = System(config, user_params=params)
+    system.prepare()
+    return system
+
+
+@pytest.mark.parametrize(
+    "law, offsets", [("linear", ("du1",)), ("quadratic", ("du1", "du2"))]
+)
+def test_a_microlensing_band_is_tied_to_the_source_star(
+    tmp_path, synthetic_claret_tables, law, offsets
+):
     """
-    Given a tied band read only by a finite-source microlensing light curve,
-    When the tie is registered,
-    Then it RAISES (microlensing is out of scope for now) rather than
-    silently leaving the band untied.
+    Given a band read only by a finite-source microlensing light curve,
+    with star_constrains_ld unset,
+    When the system is prepared and built,
+    Then the band is tied exactly as a transit band would be: the tie is a
+    property of the band (its filter, its star), never of what reads it.
+    Its star is the SOURCE (star 1), which is bounded to the tables' box,
+    read by the tie, and whose start seeds the limb darkening.
     """
-    band = Band(
-        [{"name": "I", "filter": "I", "star_constrains_ld": True}],
-        _DummyConfigManager(),
+    system = _prepared_fspl(
+        tmp_path, {"name": "I", "filter": "I", "ld_law": law}
     )
-    band.load_data(system=None)
-    monkeypatch.setattr(
-        band,
-        "ld_consumers",
-        lambda system: [LDConsumer("mulensinstrument[OGLE]", 0, 1, "mulens")],
+    band = system.band
+    assert band.claret_tie_stars(system) == {0: 1}
+    for name in offsets:
+        assert band.manifest[name] == {"expr_key": "default"}
+    assert ("du2" in band.manifest) == (law == "quadratic")
+
+    overrides = system.config_manager.param_overrides
+    for ax in ("teff", "logg", "feh"):
+        assert overrides[f"star.1.{ax}"] == {
+            "lower": ct.BOX[ax][0],
+            "upper": ct.BOX[ax][1],
+        }
+        assert f"star.0.{ax}" not in overrides
+
+    read = {
+        (c.param, c.star)
+        for c in system.star.structure_consumers(system)
+        if c.label == Band.CLARET_CONSUMER_LABEL
+    }
+    assert read == {("teff", 1), ("feh", 1), ("radius", 1)}
+
+    model = system.build_model()
+    assert "band.du1" in model.named_vars
+
+
+@pytest.mark.parametrize("tied", [True, False])
+def test_a_tied_microlensing_source_keeps_its_mass_free(
+    tmp_path, synthetic_claret_tables, tied
+):
+    """
+    Given a finite-source event with a galactic model, whose source star's
+    mass is otherwise pinned (a microlensing-only source: Star's tier-2
+    "overrides" pin, since only the mass prior reads it),
+    When its band is tied to the Claret tables,
+    Then the source's logmass is NOT pinned: the tie reads its logg =
+    f(logmass, radius), and a pinned mass would leave the tables' logg
+    barrier pressing on the radius -- on rho -- against an arbitrary fixed
+    mass (examples/ob161045 started 466 nats into it).  Untied, the pin
+    stands, so the test sees the switch.
+    """
+    system = _prepared_fspl(
+        tmp_path,
+        {
+            "name": "I",
+            "filter": "I",
+            "ld_law": "linear",
+            "star_constrains_ld": tied,
+        },
+        galactic=True,
     )
-    with pytest.raises(ValueError, match="not implemented for microlensing"):
-        band._register_claret_tie(system=None)
+    # Pinned = a sigma of 0 on the source in the overrides channel; with no
+    # element pinned the entry carries no sigma override at all.
+    entry = system.star.manifest["logmass"]
+    overrides = entry.get("overrides", {}) if isinstance(entry, dict) else {}
+    sigma = overrides.get("sigma")
+    pinned = sigma is not None and sigma[1] == 0.0
+    assert pinned == (not tied)
+
+
+def test_an_explicit_false_leaves_a_microlensing_band_untied(
+    tmp_path, synthetic_claret_tables
+):
+    """
+    Given the same microlensing band with star_constrains_ld: false,
+    When the system is prepared,
+    Then nothing is tied and the source star is not bounded.
+    """
+    system = _prepared_fspl(
+        tmp_path,
+        {
+            "name": "I",
+            "filter": "I",
+            "ld_law": "linear",
+            "star_constrains_ld": False,
+        },
+    )
+    assert system.band.claret_tie_stars(system) == {}
+    assert "du1" not in system.band.manifest
+    assert "star.1.teff" not in system.config_manager.param_overrides
 
 
 # --------------------------------------------------------------------------
@@ -280,35 +415,77 @@ def test_an_unset_band_is_tied_by_default(tmp_path, synthetic_claret_tables):
     assert Band.CLARET_CONSUMER_LABEL in labels
 
 
-def test_an_unset_band_the_tie_cannot_serve_is_skipped_with_a_warning(
-    tmp_path, synthetic_claret_tables, caplog
+def test_an_unset_band_with_no_table_raises_naming_the_remedies(
+    tmp_path, synthetic_claret_tables
 ):
     """
-    Given an unset band with no Claret table (Gaia G) next to a tableable one,
+    Given an unset band whose limb darkening a transit reads and whose
+    filter has no Claret table (Gaia G), next to a tableable one,
     When the system is prepared,
-    Then the G band is skipped with a WARNING naming it and the remedy --
-    an explicit true would raise (test_a_filter_with_no_claret_table_raises
-    covers the lookup) -- while the TESS band is tied.
+    Then it RAISES rather than quietly leaving the band untied, naming the
+    band and all three ways out: ld_source: phoenix, claret_filter: (with
+    the nearest Claret band), and star_constrains_ld: false (JDE
+    2026-11-06).
     """
-    import logging
-
     bands = [
         {"name": "TESS", "filter": "TESS"},
         {"name": "G", "filter": "Gaia.G"},
     ]
-    with caplog.at_level(logging.WARNING, logger="exozippy"):
-        system = _prepared(tmp_path, bands, ["TESS", "G"])
+    with pytest.raises(ValueError) as err:
+        _prepared(tmp_path, bands, ["TESS", "G"])
+    msg = str(err.value)
+    assert "band.G:" in msg
+    for remedy in (
+        "ld_source: phoenix",
+        "claret_filter:",
+        "star_constrains_ld: false",
+        "nearest Claret band",
+    ):
+        assert remedy in msg, (remedy, msg)
 
-    np.testing.assert_array_equal(
-        system.band.manifest["du1"]["mask"], [True, False]
-    )
-    msgs = [r.getMessage() for r in caplog.records]
+
+def test_claret_filter_ties_a_band_to_the_named_table_and_says_so(
+    tmp_path, synthetic_claret_tables, caplog
+):
+    """
+    Given a Gaia G band with claret_filter: TESS,
+    When the system is prepared,
+    Then the band is tied to the TESS table, its filter stays Gaia G, and
+    the fit warns that the limb darkening is an APPROXIMATION.
+    """
+    import logging
+
+    bands = [{"name": "G", "filter": "Gaia.G", "claret_filter": "TESS"}]
+    with caplog.at_level(logging.WARNING, logger="exozippy"):
+        system = _prepared(tmp_path, bands, ["G"])
+
+    assert system.band._claret_tables[0].band == "TESS"
+    assert system.band.filter_names[0] == "Gaia.G"
     assert any(
-        "G:" in m
-        and "OFF for this band" in m
-        and "star_constrains_ld: false" in m
-        for m in msgs
-    ), msgs
+        "APPROXIMATION" in r.getMessage() and "TESS" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    "extra, match",
+    [
+        ({"claret_filter": "NoSuchFilter"}, "claret_filter"),
+        ({"claret_filter": "TESS", "ld_source": "phoenix"}, "ld_source"),
+    ],
+)
+def test_a_claret_filter_that_cannot_be_honored_raises(
+    tmp_path, synthetic_claret_tables, extra, match
+):
+    """
+    Given a claret_filter naming no Claret table, or one on a band whose
+    ld_source is phoenix (built through the band's own filter),
+    When the system is prepared,
+    Then it raises naming the key -- never ignored.
+    """
+    bands = [{"name": "G", "filter": "Gaia.G", **extra}]
+    with pytest.raises(ValueError, match=match):
+        _prepared(tmp_path, bands, ["G"])
 
 
 # --------------------------------------------------------------------------
@@ -418,7 +595,7 @@ def test_a_star_starting_below_the_tables_raises(
 
 def test_a_tied_band_nothing_reads_raises(tmp_path, synthetic_claret_tables):
     """
-    Given a tied V band that no transit, RM or DT dataset references,
+    Given a tied V band nothing reads the limb darkening of,
     When the system is prepared,
     Then it RAISES: there is nothing to tie.
     """

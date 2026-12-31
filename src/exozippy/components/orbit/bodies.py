@@ -36,7 +36,7 @@ custom solver.
 # The three Cartesian ones name the degree of the POSITION polynomial of the
 # primary group's reflex (constant velocity, + acceleration, + jerk);
 # uniform_rotation is the microlensing lens's polar-linear relative motion
-# (constant ds/dt and dalpha/dt, conventions.md C24).
+# (constant ds/dt and dalpha/dt, conventions.md C5.1).
 CARTESIAN_TAYLOR_TYPES = (
     "constant_velocity",
     "constant_acceleration",

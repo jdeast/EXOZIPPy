@@ -15,6 +15,9 @@ RSUN_TO_AU = (1.0 * u.R_sun).to(u.au).value
 C_LIGHT_RSUN_PER_DAY = const.c.to(u.R_sun / u.day).value
 KEPLER_CONST = (G / (4.0 * np.pi**2)) ** (1.0 / 3.0)
 C_MPS = const.c.to(u.m / u.s).value
+# SI Boltzmann constant and atomic mass unit (thermal line width, rm.py).
+K_B_SI = const.k_B.si.value
+AMU_KG = const.u.si.value
 # AU/day, for the Roemer delay between an observer's barycentric position and
 # the solar-system barycenter (ephemeris.observer_position_at_reception).
 C_AU_PER_DAY = const.c.to(u.au / u.day).value
@@ -205,3 +208,11 @@ SYMPY_SOLVE_TIMEOUT_S = 2
 # re-running the same trace must produce the same picture.  Any fixed value
 # does; this one is the historical 42.
 CORNER_THIN_SEED = 42
+
+# The corner PNG's resolution (corner_utils.corner_dpi): CORNER_DPI, unless
+# that would make the figure's larger side exceed CORNER_MAX_PX pixels.
+# corner sizes the figure by its column count, so the cap first binds at
+# ~50 columns (106 in x 150 dpi = 15,900 px) and bounds the RGBA buffer of
+# a wider corner at ~1 GB instead of growing as columns squared.
+CORNER_DPI = 150
+CORNER_MAX_PX = 16000

@@ -440,9 +440,9 @@ def test_every_chord_fraction_is_a_geometry_with_cos_i_at_most_one(
 
     b = kappa cos i cannot exceed kappa, so chords shorter than
     sqrt((1 + p)^2 - kappa^2) need |cos i| > 1.  The chord coordinate allowed
-    them, and on examples/hat3/hat3_transitonly.yaml a down-weighted V_c/V_e
-    root reached cos i = 1.19 (e = 0.9985): arccos is NaN there, and the
-    branch mixture's 0 * NaN made the seed polish raise.
+    them, and on examples/hat3/hat3_transitonly.yaml the seed polish reached
+    cos i = 1.19 (e = 0.9985): arccos is NaN there, and the NaN gradient made
+    the polish raise.
     """
     u = pt.dvector("u")
     chord = physics.calc_chord_from_chordfrac(u, p, ar, ecc, esinw)

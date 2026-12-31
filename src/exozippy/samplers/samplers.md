@@ -22,6 +22,29 @@ raw scales the samplers are handed come from), `src/exozippy/run.md`.
 - **PyMC's step classes are used directly -- `STEP_CLASSES` names `pm.DEMetropolis` / `pm.DEMetropolisZ`, with no local subclass.** There were two, carrying a `_fix_de_stats` coercion of the `scaling`/`lambda` sampler stats back to scalars: PyMC declared them scalar in `stats_dtypes_shapes` while `astep` returned the `np.atleast_1d` array `Metropolis.__init__` stores, and the trace backend rejected that with `ValueError: setting an array element with a sequence`. Upstream fixed it **below this project's floor** (DEMetropolisZ in pymc 5.26.0, DEMetropolis in 6.0.0; `pyproject.toml` requires `pymc>=6.0.0`), so the patch could not fire on any installable PyMC and was deleted in 2026-08. **The floor is what makes that safe** -- there is a comment on the `pymc` pin saying so; do not lower it. `tests/test_de_metropolis.py` samples both variants end to end and asserts the two stats are present and scalar in the written trace, which is exactly what the patch protected, so a re-regression fails a test rather than crashing a fit.
 
 
+## NUTS options (`sampler: {nuts: {...}}`, #623)
+
+```yaml
+sampler:
+  method: numpyro        # or nuts / blackjax / nutpie
+  nuts:
+    dense_mass: true     # default false: a diagonal metric
+    max_tree_depth: 12   # default 10, every backend's own default
+```
+
+One vocabulary for all four HMC paths, validated in `samplers/nuts_options.py` before the system is built and translated at the dispatch into each backend's own spelling. An unknown key, a non-boolean `dense_mass` or a `max_tree_depth` that is not an integer >= 1 RAISES: a typo in a tuning knob would otherwise run the whole fit on the default and say nothing. Under a gradient-free `method:` the block is inert and `warn_method_only_sampler_keys` says so.
+
+| key | numpyro | blackjax | nutpie | nuts (PyMC) |
+|---|---|---|---|---|
+| `dense_mass: true` | `NUTS(dense_mass=True)` | `window_adaptation(is_mass_matrix_diagonal=False)` | `adaptation: low_rank` | `pm.NUTS(potential=QuadPotentialFullAdapt)` |
+| `max_tree_depth: N` | `max_tree_depth` | `max_num_doublings` | `maxdepth` | `max_treedepth` (and `early_max_treedepth = min(8, N)`) |
+
+- **nutpie has no full dense metric.** `dense_mass: true` selects its low-rank-modified diagonal (`adaptation="low_rank"`), which is nutpie's own answer to correlated posteriors; `false` is its default `diag`.
+- **PyMC's dense metric is built by hand** because `init="adapt_full"` would be ignored beside the explicit `pm.NUTS` step run.py passes (the same reason `init` is a retired key). The potential is centered on `Model.initial_point()`, the polished start, exactly where `init="adapt_full"` would center it.
+- **numpyro's list-of-site-groups form of `dense_mass` is refused.** pymc hands numpyro a flat positional list of value arrays, so there are no site names for a group to name; the error says so.
+- **When to use it.** The startup whitening probe (`src/exozippy/whitening.md`) is axis-wise and diagonal: it measures each coordinate's CONDITIONAL width with the others held, so it cannot remove a correlation. On a transit + RV + SED + MIST posterior (~41 dimensions, R_P vs R_* at r = 0.999, logmass vs age at -0.97) a diagonal metric left NUTS at a step size of ~0.008 and a mean tree depth of ~9.5 of 10 (#623). A dense metric learns the correlations during tuning; at that dimension its cost (one d x d solve per leapfrog step, d^2 storage) is negligible beside the model's logp. A dense metric is estimated from the tuning draws, so it needs a tuning phase long enough for the later adaptation windows to see the posterior's shape; a short `tune` gives a noisy d x d estimate. Raising `max_tree_depth` buys longer trajectories on a badly conditioned posterior at the cost of up to 2^N gradients per draw; it treats the symptom, `dense_mass` the cause. A reparameterization that removes the correlation at the source is better still (for the planet radius, #624).
+- **Not done: Hessian whitening.** #623 also suggested taking the whitening scales from the inverse Hessian at the polished point (marginal widths) instead of the 0.5-nat axis-wise probe (conditional widths, 10-110x narrower on that target). The probe's scales feed the persisted whitening state, the PTDE start dispersion and the barrier scales as well as NUTS, so swapping their meaning is not a NUTS-local change; with `dense_mass` the NUTS metric adapts to the marginal covariance regardless of the starting scale. It is left for a separate change.
+
 ## The recommended default is `ptde` (2026-10-04)
 
 `MulensEvent.sampler_requirements` recommends the SYNCHRONOUS loop, and `run.py` falls back to it when a user names an incompatible sampler. `ptde_async` was the recommendation from the day it was written, for one reason: on binary-lens, finite-source models the VBM evaluation time was heavy-tailed, and sync's gather blocks every step on the slowest of its proposals. Review 2.4.9 / TASK 8 re-measured that on the model that motivated it, `examples/DC2018_128`, at current master (the far-field guard and `vbm_direct` landed in between), with the 2026-07 protocol: 400 steps from the MAP, 8 rungs, T_max 200. The tail is gone -- 0 of 115,488 calls over 0.1 s on any rung (July: 14 on rung 6, 115 on rung 7, max 1.35 s), median call 1 ms, and the slowest call in a step is 1.7x the median on average, 3.1x at P90 -- so synchrony costs ~2 ms per step. Head to head on the same model (5000 tune, 36 chains, 64 slots, hot chains stored in BOTH loops, DEO schedule in both, matched seeds): sync gave 1.0-3.3e-2 ESS per reserved core-second against async's 1.3-2.4e-3, 36/36 chains in the good-likelihood region against 21-36, 2-7 temperature round trips against exactly one in every async arm, and no discarded swaps against 11-28 thousand; at 20,000 draws async was still at Rhat 1.14 / ESS 176 where sync was at 1.02 / 1539. Both found the same single mode with hot chains on, so a sync default costs mode discovery nothing there. The pre-registered rule (a) under 2.4.9 -- flip if sync's ESS per core-second is at least async's -- is met by 5-14x. `ptde_async` stays as the A/B control and for a model whose evaluation time is MEASURED heavy-tailed with `collect_rung_timing`; and per rule (c) it now WARNS when given `swap_schedule: deo`, which it delivers only as an asynchronous analog (one round trip per run). The synchronous loop is deterministic given `seed` (two arms with one seed reproduced every sampled row), which is also why repeats of an A/B need distinct seeds. The DC2018 sweeps have run `ptde` since 2026-09-14 on the 194 evidence that preceded this. Tests: `tests/test_mulens_review_fixes.py` (the recommendation), `tests/test_method_only_sampler_keys.py`.
@@ -229,6 +252,34 @@ still a dict (36 us to pickle, 21 us to unpickle per proposal, against 4.3 and
 changes the contract `polish`, `_make_starts`, `describe_proposal` and the
 tests all share, so it is its own PR.
 
+## Rung thinning waits for burn-in (`rung_thin_after`)
+
+`rung_thin_factor` makes the rungs from `rung_thin_start` up move only every
+factor-th step, to cut how often a hot rung draws an expensive, irrelevant
+point (`_active_rungs`). Swaps are never thinned. During burn-in the thinned
+rungs make 1/factor of the moves and lag the unthinned rung just below
+them, and the swap across that boundary collapses: the acceptance is
+exp(-(lp_k - lp_k+1)(1/T_k - 1/T_k+1)), and a hot side 100+ lp behind
+drives it to zero. The thinned rungs lag TOGETHER, so the pairs above the
+boundary still swap well and only the boundary pair shows it. Measured on a
+39-rung fit (factor 4 from rung 8, ~100 free parameters): by step 1500 the
+unthinned pairs swapped at 0.35-0.39, the pairs above the boundary at
+0.12-0.25, and the boundary pair at 0.00. Rung 8 had made ~375 moves, while
+the cold rungs needed ~1000-1500 to settle. Nothing hotter than the boundary
+reached T=1.
+
+`rung_thin_after: N` turns thinning on only at step N, so every rung burns
+in at full rate. Set it to about the number of steps the cold rungs need to
+settle. Thinning changes only the cost and which moves are made, not the
+target, so switching it on mid-tune is valid. The default 0 thins from the
+start, as before, and is bit-identical. Every progress line also prints the
+per-rung median lp (`lp=[...]`), so a lagging rung shows as a step in that
+list rather than only through a swap rate.
+
+## Forked workers share the parent's heap: `fork_pool` freezes the gc across the fork
+
+Every worker pool -- PTDE's, the start evaluator, the wrap-up draw pool (`map_draws`), the whitening probe, the seed polish -- is forked by `_common.fork_pool`. The workers inherit the compiled logp, the model and the System copy-on-write. But CPython's cyclic collector, run in a worker, writes the gc header of every tracked object it inherited, and each page it writes is copied into that worker. So without care each worker gradually took a private copy of most of the parent's Python heap: 0.30 GB per worker against a 0.81 GB parent on `examples/kelt4`, and ~2.5 GB per worker on a 108-parameter, 36k-point transit fit, which capped that fit at 4 workers on a 30 GB machine. `fork_pool` calls `gc.freeze()` just before the fork, so no collection in a child scans those objects (kelt4: 0.01 GB private per worker), and `gc.unfreeze()` right after it in the parent, so the parent's own garbage is still collected; when the parent's collector does touch the old objects it takes ONE copy of its heap, not one per worker. A worker's own evaluation buffers are private either way, and `cores:` remains the lever for those. Measured on that 108-parameter fit with 8 workers: each worker 0.011 GB private (was ~2.4 GB), the whole tree ~2.8 GB PSS. **Measure a pool's memory as PSS (or Private_Dirty), never as summed RSS**: RSS counts every shared page once per process, so summing `ps` RSS over a 9-process tree read 22 GB for that same ~2.8 GB and tripped a memory watchdog. Read `Pss` from `/proc/<pid>/smaps_rollup` for each process and sum those. Fork a pool through `fork_pool`, never `mp.get_context("fork").Pool` directly. Tests: `tests/test_fork_pool_memory.py`.
+
 ## Sync and async share a lot -- and the parity rule for what they share
 
 `ptde.py` and `ptde_async.py` are two loops around one sampler, and the
@@ -348,6 +399,65 @@ parametrized over both samplers and both knobs. So the useful question is never 
 validated" -- it is **"which shared knobs does exactly one of the two
 samplers validate, and which shared buffers does exactly one of them
 manage?"** Ask it of anything `run.py` forwards to both.
+
+## `nthin` thins the PTDE draws IN MEMORY, not only at the save (6.4.7)
+
+`sampler: {nthin: N}` keeps every N-th post-tune draw. For `ptde` and
+`ptde_async` that now happens **in memory**: both loops write only draws
+0, N, 2N, ... (counted from the first post-tune draw; for async, each
+chain's own draws) into the T=1 buffers, at index `draw // N`, so a run
+holds `ceil(draws / N)` draws per chain at its peak. Before review 6.4.7 the
+buffers held EVERY draw and `nthin` acted only in `run._save_sampled_trace`:
+measured on spectroscopic fits (`n_temps 1`, `draws 100000`, `nthin 10`,
+~32-52 free parameters) the resident size grew ~190 kB per draw, and four
+such fits were killed at 19-24 GB on a 30 GB machine, one in the wrap-up
+after it had finished every draw. `store_hot_chains` (the hot rungs' own
+thinning) and `rung_thin_factor` (hot-rung proposals) never touched the T=1
+storage.
+
+What follows from storing thinned draws, and is deliberate:
+
+- **The saved trace is unchanged.** The draws kept are the ones save-time
+  `sel(draw=slice(None, None, N))` kept, and the proposal path never reads
+  the buffers, so for the same seed the saved values, `lp` and `draw`
+  coordinate are identical (pinned at `cores=1` for both samplers). The
+  trace's `draw` coordinate carries the TRUE draw numbers 0, N, 2N, ...
+  (`_common.assemble_inference_data`), exactly as `sel` left them, so the
+  trace plots in `run.py` keep plotting against the sampler's real draw
+  count. `nthin: 1` is bit-identical to before, early stop and hot group
+  included.
+- **The save thins each group once.** The PTDE trace is stamped
+  `posterior.attrs["nthin_in_memory"]` (`_common.NTHIN_IN_MEMORY_ATTR`),
+  covering `posterior` and `sample_stats` (`IN_MEMORY_THINNED_GROUPS`).
+  `_save_sampled_trace` thins only the groups a marked trace did not thin
+  -- the hot-rung group, which the save thinned before and still does --
+  and thins an UNMARKED trace whole. NUTS, numpyro, blackjax, nutpie and
+  demc return no marker and are thinned at the save as before. The rule is
+  keyed on what the trace says, not on the method name.
+  `posterior.attrs["nthin"]` is still written by the save, as
+  `outputs.modes` reads it.
+- **The convergence checks count STORED draws.** The early-stop test runs
+  on the thinned buffers, so the check schedule (100, 111, 123, ...) is in
+  stored draws: with `nthin: 10` the first check is at 1000 sampler draws.
+  Thinning a DE chain, whose autocorrelation spans many draws, lowers its
+  ESS only slightly (the ESS per STORED draw goes up), and `min_ess` now
+  means the ESS of the trace that will be saved -- which is what was always
+  reported.  A run may therefore stop a little later than it would have. The log line names both counts when
+  `nthin > 1`.
+- **The GUI progress payload's `n_draws` is in stored draws**, because the
+  snapshot writer (`gui/status.py`) slices the live buffers with it. It is
+  therefore the size of the trace that will be saved, not the step count.
+- **A value below 1 raises** (`run.py` for every method,
+  `_common.validate_nthin` inside both samplers). It used to mean "no
+  thinning".
+
+The 6.4.6 rule applies: the arms are
+`tests/test_ptde.py::test_both_samplers_store_only_every_nthin_th_draw`,
+`::test_in_memory_thinning_keeps_the_draws_save_thinning_kept` and
+`::test_convergence_checks_count_stored_draws`, each parametrized over
+`ptde_sample` and `ptde_async_sample`; the save side is
+`tests/test_save_thinning.py`.
+
 ## `de_partner_snapshot`: async takes DE partners from an archive, not from
 ## whatever is visible
 
@@ -569,14 +679,24 @@ once every seed has stopped, each interval logs "every seed has stopped;
 draining N in-flight evaluation(s), the oldest running T", and says whether
 an `eval_timeout` will end the wait.
 
+**And so do the wrap-up's per-draw evaluations (review 2.6.44).** `lp`
+from the model, the V_c/V_e branch weights, the evidence bridge and the
+hot-chain midpoint test all take `cores` and `eval_timeout` from `run.py`;
+the first three through `_common.map_draws` (ranges of draws sized to the
+pool, one draw per task for a model slower than `DRAW_TASK_TARGET_S`, a
+timed-out range re-run one draw per task), the last through
+`StartEvaluator`.  Details and what a lost draw becomes are in `run.md`,
+"The per-draw wrap-up evaluations run below one task per chain".
+
 **The config-vocabulary ruling this needed (2.3.6's partition).** The key
 stays in `run.METHOD_ONLY_SAMPLER_KEYS` as a PTDE-family key, because that is
 still true of the SAMPLER: nuts/demc/nested evaluate logp in-process or
 through their own machinery and cannot time a call out. But the polish and
 the probe now read it under every method, so the warning a non-PTDE user gets
 is narrowed through `run.METHOD_ONLY_KEYS_HONORED_ELSEWHERE`: "IGNORED by the
-sampler ... but the seed polish's DE engine and the startup whitening probe
-still bound every logp call by it, so it is not inert." Saying "IGNORED ...
+sampler ... but the seed polish's DE engine, the startup whitening probe
+and the wrap-up's per-draw evaluations ... still bound every logp call by it,
+so it is not inert." Saying "IGNORED ...
 Remove it" there would be the 2.3.6 lie in reverse.
 
 **Setting it.** `eval_timeout` is per CALL, so on a minutes-per-logp model
@@ -834,6 +954,45 @@ would have thrown it away at every chunk boundary. scipy's own `maxiter` /
 `tests/test_polish.py::test_both_real_engines_report_every_step_to_one_shared_monitor`
 fails if either engine stops reporting -- e.g. a private L-BFGS loop with its
 own `maxiter` comes back.
+
+**The round boundary is checked, not assumed.** Adopting the polished
+points, re-centering, re-whitening and re-deriving the seeds is a
+reparameterization, so round r+1 must start every seed at the lp round r
+reported. `polish._check_round_boundary` holds it to that: the only terms
+allowed to move are the soft-bound barriers (`low_bound.*`/`up_bound.*`),
+whose steepness the probe re-measures (`whitening.md`). Anything else moving
+RAISES, naming the seed -- a parameter that did not round-trip through
+`apply_polished_starts -> get_raw_starts` is a bookkeeping bug, and polishing
+on from the wrong point would hide it. A barrier moving by more than
+`polish_tol_nats(D)` is WARNED, naming the bound: the polished start lies
+outside it, the preliminary barrier was soft enough for the polish to cross
+it, and the measured one (one posterior sigma wide, ~440 nats per sigma of
+violation) costs the next round its budget climbing back. The case that
+motivated it: a 43-parameter binary-lens fit whose flux-format light
+curve had a baseline flux ~3700 in its own units, against the f_source and
+f_blend upper bounds of 1000 that defaults.yaml then carried (removed since,
+review 1.6.18). Round 1 left seed 6 at lp +31109; every seed started round 2
+291441 nats lower (seed 6 at -255695), all of it in those two barriers, and
+nothing said so. The summary's `boundary_dlps` records each boundary's
+per-seed lp change. Tests: `tests/test_polish_round_boundary.py`.
+
+**Seeds k > 0 carry their logit coordinate across, not just the physical
+value.** `apply_polished_starts` writes a polished seed k > 0 back into
+`config_manager.seed_resolved` as physical values, and `get_raw_starts`
+re-derives its raw start from them through `Parameter.raw_from_initval`.
+Near a wall that inverse is not exact: it nudges q inward to `q_floor`
+(right for a start the engine or a user supplied, which may sit ON a bound),
+and recovering q = (v - lower)/span from the physical value loses digits. A
+polished seed whose element the optimizer drove within `q_floor` of a bound
+therefore came back several nats away, per element -- KMT-2019-BLG-0253's
+seed 1 failed its round-4 boundary by +30 nats this way, with the red-clump
+[Fe/H] on its bound. So `apply_polished_starts` also records each logit
+element's lq (`Parameter.logits_from_raw`, unchanged by re-centering and
+re-whitening), and `get_raw_starts` passes it to `raw_from_initval` as
+`exact_logits`. It is used only while `seed_resolved` still holds the
+physical value it was stored with; anything else rewrote a polished seed,
+and that raises. Seed 0 never needed this: its raw start is written
+directly into `raw_initval`.
 
 **Why 400 steps for L-BFGS too.** Measured on ob140939's round 1 (preliminary
 whitening, threshold 8.5 nats): windows of 10 / 25 / 50 / 100 iterations fire

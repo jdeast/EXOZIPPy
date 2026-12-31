@@ -1,9 +1,12 @@
 # HD 80606 b from the TESS transit alone: hd80606.yaml without the RVs.
 # The transit-only defaults turn on by themselves: the orbit samples V_c/V_e
-# and the transit chord (fitvcve, fitchord; Eastman 2024), and the planet
-# samples log_q with the Chen & Kipping (2017) mass-radius relation supplying
-# the mass.  One transit of an e ~ 0.93 orbit, with the star from MIST + SED,
-# is the hardest case that parameterization is meant for.  A single transit
+# and the transit chord (fitvcve, fitchord; Eastman 2024).  The planet mass
+# is pinned at the published value (fitlogq: false here, sigma: 0 in the
+# params file): left to the Chen & Kipping (2017) relation, which is flat at
+# ~1 R_J, it would not mix, and the transit barely depends on it (it enters
+# a/R* only through M_P/M_* ~ 0.004).  One transit of an e ~ 0.93
+# orbit, with the star from MIST + SED, is the hardest case that
+# parameterization is meant for.  A single transit
 # cannot measure the period, so the params file puts the published one on it
 # as a prior; with the period and the stellar density known, the duration
 # measures V_c/V_e (the photo-eccentric effect).  cos i is not pinned.
@@ -24,6 +27,7 @@ sed:
 
 planet:
   - name: "b"
+    fitlogq: false
 
 orbit:
   - name: "b"

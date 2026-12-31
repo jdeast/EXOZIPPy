@@ -9,7 +9,7 @@
 #   103  av 2.33, Rs 1.147, W149s 19.64, q 2.8e-4 -- the best-measured
 #        source in the static list; if R/truth fails here it is not SNR.
 #   069  av 9.01 (194's prior EXACTLY), Rs 0.531, W149s 24.32 -- the
-#        high-extinction replicate, so the C29 anchor has two events.
+#        high-extinction replicate, so the C7.1 anchor has two events.
 # Tasks 1-3 are the completed keepers; 4-6 are the new ones.
 152
 194

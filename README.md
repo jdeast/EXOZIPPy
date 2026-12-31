@@ -117,6 +117,46 @@ modeling section with its citations.
 Open them with any PDF viewer, e.g. `xdg-open` on Linux, `open` on macOS, or
 `explorer.exe .` under WSL2 to browse the directory in Windows File Explorer.
 
+**Optional: LaTeX, only if you want the compiled `_paper.pdf`.** Everything
+else works without it. If `pdflatex` is not on your `PATH`, the fit prints a
+warning and still writes `_paper.tex` (with the AASTeX class, bibliography
+style and `references.bib` beside it), so you can compile it later. Any TeX
+Live works -- AASTeX itself is not needed -- as long as it has these packages:
+`amsmath amssymb amsfonts latexsym array epsf graphicx hyperref ifthen lineno
+longtable natbib rotating textcase times ulem url xcolor`.
+
+On **Linux** (including WSL2 -- install inside WSL, not on the Windows side):
+
+```bash
+sudo apt install texlive-latex-extra texlive-fonts-recommended texlive-plain-generic
+```
+
+On **macOS**, either the full MacTeX (about 5 GB, nothing else needed):
+
+```bash
+brew install --cask mactex-no-gui
+```
+
+or the small BasicTeX plus the packages it lacks:
+
+```bash
+brew install --cask basictex
+sudo tlmgr update --self
+sudo tlmgr install lineno ulem textcase natbib rotating psnfss epsf
+```
+
+then open a new terminal so `/Library/TeX/texbin` is on your `PATH`. To
+check either platform, every name here should print a path:
+
+```bash
+which pdflatex bibtex
+kpsewhich lineno.sty ulem.sty textcase.sty natbib.sty times.sty rotating.sty
+```
+
+To compile a draft by hand, in `fitresults/`:
+`pdflatex X_paper && bibtex X_paper && pdflatex X_paper && pdflatex X_paper`
+(with `X` the prefix, e.g. `HAT-P-3b`).
+
 ### Step 4 -- Fit your own system
 
 Most example directories (`examples/*/`) have a `README.md` explaining what
@@ -169,9 +209,76 @@ and use it as a template. Generically:
 
 ### Step 5 -- Helper commands for Step 4
 
-EXOZIPPy installs three commands that do much of items 1-3 of Step 4 for you. Run each
+EXOZIPPy installs commands that do much of items 1-3 of Step 4 for you. Run each
 from the directory the fit will live in (e.g. `~/modeling/toi1234`); `--help`
 lists each one's options.
+
+**Everything at once, for a named system:**
+
+```bash
+exozippy-prepplanet TOI-1234 -p ~/modeling/toi1234
+```
+
+This runs `exozippy-mkticsed` and `exozippy-getdata` (below) for the star,
+fetches its Gaia DR4 epoch astrometry, epoch radial velocities and epoch
+photometry, writes starting values (never priors) from the ExoFOP TOI table
+(period, transit time, R_P/R_* from the depth) and the Gaia DR4
+non-single-star orbit (period, e and omega, K, T_P, and the inclination and
+node where the orbit has them) into a marked block of
+`toi1234.params.yaml`, and writes a starter fit `toi1234.yaml` that fits the
+light curves, the SED and -- by default from DR4 on -- the Gaia DR4 epoch
+astrometry and epoch RVs jointly. The proper-motion start is Gaia DR4's,
+and the Gaia RV instrument's offset starts at the DR4 systemic velocity:
+Gaia's RV zero point is calibrated on RV standards, so it is the absolute
+reference and other RV instruments are offsets from it. A companion that is
+a star (double-lined, or above 0.08 Msun) is written as a star on a
+Keplerian orbit. The Gaia G epoch photometry joins the fit when it covers a
+predicted transit. A neighbour within 2 arcsec that would pull the Gaia RVs
+by more than their errors (`exozippy.utilities.rvsblend`) keeps them out.
+The DR4 parallax and G/BP/RP are written commented out, pending review of
+the DR4 papers and filter curves; Gaia DR3's stay active. It always checks
+the Roman footprint too (`exozippy-getroman`, below; `--no-roman` skips it). It can be re-run: existing files are kept (`--overwrite` refetches),
+and only its own block of the params file is rewritten. It ends with a list
+of what it got and what it could not get. The Gaia archive's anonymous queue
+is shared by everyone and fills up; with an archive account, put your user
+name and password on two lines of `~/.credentials/gaia.txt` (`chmod 600` it) and
+the commands log in (`--gaia-credentials <file>` names another file).
+
+**Roman WFI photometry of one position, as SED rows:**
+
+```bash
+exozippy-getroman --ra 267.88258 --dec -29.56547 \
+    --sed event.sed.yaml --phot-type Source,Lens
+```
+
+Where the star is in **The Roman GBTDS Commissioning Catalog** (Terry et al.
+2026, [arXiv:2612.19240](https://arxiv.org/abs/2612.19240), data
+[Zenodo 24993197](https://zenodo.org/records/24993197): PSF photometry of the
+Galactic Bulge Time Domain Survey commissioning fields, eight filters), the
+rows come from it; it is the catalog the community uses. The default error,
+0.05 mag (`--gbtds-err`), is the paper's 0.04 mag floor on the absolute
+calibration combined with a star's ~0.03 mag scatter from visit to visit;
+F146, measured with one PSF for all colors, gets 0.06. The 6 GB file is never downloaded: rows are
+sorted by magnitude, so getroman predicts the star's magnitude from the MAST
+catalogs (or `--mag-guess F146=17.7`) and reads only the parts of the file
+near it (~20-100 MB). Elsewhere, and with `--source mast`, the rows come from
+the MAST pipeline catalogs as follows.
+
+Searches the MAST Roman archive (public since the 2026-12-08 commissioning
+release), downloads the pipeline's Level-4 skycell catalogs that cover the
+position, and writes one AB row per WFI filter into its own block of the SED
+file. Each catalog is first compared star by star with the filter's
+best-seeing catalog, so an out-of-focus coadd (the 2026-09-15 visit is 1-2
+mag off) is dropped. Each visit is then put on the reference's zero point,
+and the visits' zero-point spread enters the error. Rows whose star is
+flagged or has a catalog neighbor within 0.4" are written commented out,
+with the reason. These are prompt products: a neighbor inside the PSF is
+never flagged, so check the star against high-resolution imaging before
+relying on a lens flux at the 0.1-mag level. `--phot-type` names the stars
+inside the PSF; that attribution is yours to make.
+Give the SOURCE position, not an alert coordinate. The match is purely
+positional, and alert coordinates are often a neighboring catalog star: for
+OGLE-2017-BLG-1434 the alert coordinate is 0.5" from the source.
 
 **Download TESS/Kepler/K2 light curves** (Roman data are planned):
 
@@ -189,6 +296,7 @@ The same command fetches **epoch astrometry** for a joint Hipparcos + Gaia fit
 exozippy-getdata "HIP 64426" --hipparcos-iad          # HIP64426.Hipparcos.astrom
 exozippy-getdata "HIP 64426" --gaia-epoch-astrometry  # Gaia DR4 (from 2026-12-02)
 exozippy-getdata "HIP 64426" --gaia-epoch-astrometry --gaia-prerelease
+exozippy-getdata TOI-1234 --gaia-dr4   # DR4 epoch astrometry, RVs, photometry
 ```
 
 `--hipparcos-iad` reconstructs the Hipparcos 1997 Intermediate Astrometric
@@ -196,8 +304,13 @@ Data into a `mode: gaia` astrometry file and prints the config entry it needs
 (`reference_point:`; the frame tie `fithipframe` is on by default when Gaia data are in the fit); `--gaia-epoch-astrometry` writes the
 Gaia DR4 epoch-astrometry table as the archive delivers it, for `data_format:
 gaia_epoch` (before DR4 is public the archive refuses, and `--gaia-prerelease`
-uses the June 2026 pre-release of twelve sources instead).  Asking for
-astrometry skips the light curves unless `--lightcurves` is given too.
+uses the June 2026 pre-release of twelve sources instead).
+`--gaia-epoch-rv` writes the valid Gaia DR4 single-lined epoch RVs as an RV
+file of their own instrument (times in BJD_TCB: `time_scale: tcb`), and for
+a double-lined source one file per component (`..._GaiaRVS_1.rv`,
+`..._GaiaRVS_2.rv`); `--gaia-epoch-photometry` keeps the DR4 G/BP/RP epoch
+photometry and writes each band as a normalized light curve. Asking for astrometry or a DR4 product skips the light
+curves unless `--lightcurves` is given too.
 
 **Build an SED file and a starting params file** from the all-sky catalogs
 (broadband photometry, parallax, extinction, and starting stellar values),

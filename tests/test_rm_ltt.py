@@ -38,7 +38,13 @@ def _write_two_row_rv(path):
 
 
 def _rm_wiring_config(rv_file, light_travel_time=None):
-    entry = {"name": "TRES", "file": rv_file, "rm": "b", "rm_band": "TESS"}
+    entry = {
+        "name": "TRES",
+        "file": rv_file,
+        "rm": "b",
+        "rm_band": "TESS",
+        "resolution": 44000,
+    }
     if light_travel_time is not None:
         entry["light_travel_time"] = light_travel_time
     return {

@@ -1,0 +1,23 @@
+# Relative astrometry of the KELT-4 B+C photocenter IN THE NIRC2 Ks BAND with
+# respect to KELT-4A (PA East of North).  Wired into kelt4.yaml as
+# astrometryinstrument 'ABC_Ks' (mode: rel, orbit: A-BC, sep_unit: mas,
+# band: Ks): the model is the companion group (B+C) relative to the primary
+# group (A+b), with the nested BC photocenter weighted by the SED's Ks fluxes.
+#
+# Columns: time[BJD_TDB]  sep[mas]  err_sep[mas]  pa[deg]  err_pa[deg]
+#
+# Our own reduction of the raw Keck/NIRC2 narrow-camera frames in the Keck
+# Observatory Archive: 2015-12-20 Ks, 12 frames (N2.20151220.55229-55701),
+# PI Knutson, three dither positions.  Uncertainty: standard error of the
+# three per-position means (1.3 mas, 0.025 deg; the frames at one position
+# scatter 5x less), plus the plate-scale (0.004 mas/px) and north-angle
+# (0.020 deg) calibration errors.
+#
+# Method (same fit as KELT-4_B-C.rel.dat, which documents the distortion
+# solution, plate scale, north angle and time conversion): B and C are fit as
+# two scaled, shifted copies of A's own image in the same frame; the
+# photocenter is the flux-weighted mean of the fitted B and C positions,
+# using the fitted fluxes in this band.
+#
+# time[BJD_TDB]   sep       err_sep  pa       err_pa
+2457377.14543     1565.39   1.70     29.150   0.035   # 2015.9689 NIRC2 Ks, 12 frames, 3 dither positions

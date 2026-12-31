@@ -253,6 +253,66 @@ star:
     upper: 100.
     init_scale: 0.1
     initval: 0.01
+    expressions:
+      # Under the SED's sight-line dust profile (sed.md, "The sight-line
+      # dust profile"), on every star the SED reads: the profile A(d) at the
+      # star's distance (profile_av, a context node Star.add_parameter
+      # injects) times the star's own scatter about it.
+      from_dust_profile:
+        func_name: "calc_av_from_profile"
+        deps: ["profile_av", "av_frac"]
+  # Declared only under the dust profile: a read star's arcsec-scale
+  # extinction scatter about the sight line's A(d), star.av = A(d) (1 +
+  # av_frac) -- Sale (2012)'s per-star differential term; 0.03 inside JDE's
+  # 0.02-0.05.  THE one spelling of that width is this parameter's sigma
+  # (star.<name>.av_frac: {sigma: 0.05}).  The bounds are validity limits
+  # far outside the Gaussian: -0.9 keeps A_V strictly positive.
+  av_frac:
+    mu: 0.0
+    sigma: 0.03
+    lower: -0.9
+    upper: 10.0
+    initval: 0.0
+    init_scale: 0.03
+    unit: ""
+    internal_unit: ""
+    latex: "\\delta A_V/A_V"
+    description: "Fractional extinction scatter about the sight-line dust profile"
+  # R_V of the dust in front of the star, declared only under sed.fit_rv_dust
+  # (sed.md, "The spectral mode").  Not `rv`: that is the systemic radial
+  # velocity.  DERIVED: the sight line has ONE R_V, sampled as sed.rv_dust,
+  # and every star the SED reads takes it (from_sightline); inactive on a
+  # star whose SED flux nothing reads.  It is a parameter of the star, not
+  # an alias, because PR 3's near/far dust split makes it genuinely per
+  # star ("the R_V of the dust in front of this star").  A prior here would
+  # count one number once per star, so mu/sigma are closed: state it on
+  # sed.rv_dust.  An initval is a start for sed.rv_dust (the engine
+  # relation star.<i>.rv_dust = sed.0.rv_dust carries it at user rank);
+  # the initval below is only the bookkeeping value of an inactive element.
+  rv_dust:
+    unit: ""
+    internal_unit: ""
+    latex: "R_V"
+    description: "Total-to-selective extinction ratio of the dust in front of the star"
+    initval: 3.1
+    # Not a table row while R_V is one number per sight line (it would
+    # repeat sed.rv_dust once per star); PR 3's near/far split makes it a
+    # per-star result and turns the row on (review 8.9.8, pending JDE).
+    print_to_table: false
+    structural_prior: true
+    structural_remedy: "state the sight line's R_V on sed.rv_dust (one sight line, one R_V; sed.md, \"The spectral mode\")"
+    expressions:
+      from_sightline:
+        # sightline_rv_dust is a context node Star.add_parameter injects:
+        # sed.rv_dust broadcast to one entry per star (aligned).
+        func_name: "calc_rv_dust_from_sightline"
+        deps: ["sightline_rv_dust"]
+      # Under the dust profile's near/far split (sed.fit_rv_dust_near): the
+      # R_V mixed in front of the star, 1/R = f/R_near + (1 - f)/R_far.  A
+      # table row then (the manifest turns print_to_table on).
+      from_dust_profile:
+        func_name: "calc_rv_dust_from_profile"
+        deps: ["profile_rv_dust"]
   pm_ra:
     initval: -3.0
     init_scale: 0.05
@@ -292,7 +352,7 @@ star:
       from_mulens_murel:
         func_name: "calc_pm_from_murel"
         deps: [ "star.pm_dec[murel_source_map]", "mulensevent.mu_dec_rel[murel_traj_map]" ]
-  # Proper motion RELATIVE TO SGR A* (mulensing/conventions.md C31): the
+  # Proper motion RELATIVE TO SGR A* (mulensing/conventions.md C8.7): the
   # absolute pm_ra/pm_dec minus Sgr A*'s (Reid & Brunthaler 2020) resolved
   # on the local axes at this star's ra/dec.  Derived and reported; put a
   # mu/sigma HERE for a pm quoted relative to the bulge/red clump/field
@@ -371,8 +431,18 @@ star:
         func_name: "calc_parallax"
         deps: [ "distance" ]
   # Rossiter-McLaughlin broadening parameters (m/s), shared across planets.
-  # Declared only when an rvinstrument enables `rm:`. vmacro=zeta, vbeta=full
-  # Gaussian broadening (Hirano+2011 Eq. 20), vmicro=xi -> Lorentzian gamma.
+  # Declared only when an rvinstrument enables `rm:`. Hirano+2011 local line
+  # profile: Gaussian width beta, Lorentzian width gamma, and radial-tangential
+  # macroturbulence zeta.
+  #   vmacro = zeta.
+  #   vmicro = xi (microturbulence). It enters the GAUSSIAN width,
+  #            beta = sqrt(beta_IP^2 + beta_thermal(teff)^2 + xi^2) (Eq. 20),
+  #            with beta_IP = c / (R 2 sqrt(ln 2)) from the RV file's
+  #            `resolution:` and beta_thermal = sqrt(2 k teff / m_Fe).
+  #   vgamma = Lorentzian (pressure + natural) width, pinned at 1 km/s as in
+  #            Hirano+2011 and allesfast.
+  # Before 2026-12 vmicro was passed to the kernel as gamma and a sampled vbeta
+  # carried no IP/thermal/xi terms; that was wrong and has been removed.
   # (vsini and the projected obliquity lambda are coupled by the
   # sqrt(vsini)cos/sin(lambda) reparameterization, so they live on `orbit`.)
   vmacro:
@@ -384,24 +454,26 @@ star:
     internal_unit: "m/s"
     latex: "\\zeta"
     description: "Macroturbulent Velocity"
-  vbeta:
-    lower: 0.0
-    upper: 50000.0
-    initval: 4000.0
-    init_scale: 1000.0
-    unit: "m/s"
-    internal_unit: "m/s"
-    latex: "\\beta"
-    description: "Gaussian Line Broadening (Hirano+2011 Eq. 20)"
   vmicro:
     lower: 0.0
     upper: 50000.0
     initval: 1000.0
+    sigma: 0.0
     init_scale: 500.0
     unit: "m/s"
     internal_unit: "m/s"
     latex: "\\xi"
-    description: "Microturbulent (Lorentzian) Velocity"
+    description: "Microturbulent Velocity (enters the Gaussian width beta; pinned; give a sigma to fit it)"
+  vgamma:
+    lower: 0.0
+    upper: 50000.0
+    initval: 1000.0
+    sigma: 0.0
+    init_scale: 300.0
+    unit: "m/s"
+    internal_unit: "m/s"
+    latex: "\\gamma_{\\rm L}"
+    description: "Lorentzian Line Broadening (pinned; give a sigma to fit it)"
   # Doppler tomography: Gaussian FWHM of the local (non-rotating) line
   # profile, excluding the instrumental broadening (added from the
   # resolving power R inside the DT model). Declared when a dopptom

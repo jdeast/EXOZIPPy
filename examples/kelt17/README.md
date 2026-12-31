@@ -15,7 +15,8 @@ the same tag safely covers the out-of-transit points that constrain the orbit.
   in-transit RV mean, using the sqrt(vsini)cos/sin(lambda) reparameterization
   (`svcoslam`, `svsinlam`) on `orbit` -- the spin-orbit analog of the
   secosw/sesinw -> ecc/omega idiom. The line-broadening terms
-  (vmacro/vbeta/vmicro) live on `star`.
+  (vmacro/vmicro/vgamma) live on `star`; the Gaussian width is built from
+  the TRES `resolution:`, Teff and vmicro.
 - A finite initial logp, the RM S-curve drawn in the RV panels, and recovery of
   the retrograde spin-orbit angle.
 

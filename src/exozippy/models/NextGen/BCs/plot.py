@@ -1,16 +1,21 @@
-import warnings
+import logging
 
 import numpy as np
-from scipy.interpolate import interpn
+from scipy.interpolate import RegularGridInterpolator, interpn
 
+from exozippy.components.sed.bc_grid import DEFAULT_MODEL_ROOT
 from exozippy.components.sed.plot import Plot
+from exozippy.constants import SIGMA_SB_CGS
+
+logger = logging.getLogger(__name__)
 
 
 class NextGenPlot(Plot):
     ALPHA_GRID_PTS = np.array([0, 0.2, -0.2, 0.4, 0.6])
+    # spectra-grid axis -> the SED source input (Plot.source_input_draws)
     axis_alias = {
-        "teff": "star.teffsed",
-        "feh": "star.feh",
+        "teff": "teffsed",
+        "feh": "feh",
     }
 
     def __init__(self, system, draws):
@@ -39,7 +44,7 @@ class NextGenPlot(Plot):
         Created Class Attributes
         -------
             self.logg_vals_draws     :  np.ndarray, shape (ndraws, nstars)
-            self.mag_pred_draws      :  np.ndarray, shape (ndraws, nstars, nfilters)
+            self.mag_pred_draws      :  np.ndarray, shape (ndraws, nstars, n_row_columns)
             self.combined_pred_draws :  np.ndarray, shape (ndraws, nfilters)
         """
         # grab compiled functions
@@ -52,20 +57,12 @@ class NextGenPlot(Plot):
         )
 
         logg_vals_draws = np.zeros((self.ndraws, self.nstars))
-        mag_pred_draws = np.zeros((self.ndraws, self.nstars, self.nfilters))
+        mag_pred_draws = np.zeros(
+            (self.ndraws, self.nstars, self.n_row_columns)
+        )
         combined_pred_draws = np.zeros((self.ndraws, self.nfilters))
 
-        for d, draw in enumerate(self.draws):
-            params = [
-                (
-                    float(np.squeeze(np.asarray(draw.get(p.label, p.initval))))
-                    if getattr(p.value, "ndim", 0) == 0
-                    else np.atleast_1d(draw.get(p.label, p.initval)).astype(
-                        np.float64
-                    )
-                )
-                for p in self.system.plot_params
-            ]
+        for d, params in enumerate(self._plot_param_values()):
             mag_pred_draws[d] = mag_compiled(*params)
             logg_vals_draws[d] = logg_compiled(*params)
             if combined_compiled is not None:
@@ -74,23 +71,42 @@ class NextGenPlot(Plot):
         self.logg_vals_draws = logg_vals_draws
         self.mag_pred_draws = mag_pred_draws
         self.combined_pred_draws = combined_pred_draws
+        self._calc_source_inputs()
 
-    def _warn_if_off_grid(self, nstar, axis_names, points, eval_point):
-        """Say so when a draw is being extrapolated off the spectra grid.
+    def _warn_if_off_grid(
+        self, nstar, axis_names, points, eval_point, off_grid
+    ):
+        """Record a draw that is being extrapolated off the spectra grid.
 
         The extrapolation itself is the deliberate choice (see the call
         site); what would be wrong is doing it silently, since the drawn
         spectrum is then no longer a model spectrum the grid contains.
+        Each draw is logged at DEBUG and counted in ``off_grid`` (keyed by
+        star and axis); `_log_off_grid` then warns ONCE for the figure.
         """
         for axis, axis_pts, value in zip(axis_names, points, eval_point):
             lo, hi = float(np.min(axis_pts)), float(np.max(axis_pts))
             if value < lo or value > hi:
-                warnings.warn(
+                logger.debug(
                     f"{self.sedmodel}: star {nstar} has {axis}={value:g}, "
-                    f"outside the bracketing spectra cell [{lo:g}, {hi:g}]. "
-                    "The plotted spectrum is linearly extrapolated there "
-                    "and is not a model spectrum the grid contains."
+                    f"outside the bracketing spectra cell [{lo:g}, {hi:g}]."
                 )
+                off_grid[(nstar, axis)] = off_grid.get((nstar, axis), 0) + 1
+
+    def _log_off_grid(self, off_grid):
+        """One WARNING naming every star and axis a plotted draw left the
+        spectra grid on (docs/logging.md, "logged ONCE")."""
+        if not off_grid:
+            return
+        where = ", ".join(
+            f"star {nstar} {axis} ({n} of {self.ndraws} draws)"
+            for (nstar, axis), n in sorted(off_grid.items())
+        )
+        logger.warning(
+            f"{self.sedmodel} SED plot: {where} outside the model spectra "
+            "grid; those plotted spectra are linearly extrapolated, not "
+            "model spectra the grid contains."
+        )
 
     def _interp_spectra(self):
         """
@@ -106,14 +122,17 @@ class NextGenPlot(Plot):
             (self.ndraws, self.nstars, len(self.df_wave))
         )
 
-        for d, draw in enumerate(self.draws):
+        off_grid = {}
+        for d in range(self.ndraws):
             pt_dict = {}
             for col in self.df_spec.columns:
                 if col in self.grid_axes:
                     if col == "logg":
                         pt_dict[col] = self.logg_vals_draws[d]
                     else:
-                        pt_dict[col] = draw[self.axis_alias[col]]
+                        pt_dict[col] = self.source_input_draws[d][
+                            self.axis_alias[col]
+                        ]
 
             nearPts = self._findNearestGridPoints(pt_dict, self.df_spec)
 
@@ -185,7 +204,7 @@ class NextGenPlot(Plot):
                 )
                 eval_point = np.array([pt_dict[ax][nstar] for ax in pt_dict])
                 self._warn_if_off_grid(
-                    nstar, list(pt_dict), points, eval_point
+                    nstar, list(pt_dict), points, eval_point, off_grid
                 )
                 # bounds_error=False + fill_value=None -> linear
                 # EXTRAPOLATION off the bracketing cell, deliberately, and
@@ -205,6 +224,59 @@ class NextGenPlot(Plot):
                     fill_value=None,
                 )
 
+            # Rescale to the BCs' normalization (review 8.9.13): a BC
+            # divides the band flux by the spectrum's OWN F_bol, so a star
+            # of radius R emits sigma Teff^4 F_lambda / F_bol at its
+            # surface, not F_lambda (an outer-radius flux).  F_bol is READ
+            # from the published per-node table and interpolated in log10
+            # as the spectral BCs do, never integrated here.
+            teff_d = np.atleast_1d(pt_dict["teff"]).astype(float)
+            log_fbol = self._log_fbol_interp()(
+                np.column_stack(
+                    [
+                        teff_d,
+                        np.atleast_1d(pt_dict["logg"]).astype(float),
+                        np.atleast_1d(pt_dict["feh"]).astype(float),
+                    ]
+                )
+            )
+            interp_flux *= (SIGMA_SB_CGS * teff_d**4 / 10.0**log_fbol)[:, None]
+
             model_spectrum_flux_draws[d, :] = interp_flux
 
+        self._log_off_grid(off_grid)
         self.model_spectrum_flux_draws = model_spectrum_flux_draws
+
+    def _log_fbol_interp(self):
+        """Trilinear interpolator of log10 F_bol over (teff, logg, feh),
+        from the per-node table published with the BC tables
+        (``bc_tables.ensure_fbol_table``); linear extrapolation off the
+        grid, as the spectra above."""
+        if getattr(self, "_log_fbol_rgi", None) is None:
+            from exozippy.models.NextGen.bc_tables import (
+                ensure_fbol_table,
+                read_fbol_grid,
+            )
+            from exozippy.models.NextGen.generate_NextGen_BC_Tables import (
+                read_grid_yaml,
+            )
+
+            # The root the spectra came from: _load_spectra_data falls back
+            # to the packaged NextGen spectra when the configured root has
+            # none, and _load_model_grid_yaml follows it.
+            root = (
+                self.model_root
+                if self._grid_yaml_path().is_file()
+                else DEFAULT_MODEL_ROOT
+            )
+            axes = read_grid_yaml(root)
+            axes = {
+                k: np.asarray(axes[k], float) for k in ("teff", "logg", "feh")
+            }
+            self._log_fbol_rgi = RegularGridInterpolator(
+                (axes["teff"], axes["logg"], axes["feh"]),
+                read_fbol_grid(ensure_fbol_table(root), axes),
+                bounds_error=False,
+                fill_value=None,
+            )
+        return self._log_fbol_rgi

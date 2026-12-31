@@ -1,6 +1,6 @@
 """star.pm_ra_sgra / pm_dec_sgra: the proper motion relative to Sgr A*.
 
-mulensing/conventions.md C31.  star.pm_ra/pm_dec are ABSOLUTE (ICRS,
+mulensing/conventions.md C8.7.  star.pm_ra/pm_dec are ABSOLUTE (ICRS,
 heliocentric) proper motions.  OGLE/KMT relative astrometry quotes a source
 proper motion relative to the field (bulge/red-clump) mean, so a prior from
 such a paper is written on the derived pm_*_sgra -- the absolute pm minus
@@ -89,7 +89,7 @@ def test_rotation_matches_astropy(ra_deg, dec_deg):
 
 
 def test_ob140939_field_value():
-    """The number the C31 text and the example comment quote."""
+    """The number the C8.7 text and the example comment quote."""
     e, n = sgra_pm_equatorial(
         np.radians(OB140939_RA), np.radians(OB140939_DEC), xp=np
     )

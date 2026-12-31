@@ -24,7 +24,10 @@ m_total = sp.symbols(
 bigomega, xbigomega, ybigomega = sp.symbols(
     "bigomega xbigomega ybigomega", real=True
 )
-vcve, xomega, yomega = sp.symbols("vcve xomega yomega", real=True)
+vcve = sp.symbols("vcve", real=True)
+vcvephi, xvcvephi, yvcvephi = sp.symbols(
+    "vcvephi xvcvephi yvcvephi", real=True
+)
 
 comp_key = "orbit"
 
@@ -51,6 +54,11 @@ def get_symbol_map(config, system_config):
         # from it (Orbit.tc_epoch); seeded by a stage-3 hint and in no
         # relation, but mapped so each orbit has its own leaf symbol.
         "tc_sampled": "tc_sampled",
+        # The transit time and its sampled-epoch twin (`fittt`), mapped for
+        # the same reason: a stage-3 hint seeds them, and an unmapped name
+        # would be one leaf symbol shared by every orbit.
+        "tt": "tt",
+        "tt_sampled": "tt_sampled",
         # `tp` appears in no relation -- sympy hangs on the Kepler equation,
         # which is exactly why the tc solver below is a one-way channel -- but
         # it MUST be mapped anyway (review 8.1.1).  A mapped path becomes a
@@ -73,8 +81,9 @@ def get_symbol_map(config, system_config):
         # a radius ratio, and get_symbol_map sees one component's config).
         "chord": "chord",
         "vcve": "vcve",
-        "xomega": "xomega",
-        "yomega": "yomega",
+        "vcvephi": "vcvephi",
+        "xvcvephi": "xvcvephi",
+        "yvcvephi": "yvcvephi",
         # Kepler's-third-law symbols.  These MUST be mapped: an unmapped
         # symbol instantiates as one bare symbol shared by every orbit,
         # letting the relaxation engine equate different orbits' physics
@@ -108,17 +117,44 @@ RELATIONS = [
     # ybigomega have N(0,1) priors, giving a uniform marginal on bigomega.
     sp.Eq(xbigomega, sp.cos(bigomega)),
     sp.Eq(ybigomega, sp.sin(bigomega)),
-    # V_c/V_e (Eastman 2024 eq 4) and its omega direction vector.  The bridge
-    # is what lets ONE params file drive either parameterization: a user's
-    # ecc/omega seeds give a V_c/V_e start (and the direction vector), and a
-    # V_c/V_e seed back-solves an eccentricity.  Written in the forward
-    # direction because that one is single-valued; the inverse has two roots
-    # (physics.calc_ecc_from_vcve and its _lo twin), and sympy is free to pick
-    # either when it solves this for ecc -- which is exactly as good as the
-    # engine needs, since a start value only has to be a valid solution.
+    # V_c/V_e (Eastman 2024 eq 4).  The bridge is what lets ONE params file
+    # drive either parameterization: a user's ecc/omega seeds give a V_c/V_e
+    # start.  Written in the forward direction because that one is
+    # single-valued; (ecc, omega) from V_c/V_e goes through vcvephi below.
     sp.Eq(vcve * (1 + ecc * sp.sin(omega)), sp.sqrt(1 - ecc**2)),
-    sp.Eq(xomega, sp.cos(omega)),
-    sp.Eq(yomega, sp.sin(omega)),
+    # The angle around the V_c/V_e ellipse (physics.py, "V_c/V_e and the
+    # angle around its ellipse"): seeded from a user's ecc/omega and the
+    # V_c/V_e they imply, by inverting x = cos(phi)/sqrt(1 + v^2),
+    # y = (sin(phi) - v^2)/(1 + v^2); and its direction latents from it.
+    sp.Eq(
+        vcvephi,
+        sp.atan2(
+            ecc * sp.sin(omega) * (1 + vcve**2) + vcve**2,
+            ecc * sp.cos(omega) * sp.sqrt(1 + vcve**2),
+        ),
+    ),
+    # ...and the forward direction, (V_c/V_e, phi) -> (ecc, omega), which is
+    # what lets a user's ecc/omega -- DERIVED on a V_c/V_e orbit -- be
+    # honored: the engine keeps a user value on a derived element only by
+    # solving back through relations that derive it from the sampled ones
+    # (config.md, "Precedence").  Without these two it filled ecc/omega from
+    # the reported sqrt(e) pair's defaults (e = 0.0002) and dropped the seed.
+    sp.Eq(
+        ecc,
+        sp.sqrt(
+            sp.cos(vcvephi) ** 2 / (1 + vcve**2)
+            + (sp.sin(vcvephi) - vcve**2) ** 2 / (1 + vcve**2) ** 2
+        ),
+    ),
+    sp.Eq(
+        omega,
+        sp.atan2(
+            (sp.sin(vcvephi) - vcve**2) / (1 + vcve**2),
+            sp.cos(vcvephi) / sp.sqrt(1 + vcve**2),
+        ),
+    ),
+    sp.Eq(xvcvephi, sp.cos(vcvephi)),
+    sp.Eq(yvcvephi, sp.sin(vcvephi)),
     # (m_total has no closed-form relation here -- it is the sum of the
     # orbit's member-body masses, whose count varies per orbit; the custom
     # solver registered below computes it during relaxation.)
@@ -343,6 +379,43 @@ def register_solvers(config_manager):
 
     config_manager.register_custom_solver(
         "orbit.tc", tc_solver, standalone=True
+    )
+
+    def _tt_solver(source):
+        def solver(resolved, system_config, index):
+            """orbit.tt (or tt_sampled) from the resolved conjunction: the
+            time of minimum projected separation is `tc + (T_T - T_C)` at the
+            resolved e, omega, cos i and P (`physics.tt_minus_tc`, the same
+            function the model evaluates, with xp=np).  One-way and
+            standalone for the reason `tc_solver` is: the offset is a Newton
+            solve sympy cannot invert.  PRECEDENCE_DERIVED_MIXED, so a user's
+            own `tt` seed wins; with none, a `fittt` orbit's derived `tc`
+            starts exactly on the user's seed.  orbit.md, "Sampling the
+            transit time (`fittt`)".
+            """
+
+            def need(path):
+                val = resolved.get(path)
+                if val is None:
+                    raise KeyError(f"Missing {path} for orbit.{index}.tt")
+                return float(val)
+
+            t = need(f"orbit.{index}.{source}")
+            ecc = need(f"orbit.{index}.ecc")
+            omega = need(f"orbit.{index}.omega")
+            cosi = need(f"orbit.{index}.cosi")
+            period = need(f"orbit.{index}.period")
+            return float(
+                t + physics.tt_minus_tc(ecc, omega, cosi, period, xp=np)
+            )
+
+        return solver
+
+    config_manager.register_custom_solver(
+        "orbit.tt", _tt_solver("tc"), standalone=True
+    )
+    config_manager.register_custom_solver(
+        "orbit.tt_sampled", _tt_solver("tc_sampled"), standalone=True
     )
 
     # ------------------------------------------------------------------

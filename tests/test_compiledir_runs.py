@@ -557,7 +557,10 @@ def test_each_recorded_race_signature_is_named_once(tmp_path, message):
         "def test_real():\n    assert 1.0 == 2.0\n"
     )
 
-    # Act
+    # Act -- hermetic like the run above: an inherited PYTEST_ADDOPTS
+    # (say "-n 4", to cap the outer suite's workers) would reach this inner
+    # run, where xdist is disabled, and turn it into a usage error.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     done = subprocess.run(
         [
             sys.executable,
@@ -573,6 +576,7 @@ def test_each_recorded_race_signature_is_named_once(tmp_path, message):
             str(tmp_path),
         ],
         cwd=str(tmp_path),
+        env=env,
         capture_output=True,
         text=True,
         timeout=300,

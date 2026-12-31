@@ -18,6 +18,7 @@ import re
 
 from exozippy.constants import SYMPY_SOLVE_TIMEOUT_S
 from exozippy.linking import extract_links
+from exozippy.logger import first_time
 
 # --- The per-parameter sub-key vocabulary --------------------------------
 #
@@ -60,6 +61,22 @@ STRING_KEYS = ("unit", "latex", "description")
 
 # Reporting switches; whole-parameter, not per element.
 BOOL_KEYS = ("print_to_table", "debug_print")
+
+# A COMPONENT's pin (sigma 0 through the "overrides" channel or
+# add_override) yields to a user who asks to fit the element, one rule for
+# every component so no log message has to teach a special spelling (#687).
+# A stated sigma (a number, or null for none) always replaced the pin, being
+# assigned over it.  These three, which never could, lift it too -- but only
+# when the entry names THE ELEMENT (index or name form, or the 2-part form of
+# a one-element parameter): a broadcast bound is the everyday "keep every
+# star in this range", and must not wake the elements a component pinned
+# for a reason (a microlensing source's logmass, an unmodeled star's track).
+PIN_LIFTING_FIELDS = ("mu", "lower", "upper")
+
+# The fields where YAML `null` is a statement: no prior at all, whatever the
+# layers below say.  On any other numeric field a null states nothing, and
+# ConfigManager warns that it is ignored.
+NULLABLE_FIELDS = ("mu", "sigma")
 
 # What justifies an entry's prior (e.g. the catalog a Gaia parallax came
 # from); per element.  Each item is a references.bib key, rendered as a
@@ -273,6 +290,33 @@ def _sigma_is_zero(value):
         return float(value) == 0.0
     except (TypeError, ValueError):
         return False
+
+
+def _reject_retired_vbeta(user_params):
+    """Raise, with the migration, on the retired ``star.vbeta`` parameter.
+
+    The RM Gaussian width used to be sampled as ``star.vbeta``; it is now
+    derived per RV file (``components/rm.py:hirano_beta``). An unknown path
+    in a params file is otherwise ignored with only a generic warning, so an
+    old ``star.A.vbeta`` pin would silently stop doing anything (same
+    argument as ``_reject_renamed_arsun``). Only the fields that can hold a
+    link expression (``linking.LINKABLE_FIELDS``) are searched, so free text
+    such as a ``citation:`` may mention vbeta.
+    """
+    from .components.rm import RM_BETA_MIGRATION
+    from .linking import LINKABLE_FIELDS
+
+    for key, spec in (user_params or {}).items():
+        if str(key) == "vbeta" or str(key).endswith(".vbeta"):
+            raise ValueError(f"'{key}': {RM_BETA_MIGRATION}")
+        if isinstance(spec, dict):
+            for field in LINKABLE_FIELDS:
+                value = spec.get(field)
+                if isinstance(value, str) and "vbeta" in value:
+                    raise ValueError(
+                        f"'{key}.{field}' links to '{value}': "
+                        f"{RM_BETA_MIGRATION}"
+                    )
 
 
 def _reject_renamed_arsun(user_params):
@@ -532,6 +576,25 @@ def user_entry(user_params, key):
     return require_entry(key, user_params.get(key))
 
 
+def user_start_value(user_params, key):
+    """The start `key`'s user entry states, in the USER's unit, or None.
+
+    ``initval``, else the prior center ``mu`` -- the rule ``resolve()`` and
+    ``finalize_user_params`` start the parameter by.  A per-seed list gives
+    its seed-0 element.
+    """
+    entry = user_entry(user_params, key)
+    if entry is None:
+        return None
+    for field in ("initval", "mu"):
+        val = entry.get(field)
+        if isinstance(val, (list, tuple)):
+            val = val[0] if val else None
+        if val is not None:
+            return val
+    return None
+
+
 def require_entry(key, entry):
     """``entry`` itself if it is a field dict or None; TypeError otherwise.
 
@@ -624,7 +687,7 @@ def validate_sigma_has_center(user_params, links=None, source=None):
 # defaults.yaml-only declaration that a parameter's prior is STRUCTURAL --
 # part of the parameterization, not a statement a user may replace (review
 # 2.2.21, JDE 2026-09-30).  `structural_prior: true` closes these fields to
-# the params file.  The N(0, 1) on a direction latent (orbit xomega/yomega and
+# the params file.  The N(0, 1) on a direction latent (orbit xvcvephi/yvcvephi and
 # xbigomega/ybigomega, lens xalpha/yalpha) is what makes the angle
 # arctan2(y, x) uniform; on mann's non-centered ks_offset it IS the
 # Ks-uncertainty prior.  Re-centering or re-widening it changes the meaning of
@@ -897,13 +960,39 @@ def _declared_instance_names(system_config):
 #   DERIVED_MIXED        reported for a value derived from a mix; the level
 #                        of a standalone solver's answer and of the 3+-body
 #                        lens seeds.
-#   MULENS_SOURCE_DISTANCE / MULENS_LENS_DISTANCE
-#                        the microlensing distance guesses (~8 kpc bulge
-#                        source, ~4 kpc lens).  Both beat the 10 pc
-#                        defaults.yaml backstop and yield to the user; the
-#                        lens yields to the source, so a relative parallax
+#   MULENS_SOURCE        the microlensing SOURCE-side guess of its ~8 kpc
+#                        bulge distance.  Above every LENS-side guess,
+#                        because "in general, we should know the source
+#                        properties better than the lens properties" (JDE
+#                        2026-11-08): a bulge source is a far narrower
+#                        population than the lens, so the lens absorbs what
+#                        the observables (t_E, pi_E, rho) imply.  The
+#                        source's galactic-model proper motion and mass guess
+#                        are DERIVED_DATA hints, higher still.
+#   MULENS_SOURCE_RADIUS a DECISION level only (declare_decision_level, never
+#                        a hint's rank): a finite source's radius decides
+#                        here whatever seeds it, below the source distance
+#                        (the radius spans dwarf to giant; the bulge
+#                        distance does not) and above every lens guess.  So
+#                        a rho the lens cannot take moves the source's
+#                        radius, never its distance (OGLE-2016-BLG-1003,
+#                        whose user proper motions and t_E fix theta_E).
+#   MULENS_LENS_MASS     the lens host's mass guess (~0.3 Msun).
+#   MULENS_LENS_PM       the lens host's galactic-model proper motion.
+#   MULENS_LENS_DISTANCE the lens distance guess (~4 kpc), the lowest lens
+#                        guess: beats the 10 pc defaults.yaml backstop and
+#                        yields to everything else, so a relative parallax
 #                        the other values imply is absorbed by the LENS
-#                        distance (review 4.6.2 named them).
+#                        distance (review 4.6.2 named the distance levels).
+#                        The order of the three lens guesses decides who
+#                        absorbs what: where theta_E is known (rho over the
+#                        source's angular radius) the mass fixes pi_rel and
+#                        the distance follows, and the proper motion absorbs
+#                        t_E; where it is not, the proper motion keeps the
+#                        galactic model's mu_rel, t_E sets theta_E and the
+#                        distance absorbs it, as before.  A stated pi_E moves
+#                        the mass too (M = theta_E / (kappa pi_E)) and turns
+#                        the lens proper motion to its direction.
 #   DEFAULT              a defaults.yaml value.
 #   DEFAULT_WEAK         a defaults.yaml value written `rank: DEFAULT_WEAK`
 #                        (the stellar proper motions, the planet mass and
@@ -921,7 +1010,10 @@ PRECEDENCE_LADDER = {
     "DERIVED_DATA": 60,
     "LIKELIHOOD_BACKED": 55,
     "DERIVED_MIXED": 40,
-    "MULENS_SOURCE_DISTANCE": 30,
+    "MULENS_SOURCE": 30,
+    "MULENS_SOURCE_RADIUS": 28,
+    "MULENS_LENS_MASS": 27,
+    "MULENS_LENS_PM": 26,
     "MULENS_LENS_DISTANCE": 25,
     "DEFAULT": 20,
     "DEFAULT_WEAK": 10,
@@ -932,7 +1024,10 @@ PRECEDENCE_DERIVED_USER = PRECEDENCE_LADDER["DERIVED_USER"]
 PRECEDENCE_DERIVED_DATA = PRECEDENCE_LADDER["DERIVED_DATA"]
 PRECEDENCE_LIKELIHOOD_BACKED = PRECEDENCE_LADDER["LIKELIHOOD_BACKED"]
 PRECEDENCE_DERIVED_MIXED = PRECEDENCE_LADDER["DERIVED_MIXED"]
-PRECEDENCE_MULENS_SOURCE_DISTANCE = PRECEDENCE_LADDER["MULENS_SOURCE_DISTANCE"]
+PRECEDENCE_MULENS_SOURCE = PRECEDENCE_LADDER["MULENS_SOURCE"]
+PRECEDENCE_MULENS_SOURCE_RADIUS = PRECEDENCE_LADDER["MULENS_SOURCE_RADIUS"]
+PRECEDENCE_MULENS_LENS_MASS = PRECEDENCE_LADDER["MULENS_LENS_MASS"]
+PRECEDENCE_MULENS_LENS_PM = PRECEDENCE_LADDER["MULENS_LENS_PM"]
 PRECEDENCE_MULENS_LENS_DISTANCE = PRECEDENCE_LADDER["MULENS_LENS_DISTANCE"]
 PRECEDENCE_DEFAULT = PRECEDENCE_LADDER["DEFAULT"]
 PRECEDENCE_DEFAULT_WEAK = PRECEDENCE_LADDER["DEFAULT_WEAK"]
@@ -967,13 +1062,21 @@ def ladder_level(name, where):
 # "solved".  Add a level here in the same commit that introduces it.
 # PRECEDENCE_LIKELIHOOD_BACKED is deliberately NOT here: it is a DECISION
 # level only and is never reported (a backed value reports the rank it came
-# with).  PRECEDENCE_MULENS_LENS_DISTANCE is not here either: that is the
+# with).  PRECEDENCE_MULENS_LENS_PM is here because it is the same
+# galactic-model proper motion a source gets at DERIVED_DATA, only ranked
+# among the lens guesses (JDE 2026-11-08, source before lens).
+# PRECEDENCE_MULENS_LENS_DISTANCE and PRECEDENCE_MULENS_LENS_MASS are not
+# here: a constant guess is no measurement.  The distance's exclusion is the
 # historical behavior, and whether those seeds should report as data at all
 # was review item 3.14.6 -- CLOSED, premise wrong (see the 2026-08-24
 # review's appendix A): those sites are computed exclusively from
 # user_params entries, so there was never a provenance lie to remove.
 DATA_PRECEDENCES = frozenset(
-    {PRECEDENCE_DERIVED_DATA, PRECEDENCE_MULENS_SOURCE_DISTANCE}
+    {
+        PRECEDENCE_DERIVED_DATA,
+        PRECEDENCE_MULENS_SOURCE,
+        PRECEDENCE_MULENS_LENS_PM,
+    }
 )
 
 
@@ -1094,6 +1197,7 @@ class ConfigManager:
         )
 
         _reject_renamed_arsun(user_params)
+        _reject_retired_vbeta(user_params)
         _reject_list_valued_fields(user_params)
         _reject_bare_string_values(user_params)
 
@@ -1126,12 +1230,54 @@ class ConfigManager:
         # for the elements of OWNED vectors (adopt_element_owners), so
         # export_solution labels them the way the params file spells them.
         self._owned_display = {}
+        # Params keys naming a STALE label of a labelled owned vector
+        # (_drop_stale_owned_keys), as written and in index form: already
+        # reported there, so ModelAuditor.check_unused_yaml skips them.
+        self.stale_owned_keys = set()
 
         self._broadcast_param_keys = {
             tuple(str(k).split("."))
             for k in self._raw_user_param_keys
             if len(str(k).split(".")) == 2
         }
+
+        # Which pin-lifting fields the user stated, and through which
+        # spelling, read off the RAW params: standardization expands a
+        # broadcast into per-index keys and the difference is gone.  resolve()
+        # needs it to decide whether an entry lifts a component's pin
+        # (_user_lifts_pin).
+        self._specific_prior_fields = {}
+        self._broadcast_prior_fields = {}
+        for raw_key, entry in (user_params or {}).items():
+            key = str(raw_key)
+            if not isinstance(entry, dict):
+                continue
+            for f, v in entry.items():
+                if (
+                    v is None
+                    and f in NUMERIC_KEYS
+                    and f not in NULLABLE_FIELDS
+                ):
+                    logger.warning(
+                        f"[{key}] '{f}: null' states nothing and is ignored; "
+                        f"leave the field out instead.  Only "
+                        f"{' and '.join(NULLABLE_FIELDS)} take null (no "
+                        f"prior at all)."
+                    )
+            parts = key.split(".")
+            if len(parts) == 2:
+                target = self._broadcast_prior_fields
+            elif len(parts) == 3:
+                target = self._specific_prior_fields
+                key = canonical_param_key(key, system_config or {})
+            else:
+                continue
+            stated = {
+                f for f in PIN_LIFTING_FIELDS if entry.get(f) is not None
+            }
+            if stated:
+                target.setdefault(key, set()).update(stated)
+        self._pin_lift_logged = set()
 
         # If config is provided, validate names then standardize right away
         if system_config is not None:
@@ -1264,6 +1410,12 @@ class ConfigManager:
         # SED, empirical relations): their starts decide at
         # PRECEDENCE_LIKELIHOOD_BACKED.  See declare_likelihood_backed.
         self.likelihood_backed = set()
+        # {path: ladder level} a component's domain knowledge ranks a start
+        # at for the DECISION only (declare_decision_level): the source
+        # radius of a microlensing event decides at MULENS_SOURCE_RADIUS whatever
+        # seeds it.  The likelihood-backed paths are the same mechanism at
+        # one fixed level.
+        self.decision_levels = {}
 
         components_dir = Path(__file__).parent / "components"
 
@@ -2018,12 +2170,19 @@ class ConfigManager:
 
     @staticmethod
     def _owned_element_slots(
-        component_type, param_name, n_elements, names, element_owners
+        component_type,
+        param_name,
+        n_elements,
+        names,
+        element_owners,
+        element_suffixes=None,
     ):
-        """``[(j, k), ...]`` per element of a vector with ``element_owners``:
-        the owning instance's INDEX j and the element's position k among that
-        instance's elements.  Raises on owners that do not match the vector
-        or the instance names -- both are the component's own bookkeeping."""
+        """``[(j, label), ...]`` per element of a vector with
+        ``element_owners``: the owning instance's INDEX j and the element's
+        label among that instance's elements -- its position k as a string,
+        or its ``element_suffixes`` entry when the vector declares one.
+        Raises on owners or suffixes that do not match the vector or the
+        instance names -- all three are the component's own bookkeeping."""
         owners = [str(o) for o in element_owners]
         names = [str(n) for n in (names or [])]
         where = f"{component_type}.{param_name}"
@@ -2038,12 +2197,36 @@ class ConfigManager:
                 f"{where}: element_owners {unknown} are not instances of "
                 f"'{component_type}' ({names})"
             )
-        return [
-            (names.index(o), owners[:e].count(o)) for e, o in enumerate(owners)
-        ]
+        if element_suffixes is None:
+            labels = [str(owners[:e].count(o)) for e, o in enumerate(owners)]
+        else:
+            labels = [str(x) for x in element_suffixes]
+            if len(labels) != n_elements:
+                raise ValueError(
+                    f"{where}: element_suffixes names {len(labels)} elements "
+                    f"but the vector has {n_elements}"
+                )
+            bad = [x for x in labels if not re.fullmatch(r"[A-Za-z0-9]+", x)]
+            if bad:
+                raise ValueError(
+                    f"{where}: element_suffixes {bad} are not letters and "
+                    f"digits only"
+                )
+            pairs = list(zip(owners, labels))
+            if len(set(pairs)) != len(pairs):
+                raise ValueError(
+                    f"{where}: element_suffixes repeat a label within one "
+                    f"owner: {pairs}"
+                )
+        return [(names.index(o), lab) for o, lab in zip(owners, labels)]
 
     def adopt_element_owners(
-        self, component_type, param_name, names, element_owners
+        self,
+        component_type,
+        param_name,
+        names,
+        element_owners,
+        element_suffixes=None,
     ):
         """Translate the params-file spelling of an OWNED vector's elements
         into the internal element-index form, after stage 3 and before the
@@ -2061,6 +2244,15 @@ class ConfigManager:
         params file (here), ``Parameter.get_display_label`` (results.csv, the
         startup table, the diagnostics), ``export_solution`` and mkparam.
 
+        ``element_suffixes`` (Parameter.element_suffixes) replaces the
+        position k by a label of the element's own -- the planet's per-epoch
+        offsets are ``planet.<name>.ttv_<epoch>``.  Such labels come from the
+        data and the start values, so a key naming a label the owner no
+        longer has is STALE rather than wrong: it is dropped from
+        ``user_params`` with a WARNING naming it and the current labels
+        (JDE 2026-12-04, review 8.5.1), where a positional ``_k`` past the
+        owner's last element still raises.
+
         The owners are unknown when ``ConfigManager`` is constructed (they
         come from the data files' columns, stage 1), which is why this is a
         separate step rather than a branch of ``standardize_param_names``.
@@ -2069,9 +2261,24 @@ class ConfigManager:
         """
         n_elements = len(element_owners)
         slots = self._owned_element_slots(
-            component_type, param_name, n_elements, names, element_owners
+            component_type,
+            param_name,
+            n_elements,
+            names,
+            element_owners,
+            element_suffixes,
         )
-        self._check_owned_spellings(component_type, param_name, names, slots)
+        stale = self._check_owned_spellings(
+            component_type,
+            param_name,
+            names,
+            slots,
+            labelled=element_suffixes is not None,
+        )
+        if stale:
+            self._drop_stale_owned_keys(
+                component_type, param_name, names, slots, stale
+            )
         for e, (j, k) in enumerate(slots):
             user_key = f"{component_type}.{j}.{param_name}_{k}"
             internal = f"{component_type}.{e}.{param_name}"
@@ -2090,8 +2297,48 @@ class ConfigManager:
                     )
                 store[internal] = store.pop(user_key)
 
+    def _drop_stale_owned_keys(
+        self, component_type, param_name, names, owned_slots, stale
+    ):
+        """Remove the STALE keys of a labelled owned vector from
+        ``user_params`` and ``links`` and warn once, naming them and every
+        owner's current labels.  ``stale`` is ``[(raw key, j, label)]``.
+
+        Removed, not left in place: ``finalize_user_params`` registers every
+        unmapped ``user_params`` key as a leaf symbol of the relaxation
+        engine (the trap the ``CLAUDE.md`` invariant on ``user_params``
+        describes), and ``build_model`` would report it again as a key
+        matching no parameter.  The warning is the one report."""
+        for raw, j, label in stale:
+            key = f"{component_type}.{j}.{param_name}_{label}"
+            self.stale_owned_keys.update((raw, key))
+            for store in (self.user_params, self.links):
+                store.pop(key, None)
+        current = {}
+        for j, lab in owned_slots:
+            current.setdefault(str(names[j]), []).append(lab)
+        listed = "; ".join(
+            f"{component_type}.{n}: "
+            + ", ".join(f"{param_name}_{lab}" for lab in labs)
+            for n, labs in current.items()
+        )
+        where = f" in {self.param_file}" if self.param_file else ""
+        logger.warning(
+            "%s%s name(s) no element of '%s.%s' and are IGNORED: %s.  This "
+            "vector's elements are labelled from the data and the start "
+            "values (for a planet's per-epoch offsets: the epoch number "
+            "relative to the start tc), so a label disappears when the data "
+            "or the start ephemeris change.  The current elements are: %s.",
+            ", ".join(repr(k) for k, _, _ in stale),
+            where,
+            component_type,
+            param_name,
+            "re-key them onto the current labels or delete them",
+            listed or "(none)",
+        )
+
     def _check_owned_spellings(
-        self, component_type, param_name, names, owned_slots
+        self, component_type, param_name, names, owned_slots, labelled=False
     ):
         """Refuse every params-file key on an owned vector that does not
         name exactly one of its elements as ``comp.<instance>.param_<k>``.
@@ -2112,6 +2359,11 @@ class ConfigManager:
           * ``comp.<name|i>.param_<k>`` for a column that instance does not
             have -- it would otherwise be silently ignored, prior and all.
 
+        On a ``labelled`` vector (``element_suffixes``) that last case is
+        not refused but RETURNED, as ``[(raw key, j, label)]``: the labels
+        are data-derived, so a key naming a label that no longer exists is
+        stale, and the caller drops it with a warning.
+
         Read off the RAW keys, because ``standardize_param_names`` has
         already folded a name into an index and expanded a broadcast by the
         time ``user_params`` exists.
@@ -2123,9 +2375,14 @@ class ConfigManager:
         }
         valid_idx = set(owned_slots)
         name_to_idx = {str(n): i for i, n in enumerate(names or [])}
-        suffix = re.compile(rf"{re.escape(param_name)}_(\d+)")
+        suffix = re.compile(
+            rf"{re.escape(param_name)}_([A-Za-z0-9]+)"
+            if labelled
+            else rf"{re.escape(param_name)}_(\d+)"
+        )
 
         bad = []
+        stale = []
         for key in sorted(raw_keys):
             parts = key.split(".")
             if parts[0] != component_type:
@@ -2139,10 +2396,18 @@ class ConfigManager:
                 continue
             inst = parts[1]
             j = int(inst) if inst.isdigit() else name_to_idx.get(inst)
-            if m is None or (j, int(m.group(1))) not in valid_idx:
+            if m is None or j is None:
+                bad.append(key)
+                continue
+            label = m.group(1) if labelled else str(int(m.group(1)))
+            if (j, label) in valid_idx:
+                continue
+            if labelled:
+                stale.append((key, j, label))
+            else:
                 bad.append(key)
         if not bad:
-            return
+            return stale
 
         where = f" in {self.param_file}" if self.param_file else ""
         listed = (
@@ -2156,8 +2421,9 @@ class ConfigManager:
             f"{', '.join(repr(k) for k in bad)}{where} cannot be resolved.  "
             f"'{component_type}.{param_name}' does not have one element per "
             f"'{component_type}' entry (detrend coefficients: one per "
-            f"column, over every file), so an element is "
-            f"named by its instance AND its position among that instance's "
+            f"column, over every file; a planet's per-epoch offsets: one "
+            f"per observed epoch), so an element is "
+            f"named by its instance AND its label among that instance's "
             f"elements: '{component_type}.<instance>.{param_name}_<k>' "
             f"(the index form '{component_type}.<i>.{param_name}_<k>' works "
             f"too).  The spelling '{component_type}.<instance>.{param_name}' "
@@ -2413,6 +2679,16 @@ class ConfigManager:
             # user writes and what the next fit must re-read to mean the same
             # thing (orbit.tc_sampled -> tc).  See run.md.
             "restart_as": base.get("restart_as"),
+            # Component-declared, defaults.yaml only: this parameter is one
+            # of the (x, y) pair an angle names in its `direction_latents:`
+            # block, so the whitening gives it its N(0, 1) prior's width
+            # instead of a probed one (whitening.md).  Derived from the
+            # angle's declaration, so the pair is spelled in one place.
+            "direction_latent": any(
+                param_name in spec["direction_latents"]["pair"]
+                for spec in comp_defaults.values()
+                if isinstance(spec, dict) and "direction_latents" in spec
+            ),
         }
 
         # The sub-key vocabulary is declared once at module scope (see
@@ -2467,6 +2743,9 @@ class ConfigManager:
         # clip itself is deliberate: these are validity limits, e.g.
         # Instrument._register_noise's jitter-variance floor).
         override_bounds = {}
+        # {element: the sigma below the pin} for every element a component
+        # pinned (sigma 0) through either override channel.
+        component_pins = {}
 
         def apply_overrides(od, indices):
             """Layer one component override dict onto elements `indices`."""
@@ -2504,6 +2783,13 @@ class ConfigManager:
                     if np.isnan(v):
                         continue
                     resolved["auto_estimated"] = True
+                    if key == "sigma" and v == 0.0 and i not in component_pins:
+                        # What the layers below said before the pin, so a
+                        # user entry that lifts it restores that, not NaN.
+                        cur = resolved["sigma"]
+                        component_pins[i] = (
+                            np.nan if cur is None else float(cur[i])
+                        )
                     apply_value(key, resolved[key], i, v * elem_scaling[i])
                     if key in ("lower", "upper"):
                         override_bounds[(key, i)] = v * elem_scaling[i]
@@ -2678,6 +2964,23 @@ class ConfigManager:
                         if bkey in scanned:
                             bound_source[bkey] = k
 
+            # A component's pin yields to a user who states a prior or
+            # bounds for THIS element (PIN_LIFTING_FIELDS): the sigma below
+            # the pin comes back and the user's fields then layer on as for
+            # any other parameter.  Without this a bound could never undo a
+            # sigma: 0 from below, so "give it a prior or bounds to fit it"
+            # left it pinned with no error (#687).
+            lifted = i in component_pins and self._user_lifts_pin(
+                component_type,
+                param_name,
+                _eff_idx(i),
+                names,
+                n_elements,
+                element,
+            )
+            if lifted:
+                resolved["sigma"][i] = component_pins[i]
+
             for k in _element_keys(i):
                 if k in self.user_params:
                     ov = user_entry(self.user_params, k)
@@ -2700,6 +3003,19 @@ class ConfigManager:
                             # canonical single start derive from seed 0.
                             if isinstance(v_ov, (list, tuple)):
                                 v_ov = v_ov[0]
+                            if v_ov is None:
+                                # YAML `null`.  On the prior fields it is a
+                                # statement -- no prior and no pin, whatever
+                                # the layers below say, exactly as a stated
+                                # sigma replaces a pin.  A null start or
+                                # bound states nothing (warned at
+                                # construction).
+                                if (
+                                    key in NULLABLE_FIELDS
+                                    and resolved[key] is not None
+                                ):
+                                    resolved[key][i] = np.nan
+                                continue
                             apply_value(key, resolved[key], i, v_ov)
                             # apply_value keeps the TIGHTER of the two bounds,
                             # so the user's entry may simply not apply.  EITHER
@@ -2938,6 +3254,59 @@ class ConfigManager:
         form.
         """
         return canonical_param_key(key, self.system_config)
+
+    def _user_lifts_pin(
+        self, component_type, param_name, idx, names, n_elements, element
+    ):
+        """Does the params file lift a component's pin on element ``idx``?
+
+        Yes when an entry naming that element states one of
+        PIN_LIFTING_FIELDS -- the index or name form, or the 2-part form if
+        the parameter has exactly one element (``sed.errscale``), where it
+        names that element as surely as an index would.  A 2-part entry on a
+        many-element parameter is a broadcast and does not lift: see
+        PIN_LIFTING_FIELDS for why, and the INFO line below for what the user
+        is told.  Read from the RAW params (``_specific_prior_fields``),
+        because standardization expands a broadcast into the per-index keys
+        this would otherwise mistake for specific ones.
+        """
+        specific = (
+            f"{component_type}.{idx}.{param_name}",
+            *(
+                (f"{component_type}.{names[idx]}.{param_name}",)
+                if names and idx < len(names)
+                else ()
+            ),
+        )
+        path = specific[-1]
+        if any(k in self._specific_prior_fields for k in specific):
+            lifts = True
+        else:
+            broadcast = f"{component_type}.{param_name}"
+            if broadcast not in self._broadcast_prior_fields:
+                return False
+            n_total = (
+                len(names)
+                if names
+                else (n_elements if element is None else None)
+            )
+            lifts = n_total == 1
+            if not lifts:
+                if (path, False) not in self._pin_lift_logged:
+                    self._pin_lift_logged.add((path, False))
+                    logger.info(
+                        f"[{path}] pinned by its component; the broadcast "
+                        f"'{broadcast}' prior/bounds do not free it.  Name "
+                        f"the element ('{path}') to fit it."
+                    )
+                return False
+        if (path, True) not in self._pin_lift_logged:
+            self._pin_lift_logged.add((path, True))
+            logger.info(
+                f"[{path}] the params file states a prior or bounds, so the "
+                f"component's pin is lifted and it is fitted."
+            )
+        return lifts
 
     @staticmethod
     def standardize_param_names(user_params, config):
@@ -3315,7 +3684,7 @@ class ConfigManager:
         resolved_flat = seed_resolved[0]
         self.seed_resolved = seed_resolved if K > 1 else None
         if K > 1:
-            logger.info(f"Multi-seed sampling: solved {K} seed start points.")
+            logger.debug(f"Multi-seed sampling: solved {K} seed start points.")
 
         logger.debug("Solver finished.")
 
@@ -3676,6 +4045,33 @@ class ConfigManager:
         """
         translated, _ = self._translate_and_scale(path, 0.0)
         self.likelihood_backed.add(translated)
+
+    def declare_decision_level(self, path, level):
+        """Declare that `path`'s start DECIDES at ladder level `level`.
+
+        The same mechanism as declare_likelihood_backed, at a level the
+        caller names: whatever seeds `path` below `level` -- a defaults.yaml
+        value, a lower hint -- is fixed with that tier, so every lower seed
+        absorbs a contradiction before it does, while the start still
+        REPORTS the rank it came with (a defaults.yaml value still reports
+        "default" and is still not `informed`).  A user value or a higher
+        hint is untouched.  Its caller: MulensEvent, for each source star's
+        radius at MULENS_SOURCE_RADIUS (JDE 2026-11-08: the source is known better
+        than the lens, so a rho seed is absorbed by the lens through
+        theta_E, not by the source radius).  `level` is a ladder NAME.  A
+        second declaration of one path at a different level raises: two
+        components disagree about it, and the higher one silently winning
+        would hide that.
+        """
+        lvl = ladder_level(level, f"declare_decision_level({path!r})")
+        translated, _ = self._translate_and_scale(path, 0.0)
+        old = self.decision_levels.get(translated)
+        if old is not None and old != lvl:
+            raise ValueError(
+                f"declare_decision_level: {translated} is already declared "
+                f"at level {old}, now at {level} ({lvl})."
+            )
+        self.decision_levels[translated] = lvl
 
     def _provenance_label(self, rank):
         """Map a numeric provenance rank to a coarse source label."""
@@ -4246,6 +4642,17 @@ class ConfigManager:
             for p in paths:
                 if p not in self.master_symbol_map:
                     self.master_symbol_map[p] = sp.Symbol(p)
+            # Register every link target and dependency, as
+            # finalize_user_params does before its solve.  Without this a
+            # linked path probed WITHOUT its dependency (star.1.initfeh ->
+            # star.0.initfeh, neither an engine symbol) could not evaluate
+            # its link and came back "not derivable", although stage 4
+            # derives it.
+            for target, fields in self.links.items():
+                for plink in fields.values():
+                    for path in [target] + list(plink.dep_paths):
+                        if path not in self.master_symbol_map:
+                            self.master_symbol_map[path] = sp.Symbol(path)
 
             flat = {}
             for upath, data in self.user_params.items():
@@ -4470,6 +4877,13 @@ class ConfigManager:
                     and tier < L["LIKELIHOOD_BACKED"]
                 ):
                     tier = L["LIKELIHOOD_BACKED"]
+                declared_level = self.decision_levels.get(path)
+                if (
+                    kind == "seed"
+                    and declared_level is not None
+                    and tier < declared_level
+                ):
+                    tier = declared_level
                 anchors[path] = Anchor(
                     float(val), kind, tier, rank, sampled, src
                 )
@@ -4513,7 +4927,7 @@ class ConfigManager:
         for i, key in enumerate(self.user_params):
             file_order.setdefault(key, i)
 
-        logger.info(
+        logger.debug(
             "Solving for starting values/scales of sampled parameters given "
             "user/data/default initialization...."
         )
@@ -4529,9 +4943,17 @@ class ConfigManager:
             constants=self.constants,
         )
         resolved = engine.solve()
-        logger.info(
+        logger.debug(
             f"Done solving ({engine.keep_report.get('wall_s', 0.0):.2f} s)."
         )
+        # Once per System: a multi-seed fit solves once per seed, and
+        # System.prepare may solve a second time.
+        # isEnabledFor first: the stage-1a probe solves with this logger
+        # muted, and must not use up the once-per-System line.
+        if logger.isEnabledFor(logging.INFO) and first_time(
+            "start-values-solved"
+        ):
+            logger.info("Start values solved.")
 
         provenance = {p: r for p, r in engine.ranks.items() if p in resolved}
         solved_by = {}

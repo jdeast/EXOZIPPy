@@ -185,7 +185,7 @@ def test_a_missing_plot_module_names_the_path(tmp_path):
 def test_the_model_data_fetch_uses_the_configured_root(monkeypatch):
     """
     Given an SED whose model_root is not the package root,
-    When the raw model spectra are ensured,
+    When the plotting spectra are ensured,
     Then the fetch is pointed at that root.
 
     Regression: _ensure_model_data passed DEFAULT_MODEL_ROOT even though
@@ -194,7 +194,7 @@ def test_the_model_data_fetch_uses_the_configured_root(monkeypatch):
     again into the one that is read.
     """
     # ARRANGE
-    from exozippy.components.sed import make_bc
+    from exozippy.components.sed import plot_spectra
     from exozippy.components.sed.sed import SED
 
     seen = {}
@@ -203,7 +203,7 @@ def test_the_model_data_fetch_uses_the_configured_root(monkeypatch):
         seen["model"] = model
         seen["root"] = model_root
 
-    monkeypatch.setattr(make_bc, "ensure_model_data", fake_ensure)
+    monkeypatch.setattr(plot_spectra, "ensure_model_data", fake_ensure)
 
     sed = object.__new__(SED)
     sed.sedmodel = "NextGen"

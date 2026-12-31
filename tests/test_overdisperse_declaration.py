@@ -23,6 +23,7 @@ own ledger row and its own inject-back initval (see CLAUDE.md).
 """
 
 import logging
+import types
 
 import numpy as np
 import pytest
@@ -130,6 +131,11 @@ def test_reserved_keys_are_not_reported_as_unmatched():
 
     class _Auditor:
         all_params = ()
+        # No labelled owned vector, so no stale key (ConfigManager.
+        # stale_owned_keys, which check_unused_yaml skips).
+        system = types.SimpleNamespace(
+            config_manager=types.SimpleNamespace(stale_owned_keys=set())
+        )
         user_params = {
             "overdisperse": False,
             "star.typo": {"initval": 1.0},

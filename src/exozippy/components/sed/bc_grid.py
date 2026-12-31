@@ -1,8 +1,8 @@
 """
 Bolometric Correction (BC) grid loader and pytensor interpolator.
 
-Given a set of filter names and a model name ("NextGen" in v1),
-it loads the matching per-facility BC tables from the `{MODEL}/BCs/`
+Given a set of filter names and a model name ("NextGen", the default, or
+"PHOENIX" -- PUBLISHED_BC_MODELS), it loads the matching per-facility BC tables from the `{MODEL}/BCs/`
 tree and builds a pytensor-compatible RegularGridInterpolator over
 (teff, logg, feh, Av) returning a vector of BC values, one per
 requested filter.
@@ -26,10 +26,18 @@ column, its SVO id and how it was computed (see write_bc_table).
 
 The tables are produced by models/NextGen/generate_NextGen_BC_Tables.py
 (full-resolution spectra); models/NextGen/README.md describes the
-workflow.  make_bc.py can synthesize a column from the downsampled Zenodo
-spectra as a MANUAL development step (scripts/make_bc_tables.py); the
-on-the-fly hook that once called it from build_bc_grid is gone
-(_refuse_missing says why).
+workflow.  An older generator, make_bc.py, synthesized columns from the
+downsampled R = 150 plotting spectra; its on-the-fly hook in build_bc_grid
+was removed 2026-09-28 and the module itself 2026-12.
+
+A column the published tables lack can instead be SYNTHESIZED from the
+published full-resolution spectra, by the same step-2 code that made the
+published columns (models/NextGen/bc_synthesis.py, called by the SED for a
+band filter whose flux some component reads).  It lives in a per-user cache
+that mirrors this tree (synthesized_model_root); locate_bc_column finds a
+column in the published table first and in that cache second, and every
+reader here goes through it, so a cached column is read exactly as a
+published one.
 
 Tables grow incrementally. A NaN cell means "not computed yet", so a
 table may be extended along any axis (new Av values, say) for some of
@@ -49,8 +57,9 @@ Grid assumptions in v1:
     build_bc_grid and peek_grid_axes)
   * the grid assembled from these tables has axes (teff, logg, feh, av)
 
-These assumptions hold for the NextGen tree as it currently ships.
-When MIST is added, this loader grows a `model` dispatch so each
+These assumptions hold for the NextGen and PHOENIX trees (the PHOENIX
+tables are written in the NextGen format by models/PHOENIX/
+generate_PHOENIX_LD_Tables.py).  When MIST is added, this loader grows a `model` dispatch so each
 family can parse its own layout; the interpolator interface stays
 the same.
 """
@@ -110,9 +119,18 @@ _FILTERNAMES_ = "filternames.txt"
 # "Generic/Cousins.I".  Spell the filter out ("Bessell.I", "Cousins.I", or
 # any full SVO id) whenever you mean something else; the map is only ever
 # consulted for the bare label.
+#
+# "U", "B" and "V" name two rows each the same way -- Bessell in the Keivan
+# and Claret columns, Johnson in the Claret column, since Claret & Bloemen's
+# U B V are the Johnson-Cousins system and Generic/Johnson.U/B/V read them.
+# A bare U/B/V has always resolved to Bessell (the row typed first); the map
+# makes that a decision rather than file order.
 AMBIGUOUS_FILTER_ALIASES = {
     "I": "Cousins_I",
     "R": "Cousins_R",
+    "U": "Bessell_U",
+    "B": "Bessell_B",
+    "V": "Bessell_V",
 }
 
 
@@ -161,10 +179,10 @@ def synthesize_mist_name(svo_id: str) -> str:
     """Derive a MIST-style BC-column name from an SVO filter ID when the
     alias table has no entry for it, e.g. "Keck/NIRC2.Kp" -> "NIRC2_Kp".
 
-    Used consistently by both the BC-table generator (make_bc.py, which
-    writes columns under this name) and the BC-grid loader (build_bc_grid
-    below, which looks columns up by this name) so an arbitrary SVO
-    filter with no alias-table row round-trips correctly.
+    Used consistently, through resolve_filter_name, by the BC-table
+    writers (which write columns under this name) and the BC-grid loader
+    (build_bc_grid below, which looks columns up by this name) so an
+    arbitrary SVO filter with no alias-table row round-trips correctly.
     """
     return svo_id.split("/")[-1].replace(".", "_")
 
@@ -231,11 +249,26 @@ def facility_from_svo_name(svo_name: str) -> str:
         "GAIA/GAIA2r.G"    -> "GAIA"
         "WISE/WISE.W1"     -> "WISE"
 
-    The mapping is a simple prefix lookup; extend as more facilities
-    are added to the tree.
+    The mapping is the SVO prefix, except where one site hosts unrelated
+    instruments whose photometry is catalogued separately: those are
+    grouped by INSTRUMENT (``_FACILITY_BY_INSTRUMENT``), so VISTA's bands
+    live in VISTA.bc.parquet rather than in a Paranal table shared with
+    whatever else SVO files under Paranal.  Extend the override table as
+    such facilities are added; the generator's `_check_filter_sets` holds
+    every FILTER_SETS key to this function's answer.
     """
     prefix = svo_name.split("/")[0]
-    return prefix
+    instrument = svo_name.split(".")[0]
+    return _FACILITY_BY_INSTRUMENT.get(instrument, prefix)
+
+
+# SVO "site/instrument" -> the facility table it is read from (see
+# facility_from_svo_name).  Only sites that host several catalogued
+# instruments are listed; everything else is its SVO prefix.
+_FACILITY_BY_INSTRUMENT = {
+    "Paranal/VISTA": "VISTA",  # VVV / VIRAC photometry
+    "CTIO/DECam": "DECam",  # DECaPS photometry
+}
 
 
 # -------------------------------------------------------------------
@@ -280,6 +313,17 @@ def bc_table_path(model_root: Path | str, model: str, facility: str) -> Path:
     return Path(model_root) / model / "BCs" / f"{facility}{_BC_TABLE_SUFFIX}"
 
 
+# The model families whose BC tables are PUBLISHED on Zenodo, and the module
+# that owns each set's pins and fetch (each exposes published_tables() and
+# ensure_tables(names, allow_local_changes=...)).  The SED file's `model:`
+# names one of them; another model is read only from an explicit
+# `model_root:` tree.
+PUBLISHED_BC_MODELS: Dict[str, str] = {
+    "NextGen": "exozippy.models.NextGen.bc_tables",
+    "PHOENIX": "exozippy.models.PHOENIX.bc_tables",
+}
+
+
 def ensure_bc_tables(
     model_root: Path | str,
     model: str,
@@ -288,9 +332,11 @@ def ensure_bc_tables(
 ) -> None:
     """Fetch the PUBLISHED tables for these facilities if they are not on disk.
 
-    The NextGen tables are not shipped in the package: they are published
-    on Zenodo and pinned by size and md5 in models/NextGen/bc_tables.py,
-    which fetches them on first use (through utilities/zenodo, the same
+    The NextGen and PHOENIX tables are not shipped in the package: they are
+    published on Zenodo and pinned by size and md5 (utilities/
+    zenodo_assets.py), and the model's module in PUBLISHED_BC_MODELS
+    (models/NextGen/bc_tables.py, models/PHOENIX/bc_tables.py) fetches
+    them on first use (through utilities/zenodo, the same
     machinery and machine cache as the spectra and the MIST EEP grid).
     Every reader of a table here calls this first, for exactly the
     facilities it is about to read; `facilities=None` means every published
@@ -305,9 +351,13 @@ def ensure_bc_tables(
     file; see bc_tables.ensure_tables. `allow_local_changes` is for the
     generators, which merge new cells into these files.
     """
-    if model != "NextGen" or Path(model_root) != Path(DEFAULT_MODEL_ROOT):
+    if model not in PUBLISHED_BC_MODELS or Path(model_root) != Path(
+        DEFAULT_MODEL_ROOT
+    ):
         return
-    from ...models.NextGen import bc_tables
+    import importlib
+
+    bc_tables = importlib.import_module(PUBLISHED_BC_MODELS[model])
 
     published = set(bc_tables.published_tables())
     if facilities is None:
@@ -345,6 +395,37 @@ def read_bc_meta(path: Path | str) -> Dict:
     if not raw:
         return {}
     return json.loads(raw).get("meta", {})
+
+
+def require_table_law(path: Path | str, columns) -> None:
+    """Raise unless every one of ``columns`` of the table at ``path`` was
+    computed with the tables' extinction law (sed/extinction.py,
+    ``TABLE_LAW``, recorded per column as filter_meta "extinction").
+
+    A table column has an A_V axis, and table mode must never put two laws
+    in one fit: a column of the older models/extinction_law.ascii law
+    (published before 2026-12, no "extinction" key) next to a column
+    synthesized on this law would be off by up to ~0.1 mag in a band at
+    A_V = 8, silently.  So a stale table raises, naming the file; the
+    remedy is the package's pinned tables (utilities/zenodo_assets.py),
+    which carry this law."""
+    from .extinction import TABLE_LAW
+
+    filters = read_bc_meta(path).get("filters", {})
+    stale = {
+        c: filters.get(c, {}).get("extinction")
+        for c in columns
+        if filters.get(c, {}).get("extinction") != TABLE_LAW
+    }
+    if stale:
+        raise ValueError(
+            f"{path}: column(s) {sorted(stale)} were computed with "
+            f"extinction law(s) {sorted(set(map(str, stale.values())))}, "
+            f"not the tables' law {TABLE_LAW!r} (sed/extinction.py).  The "
+            f"table predates the one-law change or is a local copy; use "
+            f"the pinned tables (utilities/zenodo_assets.py) or regenerate "
+            f"it."
+        )
 
 
 def _canonical_keys(df: pd.DataFrame) -> pd.DataFrame:
@@ -393,6 +474,73 @@ def read_bc_table(
         columns=None if columns is None else list(columns),
         filters=_pushdown_filters(where),
     )
+
+
+# The per-user cache of synthesized BC columns, under the machine cache root
+# (utilities/zenodo.shared_cache_root); laid out as a model root of its own,
+# {root}/{model}/BCs/{FACILITY}.bc.parquet plus {model}.magsys.csv.
+_SYNTHESIZED_SUBDIR = "bc_synthesized"
+
+
+def synthesized_model_root(model_root: Path | str, model: str) -> Path | None:
+    """The model root holding the columns synthesized for this user, or
+    None where on-the-fly synthesis does not apply.
+
+    It applies only to the NextGen tables in the DEFAULT root: an explicit
+    `model_root:` is the caller's own tree, used as given (the rule
+    ensure_bc_tables follows), and the generator is NextGen's.  And it needs
+    the machine cache (EXOZIPPY_CACHE_DIR / $XDG_CACHE_HOME/exozippy):
+    switched off, there is no per-user place to keep a column -- writing it
+    into the package tree would make the published tables differ from their
+    pins.  A pure path computation; nothing is created.
+    """
+    if model != "NextGen" or Path(model_root) != Path(DEFAULT_MODEL_ROOT):
+        return None
+    from ...utilities import zenodo
+
+    root = zenodo.shared_cache_root()
+    return None if root is None else root / _SYNTHESIZED_SUBDIR
+
+
+def locate_bc_column(
+    model_root: Path | str, model: str, facility: str, column: str
+) -> Path | None:
+    """The table that holds BC `column` of `facility`, or None if none does.
+
+    The published table first; then the per-user cache of synthesized
+    columns (synthesized_model_root), where a column counts only while it
+    is CURRENT -- written by the step-2 generator from the same spectra and
+    covering every node of the grid yaml (bc_synthesis.cached_column_is_
+    current) -- so a stale cached column is re-synthesized rather than read.
+    Raises FileNotFoundError when `model` has no BC tree at all (the error
+    the SED reads as "this model has no tables").
+    """
+    model_dir = Path(model_root) / model / "BCs"
+    if not model_dir.is_dir():
+        raise FileNotFoundError(
+            f"Bolometric corrections not calculated for ``{model}`` model. Specify a different model."
+        )
+    ensure_bc_tables(model_root, model, [facility])
+    shipped = bc_table_path(model_root, model, facility)
+    if shipped.is_file() and column in bc_table_filter_columns(shipped):
+        require_table_law(shipped, [column])
+        return shipped
+    synth_root = synthesized_model_root(model_root, model)
+    if synth_root is None:
+        return None
+    cached = bc_table_path(synth_root, model, facility)
+    if not cached.is_file():
+        return None
+    from ...models.NextGen.bc_synthesis import cached_column_is_current
+
+    return cached if cached_column_is_current(cached, column) else None
+
+
+def model_root_of(table: Path | str) -> Path:
+    """The model root a BC table sits in ({root}/{model}/BCs/{file}): the
+    published root or the synthesized-column cache, whose magnitude-system
+    record (sed/magsys.py) describes the table's columns."""
+    return Path(table).parent.parent.parent
 
 
 def find_bc_table(model_root: Path | str, model: str, facility: str) -> Path:
@@ -489,7 +637,8 @@ def write_bc_table(
     if path.exists():
         # Merge into the existing table WITHOUT touching the cells df_new
         # does not compute (they may come from a different pipeline, e.g.
-        # the full-resolution generator vs make_bc's downsampled spectra).
+        # the full-resolution generator vs a column an older generator,
+        # make_bc.py -- removed 2026-12 -- built from downsampled spectra).
         df_old = _canonical_keys(read_bc_table(path))
         old_meta = df_old.attrs.get("meta", {})
         old_filters_meta = old_meta.get("filters", {})
@@ -674,13 +823,23 @@ def complete_axes(
         n[:-4]: (p[0], p[-1]) for n, p in axes.items() if len(box[n]) < len(p)
     }
     if trimmed:
-        logger.warning(
-            f"BC columns {columns} are only partly computed; using the "
-            f"complete part of the grid, which drops the edge(s) of "
-            f"{trimmed} -> "
-            f"{ {n[:-4]: (box[n][0], box[n][-1]) for n in box} }. Re-run "
-            f"the table generator to fill the gaps (it computes only the "
-            f"missing nodes)."
+        # DEBUG (docs/logging.md): grid bookkeeping a user cannot act on.
+        # A start outside the trimmed grid is reported by the SED's own
+        # start checks, which is where it matters.
+        kept = ", ".join(
+            f"{n[:-4]} {float(box[n][0]):g}..{float(box[n][-1]):g}"
+            for n in box
+            if n[:-4] in trimmed
+        )
+        full = ", ".join(
+            f"{n} {float(lo):g}..{float(hi):g}"
+            for n, (lo, hi) in trimmed.items()
+        )
+        logger.debug(
+            f"BC columns {', '.join(map(str, columns))} are only partly "
+            f"computed; using the complete part of the grid ({kept}; the "
+            f"table spans {full}).  Re-run the table generator to fill the "
+            f"gaps (it computes only the missing nodes)."
         )
     return box
 
@@ -762,9 +921,11 @@ def peek_grid_axes(
     model_root : Path
         Root directory holding the {model}/BCs/{FACILITY}.bc.parquet tree.
     filters : sequence of str, optional
-        Filter labels (any spelling resolve_filter_name accepts). Filters
-        whose table or column does not exist yet are ignored (they will be
-        generated on the grid yaml's axes). When none of them exists yet,
+        Filter labels (any spelling resolve_filter_name accepts), read from
+        the published table or the synthesized-column cache
+        (locate_bc_column). Filters whose column exists in neither are
+        ignored (they will be synthesized on the grid yaml's axes, or left
+        out of the fit). When none of them exists yet,
         the grid yaml's axes are returned. When None (or the model has no
         grid yaml), every filter column of every table counts.
 
@@ -799,13 +960,16 @@ def peek_grid_axes(
     if filters:
         _, _, by_facility = _filters_by_facility(filters)
         for fac, items in by_facility.items():
-            path = bc_table_path(model_root, model, fac)
-            if not path.is_file():
-                continue
-            have = set(bc_table_filter_columns(path))
-            cols = list(dict.fromkeys(m for _, m in items if m in have))
-            if cols:
-                wanted[path] = cols
+            for _, mist in items:
+                # The published table or the synthesized-column cache; a
+                # column in neither is ignored (it will be synthesized on the
+                # grid yaml's axes, or the grid build refuses it).
+                path = locate_bc_column(model_root, model, fac, mist)
+                if path is None:
+                    continue
+                cols = wanted.setdefault(path, [])
+                if mist not in cols:
+                    cols.append(mist)
     if filters and not wanted:
         # None of THIS fit's filters has a column yet, so every one of them
         # will be generated on the grid yaml's axes -- those, not whatever
@@ -886,29 +1050,59 @@ def _bracket(pts: np.ndarray, lo, hi) -> Tuple[float, float]:
     return float(pts[idx[0]]), float(pts[idx[-1]])
 
 
-def _refuse_missing(facility, svo_names, model, detail):
-    """The message for a filter the shipped tables do not cover.
+def model_coverage(model: str, model_root: Path | str) -> str | None:
+    """The ``coverage:`` sentence of {model}.grid.yaml -- which filters a
+    model family's tables can carry at all (PHOENIX: the intensities stop at
+    2.6 um) -- or None when the model states none."""
+    path = Path(model_root) / model / "BCs" / f"{model}.grid.yaml"
+    if not path.is_file():
+        return None
+    with open(path, "r") as f:
+        return yaml.safe_load(f).get("coverage")
 
-    On-the-fly synthesis from the R = 150 plotting spectra (make_bc.py,
-    the `generate_missing_facility` hook that used to live here) was
-    DISABLED on 2026-09-28 (JDE): the shipped tables are built from the
-    full-resolution spectra (models/NextGen/generate_NextGen_BC_Tables.py,
-    PR #335), and a column synthesized from the downsampled spectra is
-    ~2 percent wrong -- larger than most surveys' photometric errors -- so
-    letting a fit build one silently would put a misleading table under the
-    SED's error scale and everything that depends on it.  A missing filter
-    is therefore refused, with the request path spelled out.
+
+def _refuse_missing(facility, svo_names, model, detail, model_root=None):
+    """The message for a filter neither the published tables nor the
+    synthesized-column cache cover.
+
+    The grid build never synthesizes anything itself.  On-the-fly synthesis
+    from the R = 150 plotting spectra (an older generator, make_bc.py,
+    removed 2026-12, via the `generate_missing_facility` hook that used to
+    live here) was DISABLED on 2026-09-28 (JDE): a column from the
+    downsampled spectra is ~2 percent wrong, larger than most surveys' photometric errors.  What exists since
+    is synthesis from the published FULL-RESOLUTION spectra, by the code
+    that made the published columns (models/NextGen/bc_synthesis.py) -- and
+    the SED runs it, before this build, for a band filter whose flux some
+    component reads.  So reaching this message means the filter is a .sed
+    row's, or synthesis does not apply (an explicit model_root, the machine
+    cache switched off, a model other than NextGen).
+
+    A model with no synthesis (PHOENIX) says what its tables can cover
+    (model_coverage) and how to get a fit that reads the filter.
     """
+    coverage = (
+        model_coverage(model, model_root) if model_root is not None else None
+    )
+    if model != "NextGen" and coverage is not None:
+        return (
+            f"Bolometric corrections for {list(svo_names)} ({model}, "
+            f"facility '{facility}') are not in the {model} tables: "
+            f"{detail} {coverage}  Remove the .sed row (or the reader of "
+            f"the band's flux) in that filter, or fit with the default "
+            f"`model: NextGen` in the SED file."
+        )
     return (
         f"Bolometric corrections for {list(svo_names)} ({model}, facility "
-        f"'{facility}') are not in the shipped tables: {detail} They are "
-        f"NOT generated on the fly -- the shipped tables come from the "
-        f"full-resolution spectra (models/{model}/generate_{model}_BC_Tables."
-        f"py) and a table synthesized from the downsampled plotting spectra "
-        f"would be ~2 percent wrong.  Request the filter (open an issue "
-        f"naming the SVO id) or, with the full-resolution spectra in hand, "
-        f"add it with models/{model}/generate_{model}_BC_Tables.py; "
-        f"otherwise choose a filter the tables cover."
+        f"'{facility}') are not in the published tables: {detail} The grid "
+        f"build does not generate them.  A band: filter whose SED flux a "
+        f"component reads is synthesized before the build from the "
+        f"full-resolution spectra (models/{model}/bc_synthesis.py, into the "
+        f"per-user cache), but only for the {model} tables in the default "
+        f"model root with the machine cache on (EXOZIPPY_CACHE_DIR); a "
+        f"filter listed in the .sed file is not.  Request the filter (open "
+        f"an issue naming the SVO id), add it with "
+        f"models/{model}/generate_{model}_BC_Tables.py, or choose a filter "
+        f"the tables cover."
     )
 
 
@@ -970,36 +1164,15 @@ def build_bc_grid(
         user_filter_names
     )
 
-    # 2. For each facility, read its table, keeping only the requested
-    # columns and rows.  A missing facility or column is an ERROR that
-    # names the fix; nothing is synthesized here (see _refuse_missing).
+    # 2. For each facility, read its columns, keeping only the requested
+    # columns and rows.  A column is read from the published table or, if
+    # it is not there, from the synthesized-column cache (locate_bc_column);
+    # one in neither is an ERROR that names the fix -- nothing is
+    # synthesized here (see _refuse_missing).
     per_facility_frames: Dict[str, pd.DataFrame] = {}
     per_facility_axes: Dict[str, Dict[str, np.ndarray]] = {}
     for fac, items in by_facility.items():
-        fac_svo = [svo_names[idx] for idx, _ in items]
         wanted_cols = [mist for _, mist in items]
-
-        try:
-            path = find_bc_table(model_root, model, fac)
-        except (FileNotFoundError, NotImplementedError) as e:
-            raise NotImplementedError(
-                _refuse_missing(fac, fac_svo, model, str(e))
-            ) from e
-
-        missing = set(wanted_cols) - set(bc_table_filter_columns(path))
-        if missing:
-            miss_svo = [
-                svo_names[idx] for idx, mist in items if mist in missing
-            ]
-            raise NotImplementedError(
-                _refuse_missing(
-                    fac,
-                    miss_svo,
-                    model,
-                    f"{path.name} holds no column for {sorted(missing)}.",
-                )
-            )
-
         # Dedupe: the same MIST column may be requested by more than one
         # .sed row (e.g. two independent V-band measurements, or the same
         # filter used for both a blend row and a differential row).
@@ -1007,19 +1180,59 @@ def build_bc_grid(
         # column, breaking the by-name lookup in step 4 below.
         unique_wanted_cols = list(dict.fromkeys(wanted_cols))
 
-        # Bracket the bounds on this table's own points (a cheap read of
-        # the key columns), then read only those rows of only these columns.
-        where = {}
-        if bounds:
-            keys = _canonical_keys(read_bc_table(path, columns=GRID_KEY_COLS))
-            for axis, (lo, hi) in bounds.items():
-                pts = np.sort(keys[AXIS_COLUMNS[axis]].unique())
-                where[axis] = _bracket(pts, lo, hi)
-        df = _canonical_keys(
-            read_bc_table(
-                path, columns=GRID_KEY_COLS + unique_wanted_cols, where=where
+        sources: Dict[Path, List[str]] = {}
+        missing = []
+        for mist in unique_wanted_cols:
+            try:
+                path = locate_bc_column(model_root, model, fac, mist)
+            except FileNotFoundError as e:
+                fac_svo = [svo_names[idx] for idx, _ in items]
+                raise NotImplementedError(
+                    _refuse_missing(fac, fac_svo, model, str(e), model_root)
+                ) from e
+            if path is None:
+                missing.append(mist)
+            else:
+                sources.setdefault(path, []).append(mist)
+        if missing:
+            miss_svo = [
+                svo_names[idx] for idx, mist in items if mist in missing
+            ]
+            shipped = bc_table_path(model_root, model, fac)
+            detail = (
+                f"{shipped.name} holds no column for {sorted(missing)}."
+                if shipped.is_file()
+                else f"facility '{fac}' has no published table."
             )
-        )
+            raise NotImplementedError(
+                _refuse_missing(fac, miss_svo, model, detail, model_root)
+            )
+
+        # Bracket the bounds on each table's own points (a cheap read of
+        # the key columns), then read only those rows of only these
+        # columns.  A facility whose columns sit in two tables (published
+        # and synthesized) is joined on the grid keys; complete_axes then
+        # uses only the nodes where every requested column has a value.
+        df = None
+        where = {}
+        for path, cols in sources.items():
+            path_where = {}
+            if bounds:
+                keys = _canonical_keys(
+                    read_bc_table(path, columns=GRID_KEY_COLS)
+                )
+                for axis, (lo, hi) in bounds.items():
+                    pts = np.sort(keys[AXIS_COLUMNS[axis]].unique())
+                    path_where[axis] = _bracket(pts, lo, hi)
+            part = _canonical_keys(
+                read_bc_table(
+                    path, columns=GRID_KEY_COLS + cols, where=path_where
+                )
+            )
+            if df is None:
+                df, where = part, path_where
+            else:
+                df = df.merge(part, how="outer", on=GRID_KEY_COLS)
         box = complete_axes(df, unique_wanted_cols)
         for axis, (lo, hi) in where.items():
             pts = box[f"{axis}_pts"]

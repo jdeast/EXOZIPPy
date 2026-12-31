@@ -63,7 +63,7 @@ The three KMT-2019-BLG-1806 fixtures were re-recorded for review 2.9.11
 (the unread lens's barrier lifted).  Every other term is bit-identical.
 
 The ob140939 fixture was re-recorded for the proper-motion frame fix
-(mulensing/conventions.md C31, 2026-10-06): Yee+2015's bulge-relative
+(mulensing/conventions.md C8.7, 2026-10-06): Yee+2015's bulge-relative
 source pm prior moved from the absolute star.Source.pm_ra/pm_dec to the
 derived Sgr-A*-relative pm_ra_sgra/pm_dec_sgra, so the source's absolute
 pm start moved from (-5.31, -0.64) to (-8.43, -6.25) mas/yr.  Every move
@@ -138,6 +138,17 @@ prior terms by <= 1.2e-10 nats, and KMT-2019-BLG-1806's
 fixtures (DC2018_128 x3, point source; ob08092 and ob140939 x2, symbolic
 PSPL) do not move at all: none has a limb-darkened finite-source VBM call.
 
+The ob07224 fixture was re-recorded for VBMicrolensing 5.7 (the
+pyproject floor; review 8.14.16).  Its ESPLMag2 fix (valboz/
+VBMicrolensing#83: the u -> 0 error, NaN at u = 0 before it) moves A on
+this event's finite-source peak (rho = 8.5e-4, a1 = 0.47) by up to 2.8e-5
+relative inside 0.2 rho of the center and ~1e-6 elsewhere on the disk,
+1e-7 at 2 rho, 1e-10 at 30 rho.  One move: `RV:mulensinstrument.model`
+23322.4002 -> 23322.5090 (+0.1088); the stored start and every other term
+are bit-identical.  Every other replay fixture passed the physics tier
+under 5.7 unchanged, and the presplit ob161003 reconciliation accounts for
+its own 5.7 shift explicitly (test_mulens_acceptance_b.py).
+
 ob161003 (2S2L) is the ONE example whose model changes BY CONSTRUCTION
 (review R1): its per-source event-level vectors collapse to scalars.  Its
 replay fixture is re-recorded post-split; the stage-0 recording is kept at
@@ -186,6 +197,56 @@ epoch shift and nothing else -- the old model with its seed moved by the
 same 201.9 s reproduces it to 7.9e-6 nats -- and `RV:rvinstrument.model`
 4.9944 -> 4.9903 (-0.0041) is the epoch shift (-0.0067) plus the star's
 own retardation (+0.0026).  Every other term is bit-identical.
+
+Eight fixtures were re-recorded when the Claret limb-darkening tie began
+applying to microlensing bands (components/sed/sed.md, "The tie is a
+property of the BAND"; on by default): OGLE_0383LD, ob07224, ob161003,
+ob170114, ob09020 and the three KMT-2019-BLG-1806 configs -- every fixture
+whose example has a finite source and a band with a Claret table.  Every
+stored start value is bit-identical; the new raw coordinates enter at 0.
+What appeared is the tie and what it reads: `gaussian_prior.band.du1`
+(OGLE_0383LD -0.18, ob07224 -0.13, ob161003 -7.35, ob170114 -5.45,
+ob09020 -41.31, KMT-2019-BLG-1806 x3 -15.75 nats -- the examples' fitted
+u1 against the table at a source Teff nothing else constrains), the
+source's now-sampled teff and feh (their raw N(0,1) terms, -0.92 each, and
+logit-uniform priors on the tables' box, -1.48 and -1.50), and the logg
+barrier, -0.0 except ob170114's -49.43 (its source starts below the
+tables' logg 2.0).  The tie reads the source's MASS through logg, so the
+microlensing-only source's logmass pin is lifted: `logmass_raw` gains one
+element (-0.92) and the logit-uniform logmass prior one term (-1.65 to
+-1.77).  KMT-2019-BLG-1806's SED already sampled teff, so instead of
+appearing its prior renormalizes onto the tables' 3500-10000 K (+2.82).
+Everything else moved by reassociation alone: the data term by <= 1e-9
+nats (3e-14 relative), the rest by <= 4.4e-16 nats.
+
+Four fixtures were re-recorded for the source-before-lens order of the
+microlensing guesses (config.md, "Source before lens"; JDE 2026-11-08).
+Every stored raw start is unchanged; the solved start they are relative to
+moved, so the physical point did.  OGLE_0383LD (rho seeded, no pi_E): the
+source radius now keeps its 1 Rsun start and the lens absorbs rho, so the
+lens moves from 7450 to 7985 pc and the source radius from 6.37 to 1.0
+Rsun -- `RV:mulensinstrument.model` +13.6951, `event_rate_prior` -3.7027,
+`kinematic_prior` +1.5729, `band.du1` +0.1517 (the source's Teff/logg
+moved with its radius), `logit_uniform_prior.star.distance` +0.0636,
+`source_behind_lens` -0.0106 (the lens now sits 15 pc in front of the
+source); total +11.7700.  The three KMT-2019-BLG-1806 configs (t_E and pi_E
+seeded): the pi_E gate on the galactic-model proper motions is retired, so
+both stars are seeded (the source at the bulge mean, the lens turned to
+pi_E's direction) instead of starting at the defaults.yaml -3.  The
+relative motion is pinned by t_E and pi_E either way, so the data term
+moves only by the heliocentric-to-geocentric frame shift at the new
+absolute motions, +3.7e-4 nats; `kinematic_prior` +0.2691, the three
+low-bound barriers (mu_rel_geo_mag, pi_rel, t_E) from up to 1e-3 to ~0,
+`event_rate_prior` -1e-6; total +0.2705 each.
+
+One fixture was re-recorded when a planet radius nothing reads became
+inactive (star.md, "Which planets have a radius"; review 2.8.17, PR #608):
+ob170114, the only microlensing example whose lens planet's radius was not
+already pinned by hand.  `planet.radius_raw` and its two terms left
+(`RV:planet.radius_raw` -0.9189, `logit_uniform_prior.planet.radius`
+-4.6152; total +5.5342 to 5857.2620710116635); every stored start value and
+every other term is bit-identical.  The hand-pinned fixtures (DC2018_128,
+KMT-2019-BLG-1806, OGLE_0383LD) did not move.
 """
 
 import glob

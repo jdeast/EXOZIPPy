@@ -74,6 +74,7 @@ import time
 
 import numpy as np
 
+from exozippy.logger import ProgressCadence
 from exozippy.samplers import _common, convergence
 from exozippy.samplers._common import (
     DE_JITTER,
@@ -129,6 +130,7 @@ def ptde_async_sample(
     de_partner_snapshot=True,
     tune_forecast=_common.DEFAULT_TUNE_FORECAST,
     tune_forecast_after=_common.DEFAULT_TUNE_FORECAST_AFTER,
+    nthin=1,
 ):
     """
     Asynchronous Parallel Tempering + Differential Evolution sampler.
@@ -224,6 +226,14 @@ def ptde_async_sample(
                polishes and Laplace-characterizes anything they find.
                Memory: n_raw_elements x (n_temps-1) x n_chains x
                (draws/thin) float64.
+    nthin : int  -- keep only every nthin-th post-tune T=1 draw of EACH
+               CHAIN in memory (that chain's own draws 0, nthin, 2*nthin,
+               ..., at buffer index draw // nthin; default 1 keeps every
+               draw).  Same contract as ptde_sample's nthin: the
+               convergence checks and the progress payload count stored
+               draws, the trace's `draw` coordinate carries the true draw
+               numbers, and posterior.attrs[_common.NTHIN_IN_MEMORY_ATTR]
+               tells run.py's save not to thin again (review 6.4.7).
 
     Returns
     -------
@@ -271,7 +281,9 @@ def ptde_async_sample(
         store_hot_chains=store_hot_chains,
         cores=cores,
         eval_timeout=eval_timeout,
+        nthin=nthin,
     )
+    nthin = run.nthin
     lp_guard, rng, de_mode_hop = run.lp_guard, run.rng, run.de_mode_hop
     if swap_schedule == "deo":
         # Review 2.4.9 (c): this loop must not accept a DEO schedule
@@ -381,6 +393,9 @@ def ptde_async_sample(
     # One async "step" = n_slots completed evaluations, the work of one
     # synchronous ptde.py step -- so log_interval means the same thing in
     # both samplers' configs.
+    # Every progress line to the file log; one per logger.INFO_PROGRESS_S
+    # to the console (docs/logging.md).
+    progress_cadence = ProgressCadence()
     log_every_evals = (
         max(1, int(log_interval)) * n_slots
         if log_interval
@@ -400,12 +415,19 @@ def ptde_async_sample(
     # chains.  That is the intended behavior: the worst-case over-allocation
     # is one DRAW_CHUNK beyond the leading chain, independent of how far the
     # chains have spread.
-    _cap0 = min(int(draws), _common.DRAW_CHUNK)
+    #
+    # Sized in STORED draws: each chain keeps only every nthin-th of its own
+    # draws (review 6.4.7).  per_chain_draws counts the draws each chain has
+    # TAKEN (what `draws` caps and the stop rule reads); per_chain_stored
+    # the ones it holds, which is what the buffers and the convergence
+    # checks are indexed by.
+    _cap0 = min(_common.n_stored_draws(draws, nthin), _common.DRAW_CHUNK)
     stored_raw = {
         k: np.zeros((n_chains, _cap0) + raw_start[k].shape) for k in model_keys
     }
     stored_lp = np.zeros((n_chains, _cap0))
     per_chain_draws = np.zeros(n_chains, dtype=int)
+    per_chain_stored = np.zeros(n_chains, dtype=int)
 
     n_accept = np.zeros(n_temps)
     n_propose = np.zeros(n_temps)
@@ -471,7 +493,7 @@ def ptde_async_sample(
             raise KeyboardInterrupt
         stop_requested[0] = True
         logger.info(
-            f"PTDE-async: stop requested ({signal.Signals(sig).name}) — finishing "
+            f"PTDE-async: stop requested ({signal.Signals(sig).name}) -- finishing "
             "in-flight evaluations (send the signal again to abort immediately)"
         )
 
@@ -622,15 +644,23 @@ def ptde_async_sample(
         elif (
             _do_convergence
             and _next_check[0] is not None
-            and int(per_chain_draws.min()) >= _next_check[0]
+            and int(per_chain_stored.min()) >= _next_check[0]
         ):
-            n_check = int(per_chain_draws.min())
+            # In STORED draws, as in ptde.py: the test runs on the thinned
+            # buffers.  With nthin == 1 the two counts are the same number.
+            n_check = int(per_chain_stored.min())
             converged, rhat_val, ess_val, drift = _common._check_convergence(
                 stored_raw, n_check, min_ess, max_rhat, stored_lp
             )
             logger.info(
-                f"PTDE-async convergence @ min {n_check} draws/chain: "
-                f"max_rhat={rhat_val:.4f}  min_ess={ess_val:.1f}  "
+                (
+                    f"PTDE-async convergence @ min {n_check} draws/chain: "
+                    if nthin == 1
+                    else f"PTDE-async convergence @ min "
+                    f"{int(per_chain_draws.min())} draws/chain ({n_check} "
+                    f"stored, nthin={nthin}): "
+                )
+                + f"max_rhat={rhat_val:.4f}  min_ess={ess_val:.1f}  "
                 f"{convergence.format_drift(drift)}"
             )
             # GUI progress hook (bounded: fires once per geometric check).
@@ -787,7 +817,7 @@ def ptde_async_sample(
         lost = list(in_flight_meta.items())
         in_flight_meta.clear()
         in_flight[0] -= len(lost)
-        logger.warning(
+        logger.debug(
             f"PTDE-async: recycling worker pool ({len(stale)} timeout(s))"
         )
         pool = _common.recycle_pool(pool, actual_cores)
@@ -830,7 +860,7 @@ def ptde_async_sample(
                     # nothing that was recorded; the pool is torn down in
                     # the `finally`.
                     logger.info(
-                        f"PTDE-async: {stop_reason[0]} — abandoning "
+                        f"PTDE-async: {stop_reason[0]} -- abandoning "
                         f"{in_flight[0]} in-flight evaluation(s) that did "
                         f"not return, and saving what is stored"
                     )
@@ -924,7 +954,7 @@ def ptde_async_sample(
                 if k == 0 and not gamma_frozen[0] and iter_count[k][i] >= tune:
                     gamma_frozen[0] = True
                     if adapt_gamma:
-                        logger.info(
+                        logger.debug(
                             f"PTDE-async gamma: frozen at {gamma_box[0]:.4f} "
                             f"(chain {i} entered its draw phase)"
                         )
@@ -936,17 +966,24 @@ def ptde_async_sample(
                     and per_chain_draws[i] < draws
                 ):
                     d = per_chain_draws[i]
+                    # Only every nthin-th draw of this chain is held, at
+                    # index d // nthin (review 6.4.7).
                     # Grow BEFORE the write: store_draw indexes into the
                     # dict this rebinds in place.  The rebinding of
                     # stored_lp happens in ptde_async_sample's own scope,
                     # so the closure cell _maybe_stop reads (it hands both
                     # buffers to _check_convergence and to the GUI progress
                     # payload) sees the new array, not a stale one.
-                    stored_lp = _common.grow_draw_storage(
-                        stored_raw, stored_lp, d + 1
-                    )
-                    layout.store_draw(stored_raw, current_state[k][i], i, d)
-                    stored_lp[i, d] = current_lp[k][i]
+                    if d % nthin == 0:
+                        s_idx = d // nthin
+                        stored_lp = _common.grow_draw_storage(
+                            stored_raw, stored_lp, s_idx + 1
+                        )
+                        layout.store_draw(
+                            stored_raw, current_state[k][i], i, s_idx
+                        )
+                        stored_lp[i, s_idx] = current_lp[k][i]
+                        per_chain_stored[i] = s_idx + 1
                     per_chain_draws[i] = d + 1
 
                 # Thinned hot-rung storage (see store_hot_chains).  The
@@ -979,7 +1016,7 @@ def ptde_async_sample(
                 if ar_T1 > 0:
                     gamma_new = next_gamma(gamma_box[0], ar_T1, target_accept)
                     if abs(gamma_new - gamma_box[0]) / gamma_box[0] > 0.01:
-                        logger.info(
+                        logger.debug(
                             f"PTDE-async gamma: {gamma_box[0]:.4f} -> {gamma_new:.4f} "
                             f"(T=1 accept={ar_T1:.3f}, target={target_accept:.2f})"
                         )
@@ -1051,12 +1088,12 @@ def ptde_async_sample(
                     # no way to tell a genuinely crowded ladder from a
                     # rounded one.
                     acc_win = n_swap_accept / np.maximum(n_swap_propose, 1)
-                    logger.info(
+                    logger.debug(
                         "PTDE-async ladder (barrier-equalized, from "
                         f"{n_measured} swap proposals): "
                         f"T=[{', '.join(f'{t:.4g}' for t in new_T)}]"
                     )
-                    logger.info(
+                    logger.debug(
                         "PTDE-async ladder measurement: swap accept="
                         f"[{', '.join(f'{r:.2f}' for r in acc_win)}]  "
                         f"mean={float(acc_win.mean()):.3f} "
@@ -1079,7 +1116,8 @@ def ptde_async_sample(
                 # that has stopped communicating.
                 sr = n_swap_accept_cum / np.maximum(n_swap_propose_cum, 1)
                 rt_rate = round_trips[0] / max(n_swap_rounds[0], 1)
-                logger.info(
+                logger.log(
+                    progress_cadence.level(),
                     f"PTDE-async: {n_completed_total[0]} evals  "
                     f"draws=[min={per_chain_draws.min()}, "
                     f"mean={per_chain_draws.mean():.0f}, "
@@ -1092,7 +1130,7 @@ def ptde_async_sample(
                         f"(rate={rt_rate:.3f}/swap)"
                         if n_temps > 1
                         else ""
-                    )
+                    ),
                 )
                 # ONE variable -- whichever ranges widest at the HOT
                 # rung -- measured at both ends, so top/cold is a ratio of
@@ -1113,7 +1151,7 @@ def ptde_async_sample(
                     # variable to measure at both ends.  Say that, rather
                     # than fall back to report(None) -- per-rung maxima are
                     # exactly the incomparable pair this block removes.
-                    logger.info(
+                    logger.debug(
                         "PTDE-async explored span: no states recorded at "
                         f"T={temperatures[-1]:.0f} yet"
                     )
@@ -1121,7 +1159,7 @@ def ptde_async_sample(
                     cum = spans.report(hot_key)
                     win = spans_window.report(hot_key)
                     ratio = cum[-1][0] / max(cum[0][0], 1e-9)
-                    logger.info(
+                    logger.debug(
                         f"PTDE-async explored span (raw sigma) [{hot_key}]: "
                         f"cumulative T=1 {cum[0][0]:.1f}  "
                         f"T={temperatures[-1]:.0f} {cum[-1][0]:.1f}  "
@@ -1140,7 +1178,7 @@ def ptde_async_sample(
         if stop_category[0] == "abort" and int(per_chain_draws.min()) == 0:
             logger.warning(
                 f"PTDE-async: stopped ({stop_reason[0]}) before any chain "
-                "recorded a draw — nothing to save"
+                "recorded a draw -- nothing to save"
             )
             raise KeyboardInterrupt
 

@@ -7,7 +7,7 @@ are relative ones:
 
   * a microlensing lens companion: the pair's separation moves on the
     straight line ``r(t) = r(t0_par) + v (t - t0_par)`` in the lens frame,
-    with ``r(t0_par) = s0 (cos alpha0, -sin alpha0)`` from the LENS (C15)
+    with ``r(t0_par) = s0 (cos alpha0, -sin alpha0)`` from the LENS (C4.4)
     and ``v`` the velocity the orbit's (ds_dt, dalpha_dt) define AT t0_par
     -- uniform_rotation's own position and velocity there, so the two
     agree to first order and differ at second (the polar line keeps

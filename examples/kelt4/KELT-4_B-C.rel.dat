@@ -6,13 +6,42 @@
 # Columns: time[BJD_TDB]  sep[mas]  err_sep[mas]  pa[deg]  err_pa[deg]
 #
 # pa is the position angle East of North (per astrometryinstrument convention).
-# time = J2000.0 + (decimal_year - 2000.0) * 365.25 (Julian-year epoch -> JD;
-# TT/TDB distinction is negligible at this precision).
 #
-# Only one epoch resolves B from C individually (2012.3464, high-resolution
-# AO); earlier epochs in the source table only resolved A from the BC
-# photocenter (see KELT-4_A-BC.rel.dat) -- a single epoch constrains the
-# B-C separation/PA at that time but not their relative orbital motion.
+# Both rows are our own reduction of the raw Keck/NIRC2 narrow-camera frames
+# in the Keck Observatory Archive (KOA):
+#   2012-05-07  Kp, 5 frames (N2.20120507.24218-24282), PI Crepp, one pointing
+#   2015-12-20  Ks, 12 frames (N2.20151220.55229-55701), PI Knutson,
+#               three dither positions
+# Method: in each frame B and C (~48 mas apart, ~5 px, blended) are fit as
+# two scaled, sub-pixel-shifted copies of KELT-4A's own image in the same
+# frame (A is 1.56" away), plus a constant background.  Positions are
+# corrected with the public NIRC2 distortion solutions
+# (github.com/jluastro/nirc2_distortion: Yelda et al. 2010 before
+# 2015-04-13, 9.952 mas/px, y-axis PA offset 0.252 deg; Service et al. 2016
+# after, 9.971 mas/px, 0.262 deg), with the sky PA of the detector y-axis =
+# ROTPOSN - INSTANGL - offset (+ PARANG in vertical-angle mode).  Adding the
+# distortion map to the raw pixel position (not subtracting it) is the sign
+# that makes the three 2015 dither positions agree.
+# time = mean frame time converted UTC -> BJD_TDB (astropy).
 #
-# epoch      time[BJD_TDB]  sep     err_sep  pa       err_pa   source
-2456054.523      49.14   0.39     325.230   0.13   # 2012.3464 source 5
+# B is DEFINED as the component at PA ~325 deg from C in 2012 (Eastman et
+# al. 2016's 325.23 deg); in 2015 it is the one at ~280 deg (-45 deg in 3.6
+# yr fits the ~29 yr orbit; +135 deg does not).
+#
+# Uncertainties: the scatter between frames at ONE pointing (0.05-0.3 mas,
+# 0.05-0.36 deg) is far below the scatter between the three 2015 dither
+# positions (0.77 mas, 1.3 deg rms of the per-position means), i.e. the
+# template-mismatch error is set per pointing, not per frame.  2015 uses the
+# standard error of the three position means (0.45 mas, 0.76 deg); 2012
+# (one pointing) uses the full per-position rms.  Plate-scale and
+# north-angle calibration errors are negligible at 48 mas.
+#
+# Eastman et al. 2016 give 49.14 +/- 0.39 mas, 325.23 +/- 0.13 deg from the
+# same 2012 frames; this reduction differs by 1.3 mas and 0.8 deg, within
+# the per-pointing systematic above.  Do not use both (same photons).  The
+# 2012 J-band frames (not used) give 45.0 mas: the J PSF matches the
+# template worse (see the J-band B-C photometry in kelt4.sed.yaml).
+#
+# time[BJD_TDB]   sep     err_sep  pa       err_pa
+2456054.78267     47.86   0.80     324.46   1.40   # 2012.3478 NIRC2 Kp
+2457377.14543     48.22   0.50     279.65   0.80   # 2015.9689 NIRC2 Ks

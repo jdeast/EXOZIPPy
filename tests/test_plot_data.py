@@ -1031,9 +1031,7 @@ def test_point_to_plot_params_names_a_misshapen_input():
     out = Component._point_to_plot_params(
         None,
         point,
-        SimpleNamespace(
-            plot_params=[full, scal, in_point], plot_branch_labels=set()
-        ),
+        SimpleNamespace(plot_params=[full, scal, in_point]),
     )
     np.testing.assert_array_equal(out[0], [1.0, 2.0])
     assert out[1] == 2.0 and isinstance(out[1], float)
@@ -1048,17 +1046,7 @@ def test_point_to_plot_params_names_a_misshapen_input():
         Component._point_to_plot_params(
             None,
             point,
-            SimpleNamespace(plot_params=[full, bad], plot_branch_labels=set()),
-        )
-
-    # A branch-dependent input (System.plot_branch_labels; the V_c/V_e
-    # orbit's ecc) is never fed its initval: the point must carry the value
-    # the draw was assigned (exozippy/branches.py, review 1.8.14).
-    with pytest.raises(KeyError, match=r"'a\.full'.*branch-dependent"):
-        Component._point_to_plot_params(
-            None,
-            point,
-            SimpleNamespace(plot_params=[full], plot_branch_labels={"a.full"}),
+            SimpleNamespace(plot_params=[full, bad]),
         )
 
 
@@ -1171,9 +1159,13 @@ def test_sed_residual_is_log_data_minus_log_model_per_point(sed_built):
         model_log = []
         for p in points:
             row, side = plot_obj.point_row[p], plot_obj.point_side[p]
-            stars = plot_obj.blend_matrix[row] == side
-            zp = plot_obj.filter_params[plot_obj.filters[row]]["zp"]
-            flux = zp * np.sum(10 ** (-0.4 * m_star[stars, row]))
+            side_matrix = (
+                plot_obj.pos_matrix if side > 0 else plot_obj.neg_matrix
+            )
+            stars = side_matrix[row] == 1
+            col = plot_obj.point_col[p]
+            zp = plot_obj.filter_params[plot_obj.point_filter[p]]["zp"]
+            flux = zp * np.sum(10 ** (-0.4 * m_star[stars, col]))
             model_log.append(np.log10(flux * plot_obj.wave_filter[p]))
         oc, obs = residuals[combo], data[combo]
         np.testing.assert_array_equal(oc.x, obs.x)

@@ -1,6 +1,6 @@
 """Astrometric microlensing, stage 2: the centroid shift from
 VBMicrolensing's astrox accumulators through ``VBMDirectMagOp(astrometry=True)``
-(conventions.md C30; review 8.10.1).
+(conventions.md C6.2; review 8.10.1).
 
 What is pinned, and against what:
 
@@ -20,6 +20,8 @@ What is pinned, and against what:
 5. The photometric Op's A is untouched (``astrometry=False`` is the same
    code), and a NaN proposal yields three NaN outputs.
 """
+
+import logging
 
 import numpy as np
 import pytensor.tensor as pt
@@ -146,7 +148,7 @@ def _op_eval(op, p, times, obs):
     "companions",
     [
         [(1.2, 0.3, np.radians(30.0))],
-        [(0.8, 2.5, np.radians(-110.0))],  # q > 1 is legal (C14)
+        [(0.8, 2.5, np.radians(-110.0))],  # q > 1 is legal (C4.3)
         [(1.2, 0.3, np.radians(30.0)), (0.6, 0.05, np.radians(200.0))],
     ],
 )
@@ -343,13 +345,18 @@ def test_photometric_op_and_astrometric_op_agree_on_A():
         assert np.all(np.isfinite(dtau)) and np.all(np.isfinite(dbeta))
 
 
-def test_nan_proposal_gives_three_nan_outputs():
+def test_nan_proposal_gives_three_nan_outputs(caplog):
     op = VBMDirectMagOp(
         coords=COORDS, n_companions=1, use_rho=False, astrometry=True
     )
     p = [T0, U0, 20.0, 0.0, 0.0, np.nan, 0.3, 30.0]
-    with pytest.warns(RuntimeWarning, match="non-finite"):
+    with caplog.at_level(logging.WARNING, logger="exozippy"):
         outs = _op_eval(op, p, [T0, T0 + 1.0], np.zeros((2, 3)))
+    assert any(
+        "non-finite" in r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING"
+    )
     assert len(outs) == 3
     for o in outs:
         assert o.shape == (2,) and np.all(np.isnan(o))
