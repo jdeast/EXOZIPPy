@@ -105,11 +105,12 @@ class Source(Component):
             {
                 "key": "orbit",
                 "kind": "option",
+                "refers_to": ["orbit"],
                 "accepts": None,
                 "required": False,
                 "doc": (
                     "Source orbital motion -- xallarap (conventions.md "
-                    "C25; review 8.6.9): the orbit instance (name or index) "
+                    "C5.2; review 8.6.9): the orbit instance (name or index) "
                     "THIS source moves on; absent = a static source.  The "
                     "source must be alone on one side of that orbit; its "
                     "barycentric sky offset (the primary or the companion "

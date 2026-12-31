@@ -311,7 +311,7 @@ def _start_values(model, nodes):
 def _simulate(lens_offset, t, band):
     """The blended photocenter track (dE, dN) mas at ``t``, from the
     three stars' own five-parameter tracks, the background's linear track
-    (no parallax) and the C30 centroid shift of the source's images
+    (no parallax) and the C6.1 centroid shift of the source's images
     computed from the lens-source separation -- no model code but the
     ephemeris."""
     P_E, P_N = _pfac(t)
@@ -1153,7 +1153,7 @@ def test_neighbor_pm_is_free_under_the_galactic_prior_at_its_distance(
 
     tmp = truth_files[0]
     cfg, params = _unread_neighbor(tmp)
-    cfg["galacticmodel"] = [{"star_ndx": 1}]
+    cfg["galacticmodel"] = [{}]
     params["star.Neighbor.distance"] = {"initval": D_N}
     system, model = _build(cfg, params)
     star = system.star

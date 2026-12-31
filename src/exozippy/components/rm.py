@@ -32,8 +32,13 @@ import logging
 import numpy as np
 import pytensor.tensor as pt
 
+from ..constants import AMU_KG, C_MPS, K_B_SI
 from . import ltt
 from .limbdark import quad_limb_darkened_flux
+
+M_FE_KG = 55.845 * AMU_KG  # iron atom mass (thermal width), kg
+
+logger = logging.getLogger(__name__)
 
 
 # ==========================================================================
@@ -97,6 +102,40 @@ def bessj0(x):
 # ==========================================================================
 # Quadrature helpers (constant coefficients -> differentiable).
 # ==========================================================================
+# Where the Fourier integrals of rm_delta_v_core are cut: the value the
+# intrinsic line's own factor exp(-2 pi^2 beta^2 sigma^2) has fallen to.
+SIGMA_CUT = 1e-5
+
+# The kernel's quadrature, sized by r = vsini / beta at graph-build time.
+# Across that range the rotational factor J0(2 pi sigma vsini t) oscillates
+# ~0.76 r times, so both node counts scale with r.  Measured against a dense
+# Hirano+2011 Eq. 16 (1.44% depth, zeta 5 km/s, x across the disk): the error
+# stays below 0.05 m/s while n_sigma >= 3.2 r and n_gl >= 2 r (n_gl 64 is
+# enough below r ~ 20), and below those it does not degrade gently -- it
+# jumps to thousands of m/s.  Hence a margin on both counts (RM_NODES_*), a
+# margin on the start's r (RM_RATIO_MARGIN, since vsini and beta are sampled),
+# and a floor (RM_RATIO_FLOOR) that covers vsini <= 160 km/s at beta = 4 km/s
+# whatever the start, at the cost master's fixed 201 x 64 grid had.
+RM_NODES_PER_RATIO_SIGMA = 4.0
+RM_NODES_PER_RATIO_GL = 2.0
+RM_N_SIGMA_MIN = 101
+RM_N_GL_MIN = 64
+RM_RATIO_MARGIN = 1.5
+RM_RATIO_FLOOR = 40.0
+
+
+def rm_quadrature(vsini_over_beta):
+    """``(n_sigma, n_gl, r_max)`` for a kernel whose start has vsini / beta
+    = ``vsini_over_beta``: the static node counts, and the largest
+    vsini / beta they resolve (see the constants above)."""
+    r_max = max(RM_RATIO_FLOOR, RM_RATIO_MARGIN * float(vsini_over_beta))
+    n_sigma = max(
+        RM_N_SIGMA_MIN, int(np.ceil(RM_NODES_PER_RATIO_SIGMA * r_max))
+    )
+    n_gl = max(RM_N_GL_MIN, int(np.ceil(RM_NODES_PER_RATIO_GL * r_max)))
+    return n_sigma, n_gl, r_max
+
+
 def _gl_nodes_weights(n_gl=64):
     nodes, weights = np.polynomial.legendre.leggauss(n_gl)
     return (0.5 * (nodes + 1.0)).astype("float64"), (0.5 * weights).astype(
@@ -147,8 +186,7 @@ def rm_delta_v_core(
     vbeta=4000.0,
     vgamma=1000.0,
     n_sigma=201,
-    n_gl=64,
-    sigma_floor_kms=0.1,
+    n_gl=128,
 ):
     """Differentiable Hirano+2011 RM anomaly [m/s].
 
@@ -161,20 +199,23 @@ def rm_delta_v_core(
     n_sigma, n_gl : quadrature resolution (static; baked at graph-build time).
 
     The sigma grid COUNT is static (shape must be static in a symbolic graph),
-    but its RANGE tracks the sampled vsini + zeta -- preserving allesfast's
-    adaptive sigma_max: sigma = sigma_max * u with a constant grid u in (0, 1].
+    but its RANGE tracks the sampled vbeta: sigma = sigma_max * u with a
+    constant grid u in (0, 1].
     """
     vsini_kms = vsini / 1e3
     zeta_kms = vzeta / 1e3
     beta_kms = vbeta / 1e3
     gamma_kms = vgamma / 1e3
 
-    # Adaptive sigma grid (allesfast): the integration RANGE tracks the sampled
-    # vsini+zeta (sigma_max = 5/(vsini+zeta+floor), ~5 broadening correlation
-    # lengths) while the node COUNT stays static -- so the fixed n_sigma nodes
-    # keep the same relative resolution at any vsini (a grid frozen to a constant
-    # under-resolves once the sampled vsini exceeds the frozen reference).
-    sigma_max = 5.0 / (vsini_kms + zeta_kms + sigma_floor_kms)  # scalar tensor
+    # Both integrals carry exp(-2 pi^2 beta^2 sigma^2), the transform of the
+    # intrinsic (thermal + microturbulent + instrumental) line, so they end
+    # where that factor reaches SIGMA_CUT -- and only there: the rotational
+    # and macroturbulent factors need not have decayed.  (The range used to
+    # be 5/(vsini + zeta), which for a rapid rotator stops while the kernel is
+    # still oscillating: 13 m/s, 1.3 % of the anomaly, at vsini = 86 km/s and
+    # beta = 4 km/s, and 9 % at 180 and 3 km/s.)  vbeta > 0 always, through
+    # the spectrograph's resolution (hirano_beta).
+    sigma_max = np.sqrt(-0.5 * np.log(SIGMA_CUT)) / (np.pi * beta_kms)
     u = np.linspace(1e-8, 1.0, n_sigma).astype("float64")
     sigma = sigma_max * pt.as_tensor_variable(u)  # (n_sigma,)
 
@@ -330,29 +371,53 @@ def resolve_rm_indices(system, orbit_name, band_name=None):
     return orbit_idx, planet_idx, band_idx
 
 
+def hirano_beta(resolution, teff, xi, sqrt=np.sqrt):
+    """Hirano+2011 Eq. 20 Gaussian width [m/s]: sqrt(beta_IP^2 + beta_th^2 + xi^2).
+
+    beta is the 1/e HALF-WIDTH of Hirano's Gaussian, G(v) = exp(-v^2/beta^2)/(beta sqrt(pi))
+    (Eq. 14), i.e. sqrt(2) x the standard deviation -- NOT sigma.  Every term is in that
+    convention: beta_th = sqrt(2 k teff / m_Fe) (most-probable speed), xi = microturbulence
+    (Gray convention), and beta_IP = FWHM_IP / (2 sqrt(ln 2)) = c / (R 2 sqrt(ln 2)).
+    (c / (R 2 sqrt(2 ln 2)) would be sigma and understates beta_IP by sqrt(2).)"""
+    beta_ip = C_MPS / (float(resolution) * 2.0 * np.sqrt(np.log(2.0)))
+    return sqrt(beta_ip**2 + 2.0 * K_B_SI * teff / M_FE_KG + xi**2)
+
+
 def compute_rm_rv(
     system,
     time,
     orbit_idx,
     planet_idx,
     band_idx,
-    n_sigma=201,
     model="hirano2011",
     light_travel_time_active=True,
+    *,
+    resolution,
+    quadrature=None,
 ):
     """Assemble the RM RV distortion [m/s] for one orbit at ``time``.
+
+    Line broadening (Hirano+2011): builds the
+    Gaussian width per file as beta = sqrt(beta_IP^2 + beta_th^2 + xi^2), with
+    beta_IP = c / (R 2 sqrt(ln 2)) from ``resolution`` (R), beta_th =
+    sqrt(2 k teff / m_Fe) from the star's teff, and xi = star.vmicro; the
+    Lorentzian width is star.vgamma.
 
     Geometry reuses ``orbit.get_true_anomaly`` (differentiable, exoplanet-core
     kepler) + the projected-obliquity projection ``rm_planet_xyz``.  a/Rstar and
     Rp/Rstar come from the ``planet`` component (``ar``, ``p``); the limb-
     darkening (u1, u2) from the ``rm_band`` Band -- same nodes the transit model
     uses, so the RM and transit LD are consistent.  Broadening terms
-    (vzeta/vbeta/vgamma) are the shared stellar nodes; vsini + lambda are on the
+    (vmacro/vmicro/vgamma) are the shared stellar nodes; vsini + lambda are on the
     orbit (coupled via the sqrt(vsini)cos/sin(lambda) reparameterization).
 
     ``model`` selects the kernel: ``hirano2011`` (default; the disk integral,
     rm_delta_v_core) or ``hirano2010`` (the fast closed-form series, uses only
     vsini + vbeta).  Both share the geometry (x, flux) computed here.
+
+    ``quadrature`` is ``(n_sigma, n_gl)`` for the ``hirano2011`` kernel,
+    from ``rm_quadrature_at_start`` (sized ONCE, at build time, from the
+    start; every later evaluation -- the charts -- reuses it).
 
     ``light_travel_time_active`` gates the Roemer-delay correction on the
     true-anomaly seam only (see below) -- caller-supplied (from the
@@ -398,10 +463,12 @@ def compute_rm_rv(
     # them unguarded would crash a config that built fine before this
     # existed.
     if light_travel_time_active and not ltt.orbit_supports_ltt(orbit):
-        logging.warning(
-            "rm: light-travel-time correction disabled -- the orbit does "
-            "not define %s (its bodies did not resolve). Set "
-            "light_travel_time: false on the RV file to silence this.",
+        logger.warning(
+            "[rvinstrument] RM light-travel-time correction disabled for "
+            "orbit %s: the orbit does not define %s (its bodies did not "
+            "resolve).  Set light_travel_time: false on the RV file to "
+            "silence this.",
+            orbit.names[orbit_idx],
             ", ".join(ltt.REQUIRED_ORBIT_PARAMS),
         )
         light_travel_time_active = False
@@ -449,16 +516,27 @@ def compute_rm_rv(
     flux = quad_limb_darkened_flux(rho, rprs, u1, u2)
     flux = pt.switch(pt.ge(z, 0.0), flux, 1.0)
 
-    # Broadening (vmacro/vbeta/vmicro) belongs to the transited star -- the
+    # Broadening (vmacro/vmicro/vgamma) belongs to the transited star -- the
     # primary of this orbit -- not necessarily star 0 (multi-star systems).
     star_idx = rm_primary_star_index(orbit, orbit_idx)
     vsini = orbit.vsini.value[orbit_idx]
     vzeta = star.vmacro.value[star_idx]
-    vbeta = star.vbeta.value[star_idx]
-    vgamma = star.vmicro.value[star_idx]
+    vgamma = star.vgamma.value[star_idx]
+    vbeta = hirano_beta(
+        resolution,
+        star.teff.value[star_idx],
+        star.vmicro.value[star_idx],
+        sqrt=pt.sqrt,
+    )
 
     if model == "hirano2010":
         return rm_delta_v_hirano2010(x, flux, vsini, vbeta)
+    if quadrature is None:
+        raise ValueError(
+            "[rm] the hirano2011 kernel needs its quadrature "
+            "(rm_quadrature_at_start, sized once at build time)."
+        )
+    n_sigma, n_gl = quadrature
     return rm_delta_v_core(
         x,
         y,
@@ -471,6 +549,93 @@ def compute_rm_rv(
         vbeta=vbeta,
         vgamma=vgamma,
         n_sigma=n_sigma,
+        n_gl=n_gl,
+    )
+
+
+def rm_quadrature_at_start(system, orbit_idx, resolution):
+    """``(n_sigma, n_gl, r_max)`` for one RM file, from vsini and beta at
+    the model's start (``rm_quadrature``).  Must run inside the model
+    context, at build time.
+
+    Evaluated from the graph's own nodes at ``System.get_raw_start``, not
+    read from a Parameter's ``initval``: vsini is usually DERIVED (from
+    sqrt(vsini) cos/sin lambda), and a derived parameter's initval is its
+    defaults.yaml value, never the start the model begins from.  A restart
+    file carries the posterior, so a rerun re-sizes from it; the posterior
+    check (``rm_posterior_ratio_warning``) says when one is needed.
+    """
+    import pymc as pm
+
+    orbit, star = system.orbit, system.star
+    star_idx = rm_primary_star_index(orbit, orbit_idx)
+    model = pm.modelcontext(None)
+    nodes = [
+        orbit.vsini.value[orbit_idx],
+        star.teff.value[star_idx],
+        star.vmicro.value[star_idx],
+    ]
+    fn = model.compile_fn(
+        model.replace_rvs_by_values(nodes),
+        inputs=model.value_vars,
+        point_fn=True,
+        on_unused_input="ignore",
+    )
+    vsini0, teff0, vmicro0 = (
+        float(np.asarray(v)) for v in fn(system.get_raw_start(model))
+    )
+    beta0 = float(hirano_beta(resolution, teff0, vmicro0, sqrt=np.sqrt))
+    n_sigma, n_gl, r_max = rm_quadrature(vsini0 / beta0)
+    logger.info(
+        f"[rm] orbit {orbit.names[orbit_idx]}: start vsini "
+        f"{vsini0 / 1e3:.3g} km/s, beta {beta0 / 1e3:.3g} km/s; kernel "
+        f"quadrature n_sigma={n_sigma}, n_gl={n_gl}, accurate to vsini/beta "
+        f"= {r_max:.0f} (vsini {r_max * beta0 / 1e3:.0f} km/s)."
+    )
+    return n_sigma, n_gl, r_max
+
+
+def rm_posterior_ratio_warning(system, orbit_idx, resolution, r_max, label):
+    """A warning string when the posterior's vsini / beta passes the ``r_max``
+    the kernel was sized for at build time, else None.
+
+    Past it the anomaly is not slightly off but can be wrong by its own size
+    (see ``rm_quadrature``), so every draw beyond it was scored by a wrong
+    model.  Reads each Parameter's distributed posterior (user units, sample
+    axis last) through ``to_internal``.
+    """
+    orbit, star = system.orbit, system.star
+    star_idx = rm_primary_star_index(orbit, orbit_idx)
+
+    def draws(par, i):
+        """Internal-unit draws of element i; a PINNED element (vmicro and
+        vgamma are by default) has no posterior, only its value."""
+        if par.posterior is None:
+            if par.element_is_sampled(i) or par.element_is_derived(i):
+                raise ValueError(
+                    f"[rm] {par.label}[{i}] varies but has no distributed "
+                    f"posterior; call System.distribute_posterior first."
+                )
+            return np.atleast_1d(np.asarray(par.initval, dtype=float))[[i]]
+        post = np.asarray(par.posterior, dtype=float)
+        if post.ndim > 1:
+            post = post[i]
+        return np.asarray(par.to_internal(post, index=i), dtype=float)
+
+    vsini = draws(orbit.vsini, orbit_idx)
+    teff = draws(star.teff, star_idx)
+    vmicro = draws(star.vmicro, star_idx)
+    ratio = vsini / hirano_beta(resolution, teff, vmicro, sqrt=np.sqrt)
+    frac = float(np.mean(ratio > r_max))
+    if frac == 0.0:
+        return None
+    return (
+        f"RM ({label}, orbit {orbit.names[orbit_idx]}): {frac:.0%} of the "
+        f"posterior has vsini/beta above {r_max:.0f}, the largest the "
+        f"Hirano+2011 kernel was sized for from the start (max "
+        f"{np.max(ratio):.0f}); those draws were scored by an anomaly that "
+        f"can be wrong by its own size.  Rerun from the restart file, whose "
+        f"vsini start sizes the kernel for it."
     )
 
 
@@ -493,10 +658,27 @@ def rm_enabled(system):
     return len(rm_orbits_in_system(system)) > 0
 
 
+# Label of the RM kernel's teff reading in Star.structure_consumers. RM is
+# not an independent temperature constraint: the Hirano Gaussian width reads
+# teff only through 2 k teff / m_Fe + vmicro**2, degenerate with vmicro.
+RM_TEFF_CONSUMER_LABEL = "rm(thermal broadening)"
+
+# What changed for RM configs in 2026-12, quoted by the validation errors.
+RM_BETA_MIGRATION = (
+    "star.vbeta was removed: the Rossiter-McLaughlin Gaussian width is now "
+    "derived per RV file from `resolution:` (instrumental), teff (thermal) "
+    "and star.vmicro, which is now the microturbulence xi. The Lorentzian "
+    "width, which vmicro used to set, is star.vgamma (pinned at 1000 m/s by "
+    "default). Remove any star.vbeta entry, add `resolution: <R>` to each "
+    "rvinstrument file with `rm:`, and check that any vmicro prior is a "
+    "microturbulence value."
+)
+
+
 def rm_primary_star_indices(system):
     """Star indices that are the transited primary of an `rm:`-targeted
     orbit (mirrors dopptom.dt_primary_star_indices).  The Hirano kernel
-    reads only these stars' vmacro/vbeta/vmicro, so they are the set the
+    reads only these stars' vmacro/vmicro/vgamma, so they are the set the
     star component declares those terms for -- a system-wide switch
     would hand every other star three likelihood-free sampled
     dimensions."""

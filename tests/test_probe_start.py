@@ -166,6 +166,34 @@ def test_a_path_the_engine_cannot_reach_is_reported_not_derivable():
     assert got.source == "not derivable"
 
 
+def test_a_linked_path_is_derived_without_probing_its_dependency():
+    """
+    Given star B's initfeh linked to star A's (sigma 0), neither of them an
+      engine symbol,
+    When B's track coordinates are probed WITHOUT A's -- as the EEP seed asks,
+      one star at a time --
+    Then B's initfeh is A's start (stage 4 derives it so), not "not
+      derivable", and the probe still leaves the symbol map as it was.
+    """
+    # Arrange
+    cm = _cm(
+        {
+            "star.A.initfeh": {"initval": 0.2},
+            "star.B.initfeh": {"initval": "star.A.initfeh", "sigma": 0},
+        },
+        {"star": [{"name": "A"}, {"name": "B"}]},
+    )
+    symbols_before = dict(cm.master_symbol_map)
+
+    # Act
+    got = cm.probe_start(["star.1.logmass", "star.1.initfeh"])
+
+    # Assert
+    assert got["star.1.initfeh"].derivable
+    assert got["star.1.initfeh"].value == pytest.approx(0.2)
+    assert cm.master_symbol_map == symbols_before
+
+
 def test_an_engine_failure_raises_naming_the_path(monkeypatch):
     """
     Given a relaxation engine that fails,

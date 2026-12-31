@@ -464,7 +464,10 @@ def test_transit_eval_and_radius_shift(transit_evaluator):
     system, model, ev, base_raw = transit_evaluator
     uid = _unphased_id(ev)
     pid = _phased_id(ev)
-    pr = system.planet.radius
+    # A transit fit samples p = R_P/R_* by default (fitp, #624), so the
+    # slider that makes the planet bigger is p's; R_P is derived from it.
+    assert system.planet.radius_parameterizations == ["ratio"]
+    pr = system.planet.p
 
     base = ev.eval_plots(base_raw)
     y0 = np.asarray(base[uid]["model"]["y"])
@@ -475,11 +478,11 @@ def test_transit_eval_and_radius_shift(transit_evaluator):
     factor = float(np.atleast_1d(pr._get_conversion_factors())[0])
     cur_user = cur * factor
 
-    shifted = ev.set_value("planet.b.radius", cur_user * 1.05, base_raw)
+    shifted = ev.set_value("planet.b.p", cur_user * 1.05, base_raw)
     shifted_out = ev.eval_plots(shifted)
     y1 = np.asarray(shifted_out[uid]["model"]["y"])
     py1 = np.asarray(shifted_out[pid]["model"]["y"])
-    restored = ev.set_value("planet.b.radius", cur_user, shifted)
+    restored = ev.set_value("planet.b.p", cur_user, shifted)
     restored_out = ev.eval_plots(restored)
     y2 = np.asarray(restored_out[uid]["model"]["y"])
     py2 = np.asarray(restored_out[pid]["model"]["y"])

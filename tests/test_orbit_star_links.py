@@ -53,7 +53,7 @@ def _config(files, model_root, orbits, stars=("A", "B")):
     cfg = {
         "star": [{"name": s} for s in stars],
         "orbit": orbits,
-        "galacticmodel": [{"star_ndx": 0}],
+        "galacticmodel": [{}],
         "evolutionarymodel": [
             {"star": s, "model_root": model_root} for s in stars
         ],
@@ -236,6 +236,41 @@ def test_a_second_stage_3_pass_keeps_the_links_without_a_warning(
 
 
 @pytest.mark.slow
+def test_a_second_pass_does_not_repeat_the_first_passs_log_lines(
+    files, model_root, caplog, monkeypatch
+):
+    """
+    Given an orbit group, whose stage-3 pass logs the links it makes,
+    When System.prepare runs stages 3 and 4 a second time (forced here by a
+    start re-read that settles after one pass, as the mulensinstrument flux
+    bootstrap does),
+    Then the link line is printed once, not once per pass -- while the
+    re-read's own message, new in the second pass, still prints.
+    """
+    from exozippy.components.star.star import Star
+
+    calls = {"n": 0}
+
+    def reread_once(self, system):
+        calls["n"] += 1
+        return [("start re-read for the test", [])] if calls["n"] == 1 else []
+
+    monkeypatch.setattr(Star, "reread_after_starts", reread_once)
+    # DEBUG: the link line is a decision that follows from the config
+    # (docs/logging.md); the dedup it checks is level-blind.
+    with caplog.at_level(logging.DEBUG, logger="exozippy"):
+        _prepare(_config(files, model_root, [ORBITS["static"]]), _params())
+    assert calls["n"] == 2, "the second pass did not run"
+    link_lines = [
+        r for r in caplog.records if "orbit group: B shares" in r.message
+    ]
+    assert len(link_lines) == 1
+    assert any(
+        "start re-read for the test" in r.message for r in caplog.records
+    )
+
+
+@pytest.mark.slow
 def test_a_user_soft_link_breaks_exactly_that_link(files, model_root, caplog):
     """
     Given a soft link the user wrote on B's age (sigma > 0),
@@ -285,13 +320,14 @@ def test_an_identical_hand_link_is_redundant_not_doubled(
     KELT-4 params file writes),
     When the system is prepared,
     Then the user's link is kept as the only link on that element, and a
-    warning says it is redundant.
+    DEBUG line says it is redundant (it changes nothing in the model, so it
+    is not a WARNING: docs/logging.md).
     """
     params = _params(
         {"star.B.distance": {"initval": "star.A.distance", "sigma": 0}}
     )
     with caplog.at_level(
-        logging.WARNING, logger="exozippy.components.star.star"
+        logging.DEBUG, logger="exozippy.components.star.star"
     ):
         system = _prepare(
             _config(files, model_root, [ORBITS["static"]]), params
@@ -387,15 +423,21 @@ def test_a_bare_rv_initval_on_the_member_is_reported_unused(
     """
     Given a bare initval on B's rv (a start, not a statement),
     When the system is prepared,
-    Then B's rv is still orbit-linked and an INFO line says the initval is
-    unused.
+    Then B's rv is still orbit-linked and a WARNING says the initval is
+    ignored, with the remedy (a value the user wrote that the model does not
+    use: docs/logging.md).
     """
     params = _params({"star.B.rv": {"initval": 5000.0}})
-    with caplog.at_level(logging.INFO, logger="exozippy.components.star.star"):
+    with caplog.at_level(
+        logging.WARNING, logger="exozippy.components.star.star"
+    ):
         system = _prepare(
             _config(files, model_root, [ORBITS["static"]]), params
         )
     assert _orbit_links(system)["star.1.rv"] == "star.0.rv"
     assert any(
-        "unused" in r.message and "B.rv" in r.message for r in caplog.records
+        r.levelno == logging.WARNING
+        and "IGNORED" in r.message
+        and "B.rv" in r.message
+        for r in caplog.records
     )

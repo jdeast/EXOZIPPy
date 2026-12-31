@@ -438,6 +438,14 @@ network. Offline with a cold cache, run it once with network first:
 python -c "from exozippy.utilities import zenodo; zenodo.fetch_every_record()"
 ```
 
+**On-demand records are the exception.** A record listed in `zenodo_assets.ON_DEMAND`
+-- today only the 3.3 GB R = 20000 NextGen spectra that synthesize a missing BC column
+(`models/NextGen/bc_synthesis.py`) -- is skipped by `fetch_every_record`, so neither the
+prewarm nor CI's cache step downloads it, and `zenodo_ci_cache.py prune` drops any copy
+of it from the CI cache entry. No test may fetch it: the synthesis tests build tiny fake
+processed-spectra parquets instead (`tests/test_bc_synthesis.py`). Its owner still has a
+`fetch_all()`, for pre-fetching it by hand on a machine that will run offline.
+
 **On CI** (`.github/workflows/tests.yml`) one `actions/cache` entry holds that machine
 cache directory (`EXOZIPPY_CACHE_DIR` is set in the job env), keyed on the OS and the
 hash of `zenodo_assets.py`, so a new pin is a new entry by construction; restore-keys
@@ -502,6 +510,18 @@ shards (`scripts/pytest_shard.py`, packing longest-file-first from
 is nothing to cut, so the remaining lever is more machines -- **4 ubuntu shards and 3
 macOS** (macOS is 3.2x faster per worker-second, and the free plan caps concurrent macOS
 jobs at 5).
+
+**macOS is advisory on pull requests** (2026-12-28). Hosted macOS runners are
+scarce, and a leg that is never acquired fails without running a test, which
+used to turn the required `test` gate red on its own. Now `tests.yml`'s `changes`
+job decides: on a pull request, or a dispatch from a branch other than master,
+`test` requires every ubuntu leg and lint and reports macOS as a warning; on a
+master push, the nightly, a tag or a release run, macOS gates as before, and a
+macOS failure on master keeps one tracking issue open (`macos-issue`). An
+advisory run that changes only `examples/`, `docs/`, Markdown,
+`tests/durations.json` or `LICENSE` gets no macOS legs at all, and the Intel
+macOS workflow skips such pull requests too. Both workflows cancel a pull
+request's superseded run when a new commit arrives.
 
 Where that lever runs out (re-measured 2026-09-14). `--dist loadfile` pins a file to
 one worker, so a shard cannot beat its slowest file's serial time, and a CI job's wall

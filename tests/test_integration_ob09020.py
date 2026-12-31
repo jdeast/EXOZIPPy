@@ -168,10 +168,11 @@ def ob09020_result(tmp_path_factory):
 
 
 # One row of run.inspect_start's startup table, as the file log handler
-# writes it (same parser as test_integration_kelt4.read_start_table):
-#   ... exozippy.run:   star.L1.logmass |     -0.05158703 |  0.015 | dex(solMass) | ...
+# writes it, one bare continuation line per row of the one-record table (same
+# parser as test_integration_kelt4.read_start_table):
+#      star.L1.logmass |     -0.05158703 |  0.015 | dex(solMass) | ...
 _START_ROW = re.compile(
-    r"exozippy\.run:\s+(?P<label>[A-Za-z_][\w.]*)\s+\|"
+    r"^\s*(?P<label>[A-Za-z_][\w.]*)\s+\|"
     r"\s+(?P<value>\S+)\s+\|"
     r"\s+(?P<scale>\S+)\s+\|"
     r"\s+(?P<units>[^|]*?)\s*\|"
@@ -298,7 +299,7 @@ def test_run_fit_ob09020_trace_has_expected_variables(ob09020_result):
     }
     missing = expected - posterior_vars
     assert not missing, f"Missing expected posterior variables: {missing}"
-    # No sampled geometry coordinates in keplerian mode (C24, 5b).  The
+    # No sampled geometry coordinates in keplerian mode (C5.1, 5b).  The
     # event's t_E / theta_E / pi_E are pure-expression parameters and so
     # are never in idata.posterior either (they are reached through the
     # component's Parameter.posterior; see outputs.md) -- not asserted

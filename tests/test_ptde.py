@@ -234,6 +234,77 @@ def test_active_rungs_hot_rungs_thinned_on_alternate_steps():
     )
 
 
+def test_active_rungs_no_thinning_before_thin_after():
+    """
+    Given thinning (factor=4, start=4, n_temps=8) with thin_after=6,
+    When _active_rungs is called before and after step 6,
+    Then every rung moves on every step before it, and the factor-4 pattern
+      holds from it on (a thinned rung lags the rung below it during burn-in,
+      which collapses the swap between them).
+    """
+    for step in range(6):
+        assert _active_rungs(
+            step, n_temps=8, thin_start=4, thin_factor=4, thin_after=6
+        ) == list(range(8))
+    assert _active_rungs(
+        6, n_temps=8, thin_start=4, thin_factor=4, thin_after=6
+    ) == [0, 1, 2, 3]
+    assert _active_rungs(
+        8, n_temps=8, thin_start=4, thin_factor=4, thin_after=6
+    ) == list(range(8))
+
+
+def test_ptde_rejects_a_negative_rung_thin_after():
+    """
+    Given rung_thin_after=-1,
+    When ptde_sample starts,
+    Then it raises, naming the key.
+    """
+    with pytest.raises(ValueError, match="rung_thin_after"):
+        ptde_sample(
+            _simple_model(),
+            _MinimalSystem(),
+            draws=5,
+            tune=5,
+            n_temps=2,
+            n_chains=4,
+            cores=1,
+            seed=1,
+            rung_thin_factor=2,
+            rung_thin_after=-1,
+        )
+
+
+def test_ptde_progress_line_reports_per_rung_lp(caplog):
+    """
+    Given a 3-rung PTDE run,
+    When a progress line is logged,
+    Then it carries one median lp per rung, so a rung lagging its
+      neighbors is a one-line read.
+    """
+    with caplog.at_level(1, logger="exozippy.samplers.ptde"):
+        ptde_sample(
+            _simple_model(),
+            _MinimalSystem(),
+            draws=10,
+            tune=10,
+            n_temps=3,
+            T_max=4.0,
+            n_chains=4,
+            cores=1,
+            seed=1,
+            log_interval=5,
+        )
+    lines = [
+        r.message
+        for r in caplog.records
+        if r.message.startswith("PTDE ") and "lp=[" in r.message
+    ]
+    assert lines
+    lp_field = lines[-1].split("lp=[", 1)[1].split("]", 1)[0]
+    assert len(lp_field.split(",")) == 3
+
+
 def test_ptde_rung_thinning_runs_end_to_end():
     """
     Given a simple 2-temp model with rung_thin_factor=2,
@@ -256,6 +327,7 @@ def test_ptde_rung_thinning_runs_end_to_end():
         log_interval=100,
         rung_thin_factor=2,
         rung_thin_start=2,
+        rung_thin_after=5,
     )
     assert idata.posterior.sizes["draw"] == 30
     assert idata.posterior.sizes["chain"] == 4
@@ -705,7 +777,7 @@ def test_sync_eval_timeout_rejects_the_proposal_and_recycles(
     model.compile_logp = lambda *a, **k: _slower_than(1.0)
 
     # ACT
-    with caplog.at_level(logging.INFO, logger="exozippy.samplers.ptde"):
+    with caplog.at_level(logging.DEBUG, logger="exozippy.samplers.ptde"):
         idata = ptde_sample(
             model,
             _MinimalSystem(),
@@ -1006,6 +1078,186 @@ def test_an_early_stop_does_not_allocate_the_draws_it_never_takes(sampler):
         f"peak {peak_mb:.0f} MB -- the full 96 MB draw buffer was allocated "
         f"for a run that took {idata.posterior.sizes['draw']} draws"
     )
+
+
+def _thin_kwargs(**over):
+    """A short, fully-run (no early stop) invocation for the nthin tests."""
+    kwargs = dict(
+        draws=25,
+        tune=5,
+        n_temps=2,
+        T_max=2.0,
+        n_chains=4,
+        cores=1,
+        seed=11,
+        log_interval=10**6,
+        min_ess=None,
+        max_rhat=None,
+        store_hot_chains=False,
+    )
+    kwargs.update(over)
+    return kwargs
+
+
+def _spy_on_draw_storage(monkeypatch):
+    """Record every T=1 growth request: the draws `needed` and the capacity
+    the buffers have afterwards.  Both loops call the helper through the
+    _common module, so patching the attribute intercepts both."""
+    from exozippy.samplers import _common
+
+    seen = {"needed": [], "capacity": []}
+    real = _common.grow_draw_storage
+
+    def spy(stored_raw, stored_lp, needed, *a, **k):
+        out = real(stored_raw, stored_lp, needed, *a, **k)
+        seen["needed"].append(int(needed))
+        seen["capacity"].append(int(out.shape[1]))
+        return out
+
+    monkeypatch.setattr(_common, "grow_draw_storage", spy)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    [ptde_sample, ptde_async_sample],
+    ids=["ptde", "ptde_async"],
+)
+def test_both_samplers_store_only_every_nthin_th_draw(sampler, monkeypatch):
+    """
+    Given nthin=4 and draws=25,
+    When either PTDE sampler runs to completion,
+    Then the T=1 buffers never hold more than ceil(25/4) = 7 draws per
+      chain, and the trace carries draws 0, 4, ..., 24 under their TRUE
+      draw numbers, marked as thinned in memory.
+
+    Review 6.4.7: nthin used to act only at the save, so the buffers held
+    every draw -- ~190 kB/draw on a 40-parameter fit, and four nthin=10,
+    draws=100000 NRES fits were killed at 19-24 GB.  A storage fix to one
+    PTDE sampler is not done until this covers both (samplers.md, 6.4.6).
+    """
+    # ARRANGE
+    from exozippy.samplers._common import NTHIN_IN_MEMORY_ATTR
+
+    seen = _spy_on_draw_storage(monkeypatch)
+
+    # ACT
+    idata = sampler(_simple_model(), _MinimalSystem(), **_thin_kwargs(nthin=4))
+
+    # ASSERT
+    assert max(seen["needed"]) == 7
+    assert max(seen["capacity"]) == 7
+    assert idata.posterior.sizes["draw"] == 7
+    np.testing.assert_array_equal(
+        idata.posterior["draw"].values, np.arange(0, 25, 4)
+    )
+    np.testing.assert_array_equal(
+        idata.sample_stats["draw"].values, np.arange(0, 25, 4)
+    )
+    assert idata.posterior.attrs[NTHIN_IN_MEMORY_ATTR] == 4
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    [ptde_sample, ptde_async_sample],
+    ids=["ptde", "ptde_async"],
+)
+def test_in_memory_thinning_keeps_the_draws_save_thinning_kept(sampler):
+    """
+    Given the same seed, run once with nthin=1 and once with nthin=3,
+    When the nthin=1 trace is thinned the way run.py's save used to thin it,
+    Then the two traces are identical: same values, same lp, same draw
+      numbers.  Thinning in memory changes what is HELD, not what is kept
+      -- the proposal path does not read the buffers, so it is bit-identical.
+
+    ptde_async is deterministic at cores=1 (results arrive in submission
+    order); with a pool it is not, which is why this pins cores=1.
+    """
+    # ARRANGE / ACT
+    full = sampler(_simple_model(), _MinimalSystem(), **_thin_kwargs(nthin=1))
+    thin = sampler(_simple_model(), _MinimalSystem(), **_thin_kwargs(nthin=3))
+    expected = full.sel(draw=slice(None, None, 3))
+
+    # ASSERT
+    for var in ("x", "y"):
+        np.testing.assert_array_equal(
+            thin.posterior[var].values, expected.posterior[var].values
+        )
+    np.testing.assert_array_equal(
+        thin.sample_stats["lp"].values, expected.sample_stats["lp"].values
+    )
+    np.testing.assert_array_equal(
+        thin.posterior["draw"].values, expected.posterior["draw"].values
+    )
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    [ptde_sample, ptde_async_sample],
+    ids=["ptde", "ptde_async"],
+)
+def test_convergence_checks_count_stored_draws(sampler, monkeypatch):
+    """
+    Given nthin=2 and draws=250 (125 stored per chain) and a convergence
+      target that is never met,
+    When either sampler runs,
+    Then the early-stop test runs on the thinned buffers at the schedule's
+      STORED counts (100, 111, 123 -- three checks, not the nine a raw count
+      would trigger), every draw it is handed has been written, and the GUI
+      progress payload reports the same stored count its snapshot slices.
+    """
+    # ARRANGE
+    from exozippy.samplers import _common
+
+    checks, states = [], []
+    real = _common._check_convergence
+
+    def spy(stored_raw, n_draws, min_ess, max_rhat, stored_lp=None):
+        checks.append(n_draws)
+        # every stored slot the check reads has been written (a standard
+        # normal's lp is never exactly the zero the buffer is padded with)
+        assert np.all(stored_lp[:, :n_draws] != 0.0)
+        return real(stored_raw, n_draws, min_ess, max_rhat, stored_lp)
+
+    monkeypatch.setattr(_common, "_check_convergence", spy)
+
+    # ACT
+    idata = sampler(
+        _simple_model(),
+        _MinimalSystem(),
+        **_thin_kwargs(
+            draws=250,
+            nthin=2,
+            min_ess=10**9,
+            max_rhat=1.01,
+            progress_callback=states.append,
+        ),
+    )
+
+    # ASSERT
+    assert idata.posterior.sizes["draw"] == 125
+    assert len(checks) == 3
+    for n, at in zip(checks, (100, 111, 123)):
+        assert at <= n <= 125
+    if sampler is ptde_sample:
+        assert checks == [100, 111, 123]
+    assert [s["n_draws"] for s in states] == checks
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    [ptde_sample, ptde_async_sample],
+    ids=["ptde", "ptde_async"],
+)
+@pytest.mark.parametrize("bad", [0, -2, 2.5, True, "3"])
+def test_both_samplers_reject_a_bad_nthin(sampler, bad):
+    """
+    Given an nthin that is not an integer >= 1,
+    When either sampler is called,
+    Then it raises before sampling (one validator, both samplers).
+    """
+    with pytest.raises((TypeError, ValueError), match="nthin must"):
+        sampler(_simple_model(), _MinimalSystem(), **_thin_kwargs(nthin=bad))
 
 
 @pytest.mark.parametrize(
@@ -1968,7 +2220,7 @@ def test_sync_reports_its_mode_hop_acceptance_at_wrap_up(caplog):
     cannot drift apart again; sync's counts span the draw phase, because its
     counters are zeroed at the tune -> draw boundary.
     """
-    with caplog.at_level(logging.INFO, logger="exozippy.samplers.ptde"):
+    with caplog.at_level(logging.DEBUG, logger="exozippy.samplers.ptde"):
         ptde_sample(
             _simple_model(),
             _MinimalSystem(),
@@ -2092,7 +2344,7 @@ def test_gamma_adapts_on_a_tune_window_not_a_run_length_window(caplog):
 
     def _count_gamma_updates(tune, draws):
         model = _simple_model()
-        with caplog.at_level(logging.INFO, logger="exozippy.samplers.ptde"):
+        with caplog.at_level(logging.DEBUG, logger="exozippy.samplers.ptde"):
             caplog.clear()
             ptde_sample(
                 model,

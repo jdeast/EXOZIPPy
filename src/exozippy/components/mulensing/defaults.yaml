@@ -23,26 +23,21 @@ mulensevent:
         deps: [ "theta_E", "mu_rel_geo_mag" ]
     # check_user_starts appends this when a user t_E / pi_E seed is not what
     # the model is built at (review 8.6.15).  ONE text for all three, shared
-    # by the YAML anchor, because the recipe is one recipe.  Measured on
-    # examples/ob170114 with the source pm seeds removed and t_E / pi_E
-    # re-seeded at the published 173 d / (0.167, 0.127): the engine moved
-    # the unseeded source pm and the model was built at t_E = 202.65 d,
-    # phi_pi = 1.1 deg (published 37.25) -- silently, before this sentence.
+    # by the YAML anchor, because the recipe is one recipe.  Since #592 and
+    # #594 seeding only the observables places the model (source first);
+    # what still misses is a seed set that over-determines the chain.
     seed_remedy: &pi_E_seed_remedy >-
       t_E and pi_E are DERIVED from the lens and source masses, distances
       and proper motions (t_E = theta_E/mu_rel_geo; pi_E = pi_rel/theta_E
-      along mu_rel_geo), so a seed on them can only be back-solved into
-      whichever of those leaves you left unseeded -- typically a source
-      proper motion, which rotates the parallax direction phi_pi and
-      changes t_E.  The recipe that works: seed pm_ra and pm_dec of the
-      lens host AND of the source (all four proper-motion leaves, plus a
-      binary source's companion) together with the masses and distances,
-      and DROP the t_E and pi_E seeds; they then derive to the values the
-      leaves imply.  |pi_E| is not an independent datum here
-      (it is pi_rel/theta_E, fixed by the masses and distances); only its
-      direction is, and that lives in the relative proper motion.
-      examples/ob170114/ob170114.params.yaml converts a published t_E and
-      pi_E into leaf seeds this way.
+      along mu_rel_geo).  Seed ONE side of that chain, not both.  Either
+      seed the observables (t_E, pi_E, rho) and leave the masses,
+      distances and proper motions unseeded -- the engine places them,
+      source first, and the lens absorbs what the observables imply -- or
+      seed every leaf (all four proper-motion leaves with the masses and
+      distances) and DROP the t_E and pi_E seeds.  Seeding both
+      over-determines the chain, and the engine drops whichever seed it
+      cannot hold: with the masses and distances seeded, |pi_E| is not an
+      independent datum (it is pi_rel/theta_E), only its direction is.
   pi_E_N:
     initval: 0.0
     unit: ""
@@ -243,7 +238,7 @@ mulensevent:
   # declared only when the lens star carries absolute astrometry, where it
   # places the lens: star.<lens>.ra/dec = the source's + this offset.  The
   # primary SOURCE's (t_0, u_0); `binary` adds the primary's offset from the
-  # lens center of mass (C12).  track_epoch / track_t0_par /
+  # lens center of mass (C4.1).  track_epoch / track_t0_par /
   # track_earth_pe / track_earth_pn are context constants
   # (MulensEvent.add_parameter).  No bounds on purpose: on a derived
   # parameter they would become live potentials.
@@ -490,7 +485,7 @@ lens:
         func_name: "calc_alpha"
         deps: [ "xalpha", "yalpha" ]
       from_orbit:
-        # keplerian lens orbital motion (C24): alpha = phi_pi - PA(axis)
+        # keplerian lens orbital motion (C5.1): alpha = phi_pi - PA(axis)
         # at t0_par, derived from the referenced orbit -- no sampled
         # xalpha/yalpha exist in this mode.  lens_t0_par is a SCALAR
         # context node (Lens.add_parameter), so the per-element slicing
@@ -503,7 +498,7 @@ lens:
                 "orbit.a[lens_kep_orbit_map]", "mulensevent.theta_E[event_map]",
                 "star.distance[primary_lens_map]",
                 "mulensevent.pi_E_N[event_map]", "mulensevent.pi_E_E[event_map]" ]
-  # Lens orbital motion, uniform_rotation mode (conventions.md C24; review 8.6.8):
+  # Lens orbital motion, uniform_rotation mode (conventions.md C5.1; review 8.6.8):
   # the RATES ds_dt / dalpha_dt are parameters of the companion's
   # `type: uniform_rotation` ORBIT (orbit/defaults.yaml), anchored at t0_par.  Only
   # the bound-orbit diagnostic beta below stays here, because it needs the
@@ -585,7 +580,7 @@ lens:
         func_name: "calc_s"
         deps: [ "log_s" ]
       from_orbit:
-        # keplerian lens orbital motion (C24): the reported s at t0_par,
+        # keplerian lens orbital motion (C5.1): the reported s at t0_par,
         # derived from the referenced orbit -- no sampled log_s exists in
         # this mode.  lens_t0_par is a scalar context node
         # (Lens.add_parameter).

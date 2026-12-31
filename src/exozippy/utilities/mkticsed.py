@@ -15,7 +15,10 @@ grid ([Fe/H] = 0, log g = 4.5, 4000-6500 K), BC(GAIA3) - BC(GAIA2r) is
 <= 2 mmag in G only for unreddened stars; it reaches 0.002-0.016 mag at
 A_V = 2 and 0.03-0.07 mag at A_V = 6 (0.09-0.14 mag for 3000-3500 K), and
 BP/RP differ by up to 0.016 mag unreddened and 0.02-0.025 mag at A_V = 6.
-mkticsed writes no DR2 photometry (DR2 is queried for the parallax only).
+mkticsed writes no DR2 data at all: the DR2 parallax fallback (used only
+when DR3 had no parallax) was dropped on 2026-12-02, the day DR4 became
+public.  Gaia DR4 values are written, commented out pending review, by
+exozippy-prepplanet.
 
 This is the importable home of the former scripts/mkticsed.py. The CLI is
 defined by build_parser() and driven by main(argv=None); scripts/mkticsed.py
@@ -32,10 +35,10 @@ Examples:
 
 import argparse
 import json
+import logging
 import math
 import re
 import sys
-import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +51,8 @@ from astroquery.vizier import Vizier
 
 from ..components.sed.bc_grid import DEFAULT_MODEL_ROOT
 from ..components.sed.magsys import native_system
+
+logger = logging.getLogger(__name__)
 
 try:
     from zero_point import zpt as _gaia_zpt
@@ -193,7 +198,7 @@ def query_region(catalog, ra, dec, radius_arcmin):
         )
         return res[0] if len(res) > 0 else None
     except Exception as e:
-        warnings.warn(f"Vizier {catalog} query failed: {e}")
+        logger.warning(f"Vizier {catalog} query failed: {e}")
         return None
 
 
@@ -204,11 +209,9 @@ def query_id(catalog, target_id):
         res = v.query_object(target_id, catalog=catalog)
         return res[0] if len(res) > 0 else None
     except Exception as e:
-        warnings.warn(f"Vizier {catalog} query for '{target_id}' failed: {e}")
+        logger.warning(f"Vizier {catalog} query for '{target_id}' failed: {e}")
         return None
 
-
-from ..components.sed.extinction import av_from_band_extinction
 
 # Gaia DR3 parallax-uncertainty inflation, El-Badry, Rix & Heintz 2021
 # (MNRAS 506, 2269), Eq. 16: f(G) = A exp[-(G - G0)^2 / b^2] + p0 + p1 G
@@ -261,12 +264,13 @@ def schlegel_av(ra, dec):
         # bound on star.av (the logit transform truncates the posterior
         # there) under a note claiming Schlegel+1998 provenance it does not
         # have.  Returning None is handled by the caller.
-        warnings.warn(
+        logger.warning(
             f"IRSA dust table has none of the expected E(B-V) columns "
-            f"(got {list(t.colnames)}); no Av upper limit will be written."
+            f"(got {', '.join(t.colnames)}); no Av upper limit will be "
+            f"written."
         )
     except Exception as e:
-        warnings.warn(f"Dust map query failed: {e}")
+        logger.warning(f"Dust map query failed: {e}")
     return None
 
 
@@ -445,8 +449,8 @@ class Catalog:
     ``max_sep`` is the positional-fallback cutoff in arcsec, used only when the
     cross-match ID misses: ``inf`` accepts the nearest row whatever the
     separation (catalogs with no ID to match on), and ``None`` declines a
-    positional fallback entirely (Gaia DR2, where an ID mismatch means the TIC
-    is pointing at a different star).
+    positional fallback entirely (for a catalog where an ID mismatch means
+    the TIC is pointing at a different star).
     """
 
     vizier: str  # Vizier catalog identifier
@@ -483,13 +487,6 @@ CATALOGS = {
             Band("GAIA/GAIA3.Gbp", "BPmag", "e_BPmag", 0.02),
             Band("GAIA/GAIA3.Grp", "RPmag", "e_RPmag", 0.02),
         ),
-    ),
-    # Parallax only -- the DR3 photometry above supersedes DR2's.
-    "gaia2": Catalog(
-        vizier="I/345/gaia2",
-        label="Gaia DR2",
-        id_col="Source",
-        max_sep=None,
     ),
     "2mass": Catalog(
         vizier="II/246/out",
@@ -576,6 +573,8 @@ CATALOGS = {
 # carries.
 _STROMGREN_FLOOR = 0.02
 _MERMILLIOD_FLOOR = 0.02
+# Match radius (arcsec) for a Paunzen+2015 [Fe/H] without a Tycho-2 ID.
+STROMGREN_FEH_MAX_SEP = 5.0
 
 
 def _match_row(table, ra, dec, cat, id_value=""):
@@ -716,33 +715,28 @@ def mkticsed(
         exozippy-exofast2exozippy.
     dist : float
         Cone-search radius in arcseconds (default 120).
-    band_extinction : (a_band, sigma, wavelength_micron) or None
-        A MEASURED extinction in one observed band, and the band's
-        EFFECTIVE wavelength in micron.  When given, the `star.av` prior is
-        this value run backwards through the SED's own extinction law
-        (components.sed.extinction.av_from_band_extinction) and the dust-map
-        and TIC routes below are skipped.
-
-        THIS IS THE ROMAN PATH, and it exists because the TIC routes do not
-        transfer to the bulge.  There is no reliable 3-D dust map there, and
-        Schlegel's is a full-column upper limit that says little about a
-        source at 8-10 kpc inside the dust.  What a Roman bulge field DOES
-        give you is the RED CLUMP in the same images: the clump's offset
-        from its known intrinsic colour and magnitude measures the
-        extinction directly, in the observed bands, as an observable rather
-        than a model.  The DC2018 challenge ships exactly that
-        (event_info.txt: A_W149, A_Z087 per line of sight), and getting it
-        wrong is what produced review 2.9.16 -- A_W149 was written into
-        `star.av` as though a band extinction were A_V, ~3.6x too small, and
-        the SED then resolved the Teff-extinction degeneracy by inventing a
-        2634 K source at half the true angular size.
-
-        Pass the band's EFFECTIVE wavelength, not a passband integral: for
-        Roman's W149 (0.90-2.07 micron) the two conventions differ by 17%.
+    band_extinction : None
+        RETIRED (review 2.9.16(b)): passing anything raises.  It inverted a
+        measured band extinction MONOCHROMATICALLY into a star.av prior,
+        ~15% off for a W149-width filter.  A bulge target belongs in a
+        microlensing config with galacticmodel + redclump, whose
+        redclump.<name>.extinction_<k> takes the published clump
+        extinction as a prior and is integrated through the passband by
+        the forward model (components/redclump/redclump.md).
 
     galex, tycho, stromgren, ucac, merm, kepler : bool
         Uncomment these photometry bands in the SED file.
     """
+    if band_extinction is not None:
+        raise ValueError(
+            "mkticsed: band_extinction was retired (review 2.9.16(b)): it "
+            "inverted a band extinction monochromatically into a star.av "
+            "prior.  Put the published clump extinction on the red clump "
+            "instead -- a `redclump:` block with `bands: [<band>]` and a "
+            "params prior on redclump.<name>.extinction_<k> -- in a "
+            "microlensing config with a galacticmodel block "
+            "(components/redclump/redclump.md)."
+        )
     outpath = Path(outpath)
     ticid = resolve_ticid(ticid)
     if name is None:
@@ -851,26 +845,6 @@ def mkticsed(
         }
 
     # --- 3. Gaia DR3 parallax + photometry ------------------------------------
-    dr2_fallback_plx = float("nan")
-    dr2_fallback_uplx = float("nan")
-
-    qgaia2, dr2_row, _ = _query_catalog(
-        CATALOGS["gaia2"], tic_ra, tic_dec, dist, gaia_id
-    )
-    if dr2_row >= 0:
-        dr2_plx = _get(qgaia2, "Plx", dr2_row)
-        dr2_eplx = _get(qgaia2, "e_Plx", dr2_row)
-        dr2_gmag = _get(qgaia2, "Gmag", dr2_row)
-        if np.isfinite(dr2_plx) and np.isfinite(dr2_eplx) and dr2_plx > 0:
-            k = 1.08
-            sigma_s = (
-                0.021 if np.isfinite(dr2_gmag) and dr2_gmag <= 13 else 0.043
-            )
-            c_plx = dr2_plx + 0.030  # Lindegren+2018 offset
-            if c_plx > 0:
-                dr2_fallback_plx = c_plx
-                dr2_fallback_uplx = math.sqrt((k * dr2_eplx) ** 2 + sigma_s**2)
-
     # Matched by Gaia DR2 source ID (TICv8.2 carries it and DR3 reuses it),
     # falling back to the nearest star within 1".
     qgaia3, g3row, g3sep = _query_catalog(
@@ -880,7 +854,6 @@ def mkticsed(
     target_dec = tic_dec
     target_pmra = float("nan")
     target_pmdec = float("nan")
-    gaia_dr3_done = False
 
     if g3row >= 0:
         if np.isfinite(g3sep):
@@ -999,7 +972,6 @@ def mkticsed(
             _write_parallax_prior(
                 yaml_data, notes, key, corrected_plx, uplx, plx_citation
             )
-            gaia_dr3_done = True
 
             target_ra = _get(qgaia3, "RA_ICRS", g3row)
             target_dec = _get(qgaia3, "DE_ICRS", g3row)
@@ -1010,23 +982,6 @@ def mkticsed(
             "Gaia DR3 photometry, with the GAIA/GAIA3 (DR3) filter curves"
         )
         _add_catalog_bands(sed_entries, CATALOGS["gaia3"], qgaia3, g3row)
-
-    if not gaia_dr3_done and np.isfinite(dr2_fallback_plx):
-        notes.append(
-            "DR3 parallax unavailable; using Gaia DR2 with Lindegren+2018 correction"
-        )
-        _write_parallax_prior(
-            yaml_data,
-            notes,
-            key,
-            dr2_fallback_plx,
-            dr2_fallback_uplx,
-            [
-                "GaiaCollaboration:2016",
-                "GaiaCollaboration:2018",
-                "Lindegren:2018",
-            ],
-        )
 
     # --- 4. 2MASS photometry --------------------------------------------------
     q2m, m_row, _ = _query_catalog(
@@ -1055,27 +1010,9 @@ def mkticsed(
         _add_catalog_bands(sed_entries, CATALOGS["wise"], qw, w_row)
 
     # --- 6. Extinction ---------------------------------------------------------
-    if band_extinction is not None:
-        a_band, sig_band, lam_um = band_extinction
-        av_val, uav = av_from_band_extinction(a_band, lam_um, sig_band)
-        yaml_data[key("av")] = {
-            "initval": round(av_val, 5),
-            "mu": round(av_val, 5),
-            "sigma": round(uav, 5),
-        }
-        notes.append(
-            f"Av = {av_val:.4f} +/- {uav:.4f} mag, from a measured "
-            f"A_band = {a_band} +/- {sig_band} at {lam_um} um inverted "
-            f"through models/extinction_law.ascii (the SAME law the BC grid "
-            f"uses, so the prior and the model agree)"
-        )
-        max_av = None
-    else:
-        print("Querying Schlegel dust map ...", flush=True)
-        max_av = schlegel_av(tic_ra, tic_dec)
-    if band_extinction is not None:
-        pass  # already set above, from the measurement
-    elif max_av is not None and max_av > 0:
+    print("Querying Schlegel dust map ...", flush=True)
+    max_av = schlegel_av(tic_ra, tic_dec)
+    if max_av is not None and max_av > 0:
         yaml_data[key("av")] = {
             "upper": round(max_av, 4),
             "citation": ["Schlegel:1998"],
@@ -1090,9 +1027,7 @@ def mkticsed(
         # R_V (R_V is defined on a reddened star's B-V, which depends on the
         # star's spectrum), and the TIC's E(B-V) is itself derived under an
         # assumed law, so multiplying by anything else here would trade one
-        # unstated assumption for another.  Left at 3.1 deliberately; prefer
-        # `band_extinction` when a direct band measurement exists, since that
-        # route needs no colour-excess convention at all.
+        # unstated assumption for another.  Left at 3.1 deliberately.
         av_val = ebv * 3.1
         uav = max(0.02, sebv) * 3.1
         yaml_data[key("av")] = {
@@ -1128,8 +1063,11 @@ def mkticsed(
                     except (ValueError, OverflowError):
                         continue
             if p_row == -1:
+                # Not the search radius (2 arcmin by default): the nearest of
+                # these bright stars is then usually another star, whose
+                # [Fe/H] would become this one's prior.
                 idx, sep = _nearest(qpz, tic_ra, tic_dec)
-                if sep < dist:
+                if sep < STROMGREN_FEH_MAX_SEP:
                     p_row = idx
 
             if p_row >= 0:
@@ -1391,6 +1329,14 @@ def mkticsed(
 
     print(f"Written: {sedfile}")
     print(f"Written: {priorfile}")
+    return {
+        "ticid": ticid,
+        "gaia_id": gaia_id,
+        "ra": tic_ra,
+        "dec": tic_dec,
+        "params": priorfile,
+        "sed": sedfile,
+    }
 
 
 def build_parser():

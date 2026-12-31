@@ -392,7 +392,8 @@ def test_the_orbit_declares_its_angles_and_epochs_periodic():
     """
     Given the orbit component's defaults,
     When the periodic declarations are read,
-    Then the three angles carry a 360 deg period, the four epochs take the
+    Then the four angles (vcvephi, the angle around the V_c/V_e ellipse,
+    among them) carry a 360 deg period, the four epochs take the
     orbital period from `period`, and nothing else on the orbit is periodic
     (inc is a geometric angle on [0, 180], not a cyclic one).
     """
@@ -404,6 +405,7 @@ def test_the_orbit_declares_its_angles_and_epochs_periodic():
         "omega": {"value": 360.0, "unit": "deg"},
         "bigomega": {"value": 360.0, "unit": "deg"},
         "lam": {"value": 360.0, "unit": "deg"},
+        "vcvephi": {"value": 360.0, "unit": "deg"},
         "tp": {"param": "period"},
         "tp_target": {"param": "period"},
         "ts": {"param": "period"},

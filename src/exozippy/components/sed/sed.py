@@ -19,13 +19,16 @@ from matplotlib.lines import Line2D
 
 from exozippy.components.component import (
     Component,
+    SEDFluxSource,
     in_topology,
     resolve_star_ref,
 )
 from exozippy.components.parameter import Parameter
-from exozippy.constants import ANG_TO_MICRON_CONST
+from exozippy.config import user_entry
+from exozippy.constants import ANG_TO_MICRON_CONST, LOG_L0_CONST, LUM_CONST
 from exozippy.outputs.prose import get_collector
 
+from ..orbit.bodies import component_instance_names
 from ..star.physics import calc_logg_from_logmass, calc_luminosity
 
 # this import is required even though it's not used explicitly
@@ -33,14 +36,17 @@ from ..star.physics import calc_logg_from_logmass, calc_luminosity
 from . import physics
 from .bc_grid import (
     DEFAULT_MODEL_ROOT,
+    PUBLISHED_BC_MODELS,
     RegularGridInterpolator,
     _load_alias_table,
     build_bc_grid,
     facility_from_svo_name,
-    find_bc_table,
+    locate_bc_column,
+    model_root_of,
     peek_grid_axes,
     read_bc_meta,
     resolve_filter_name,
+    synthesized_model_root,
 )
 from .magsys import (
     AB,
@@ -51,11 +57,49 @@ from .magsys import (
     read_magsys_table,
 )
 from .physics import *
+from .sight_line_dust import SightLineDust
 
 logger = logging.getLogger(__name__)
 
 #: The label every SED photometry row registers under (``photometric_readers``).
 SED_ROW = "sed photometry"
+
+# The star parameter the fitted-R_V mode adds (sed.md, "The spectral mode").
+# Not "rv": that is the star's systemic radial velocity.
+RV_DUST = "rv_dust"
+# The sight line's near-infrared extinction exponent, declared with rv_dust
+# under fit_rv_dust (sed.md, "The near-infrared slope"; extinction.py).
+NIR_ALPHA = "nir_alpha"
+
+
+def fit_rv_dust_from_config(block):
+    """The ``fit_rv_dust`` switch of an ``sed:`` block (a dict, or the one-element
+    list the base Component wraps it in).  Absent is False; anything but a
+    YAML boolean raises (``bool("false")`` is True)."""
+    if isinstance(block, list):
+        if len(block) != 1:
+            raise ValueError(
+                f"sed is a singleton block; got a list of {len(block)}."
+            )
+        block = block[0]
+    value = (block or {}).get("fit_rv_dust", False)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"sed.fit_rv_dust must be true or false (a YAML boolean), not {value!r}."
+        )
+    return value
+
+
+def sed_fits_rv_dust(system):
+    """Does this system's SED fit R_V?  For readers that may run before the
+    SED instance exists: ``in_topology`` returns the built instance or the
+    raw block, and both answer."""
+    sed = in_topology(system, "sed")
+    if sed is None:
+        return False
+    if isinstance(sed, Component):
+        return sed.fit_rv_dust
+    return fit_rv_dust_from_config(sed)
 
 
 @dataclass(frozen=True)
@@ -198,7 +242,7 @@ def plot_class_from(module, plot_path):
     return candidates[0]
 
 
-class SED(Component):
+class SED(SightLineDust, Component):
     """
     Spectral Energy Distribution likelihood driven by a precomputed
     grid of bolometric corrections (BCs).
@@ -207,15 +251,17 @@ class SED(Component):
       * __init__ pulls the SED config (file, model, error floors) and
         injects the BC grid's axis limits as star-parameter bounds.
       * load_data parses the .sed file, resolves each filter row's
-        photType (which stars it blends or differences) into a
-        +1/0/-1 blend matrix over the system's stars, and builds one
+        photType (which stars it blends or differences, and for a color
+        row in which second filter) into 0/1 pos and neg matrices over
+        the system's stars, and builds one
         pytensor BC interpolator over (teff, logg, feh, Av) whose
         trailing axis spans the .sed filters plus any Band-referenced
         filters (so other components can request flux predictions).
       * build_likelihood predicts per-star apparent magnitudes via
         m_pred = m_bol - BC + distance modulus, combines them per row
         (flux sums for blends, -2.5*log10(F_pos/F_neg) for
-        differential mags, following EXOFASTv2's exofast_multised),
+        differential mags, following EXOFASTv2's exofast_multised, with
+        F_neg in a second filter for a color row),
         and adds a Normal likelihood with the sampled errscale.
       * predict_star_appmag / predict_blend_appmag expose calibrated
         flux predictions to other components (mulensing f_source
@@ -226,8 +272,11 @@ class SED(Component):
     * logg for the BC interpolation is reconstructed from
       (star.mass, star.radiussed) — NOT the star component's
       star.logg (which uses star.radius).
-    * Rv is assumed fixed at the grid's value (3.1 for NextGen).
-      Promote to a parameter if/when the science calls for it.
+    * By default R_V is the BC tables' (3.1 for NextGen).  ``fit_rv_dust:
+      true`` computes the BCs from the spectra at a fitted per-star R_V
+      (``star.rv_dust``; spectral_bc.py, sed.md "The spectral mode") and a
+      fitted near-infrared slope (``sed.nir_alpha``; "The near-infrared
+      slope").
     """
 
     # factory.discover_components() maps a Component subclass to a
@@ -259,10 +308,29 @@ class SED(Component):
         # read in sed file to get model
         with open(self.sedfile, "r") as f:
             self.SED_yaml = yaml.safe_load(f)
-        self.sedmodel = self.SED_yaml.get("model", "NextGen")
+        self.sedmodel = self._resolve_sed_model(self.SED_yaml.get("model"))
 
         self.teffsedfloor = self.config.get("teffsedfloor", 0.020)
         self.fbolsedfloor = self.config.get("fbolsedfloor", 0.024)
+
+        # The fitted-R_V mode: BCs from the R = 3000 spectra, reddened with
+        # a CCM89 law at the sight line's R_V (spectral_bc.py).  ONE
+        # parameter, sed.rv_dust, sampled here; each star the SED reads
+        # derives star.rv_dust from it (sed.md, "The spectral mode").  So
+        # rv_dust is NOT a per-star knob (STAR_KNOBS / PHOTOMETRIC_DOF stay
+        # the table mode's; the errscale count adds it once,
+        # data_free_inventory), but the forward model and the dilution
+        # start solver read each star's value.
+        self.fit_rv_dust = fit_rv_dust_from_config(self.config)
+        # The sight-line dust profile (review 8.9.8; sed.md, "The sight-line
+        # dust profile"): its config keys, one spelling each, checked here.
+        self._parse_dust_config()
+        self._dust_plan = None
+        self.spectral = None
+        self._spectral_take = None
+        if self.fit_rv_dust:
+            self._STAR_NODE_DEPS = SED._STAR_NODE_DEPS + (RV_DUST,)
+            self.FLUX_FRACTION_INPUTS = SED.FLUX_FRACTION_INPUTS + (RV_DUST,)
 
         # Data buckets — filled by load_data.
         self.user_filters = []
@@ -277,9 +345,15 @@ class SED(Component):
         # the plot compiler, and the cross-component predict_* API.
         self._m_pred_matrix = None
 
-        # facility -> read_bc_meta of its BC table, filled lazily by
-        # _column_magsys (one read per facility per instance).
+        # BC table path -> read_bc_meta of it, filled lazily by
+        # _column_magsys (one read per table per instance).
         self._bc_table_meta = {}
+        # Per grid column, the BC table it was read from (published, or the
+        # synthesized-column cache); filled by _locate_grid_columns.
+        self._grid_column_tables = []
+        # Grid filters read from the synthesized-column cache (the paper
+        # draft names them); filled by _locate_grid_columns.
+        self.synthesized_filters = []
 
         # Grid-axis caches, filled by _inject_grid_bounds below, which
         # puts ALL FOUR of the BC grid's axes onto star Parameters
@@ -312,6 +386,10 @@ class SED(Component):
         # fallback fired; every reader of a predicted flux asks
         # can_predict() rather than this set.
         self.severed_stars = frozenset()
+        # SED flux sources other components provide (Component.
+        # sed_flux_sources; sed.md, "SED flux sources"): evaluated like a
+        # star, after the stars on the source axis.  Filled by load_data.
+        self.providers = []
         self._inject_grid_bounds()
 
     # ------------------------------------------------------------------
@@ -374,21 +452,35 @@ class SED(Component):
         below can reflect what THESE filters' tables cover -- a table
         extended to larger Av for some filters but not yet for others must
         not bound this fit onto nodes one of its filters lacks."""
-        labels = [c.get("name") for c in (self.SED_yaml.get("filters") or [])]
+        rows = self.SED_yaml.get("filters") or []
+        labels = [c.get("name") for c in rows]
+        # A color row's second filter is a grid column like any row's.
+        labels += [c.get("neg_filter") for c in rows]
         # Read exactly as _collect_band_filters does: system_config is an
         # internal attribute and must exist; only the band block itself is
         # legitimately optional.
         for cfg in self.config_manager.system_config.get("band") or []:
             labels.append(cfg.get("filter"))
-        return [lbl for lbl in labels if lbl]
+        # A malformed label (a neg_filter that is not a string) is refused,
+        # naming its row, by _process_SED_yaml at load_data; the bounds peek
+        # only needs the well-formed ones.
+        return [lbl for lbl in labels if lbl and isinstance(lbl, str)]
 
-    def _inject_grid_bounds(self):
+    def _inject_grid_bounds(self, extra_filters=()):
+        """Put the grid's extent on the star parameters (see above).
 
+        ``extra_filters`` are filter labels known only at stage 1 -- the
+        ones a component reads directly (``Component.sed_flux_filters``) --
+        so load_data calls this a second time with them: the grid box is
+        then the one EVERY requested column covers.  The override channel
+        replaces a path's fields, and the box over more columns is never
+        larger, so the second call can only tighten.
+        """
         try:
             axes = peek_grid_axes(
                 model=self.sedmodel,
                 model_root=self.model_root,
-                filters=self._requested_filter_labels(),
+                filters=self._requested_filter_labels() + list(extra_filters),
             )
         except FileNotFoundError as e:
             # If the grid isn't findable at construction time,
@@ -446,6 +538,38 @@ class SED(Component):
             for key, bounds in overrides.items()
         }
 
+    # A flux source's inputs on the grid's axes: the three sampled ones are
+    # hard support (logit), loggsed a soft barrier if it is derived.
+    _GRID_AXIS_OF = {
+        "teffsed": "teff_pts",
+        "loggsed": "logg_pts",
+        "feh": "feh_pts",
+        "av": "av_pts",
+    }
+
+    def _bound_flux_sources(self):
+        """Stage 3: the grid's extent on every SED flux source's grid-axis
+        inputs, at their INDEX paths through the override channel -- the
+        same validity limit ``_inject_grid_bounds`` puts on the stars (a
+        source's start outside it then has no raw coordinate and the build
+        refuses it, as for a star a row reads) -- and published in
+        ``grid_bound_paths`` so the wrap-up's near-bound check names the
+        wall."""
+        axes = self.grid_axes
+        if not isinstance(axes, dict):
+            return
+        for prov in self.providers:
+            for key, axis in self._GRID_AXIS_OF.items():
+                path = prov.paths[key]
+                lo = float(axes[axis].min())
+                hi = float(axes[axis].max())
+                self.config_manager.add_override(path, lower=lo, upper=hi)
+                self._grid_bound_paths[path] = {
+                    "lower": lo,
+                    "upper": hi,
+                    "source": f"{self.sedmodel} bolometric-correction grid",
+                }
+
     def grid_bound_paths(self):
         """{parameter path: {lower, upper, source}} for grid-extent bounds.
 
@@ -460,7 +584,7 @@ class SED(Component):
 
     @classmethod
     def get_utilities(cls):
-        from ...utilities import mkticsed
+        from ...utilities import getroman, mkdust, mkticsed
         from ...utilities.registry import (
             UtilitySpec,
             argparse_subprocess_runner,
@@ -479,7 +603,70 @@ class SED(Component):
                 build_parser=mkticsed.build_parser,
                 run=argparse_subprocess_runner("exozippy.utilities.mkticsed"),
             ),
+            UtilitySpec(
+                name="mkdust",
+                label="Dust-map prior for the sight line",
+                description=(
+                    "Query the extinction maps at a position and write the "
+                    "sed.dust_anchor prior (every map, all but one commented "
+                    "out)."
+                ),
+                component_keys=["sed"],
+                available=True,
+                build_parser=mkdust.build_parser,
+                run=argparse_subprocess_runner("exozippy.utilities.mkdust"),
+            ),
+            UtilitySpec(
+                name="getroman",
+                label="Roman WFI photometry",
+                description=(
+                    "Search the MAST Roman archive at a position and write "
+                    "the pipeline-catalog WFI magnitudes as SED rows "
+                    "(crowded, flagged or out-of-focus data commented out)."
+                ),
+                component_keys=["sed"],
+                available=True,
+                build_parser=getroman.build_parser,
+                run=argparse_subprocess_runner("exozippy.utilities.getroman"),
+            ),
         ]
+
+    # The model the SED file's `model:` key defaults to.
+    DEFAULT_SED_MODEL = "NextGen"
+
+    def _resolve_sed_model(self, raw):
+        """The SED file's ``model:`` -- which family of bolometric-correction
+        tables the fit reads (``bc_grid.PUBLISHED_BC_MODELS``: NextGen, the
+        default, or PHOENIX).  Absent means NextGen.  The name is
+        CASE-SENSITIVE: a case variant of a published model raises naming
+        the right spelling rather than being accepted.  Under the default
+        model root only a published model exists; an explicit
+        ``model_root:`` may hold any family with a ``{model}/BCs/`` tree,
+        whose absence the readers report."""
+        if raw is None:
+            return self.DEFAULT_SED_MODEL
+        where = f"SED file {self.sedfile}: model: {raw!r}"
+        if not isinstance(raw, str):
+            raise ValueError(
+                f"{where} must be a model name, one of "
+                f"{sorted(PUBLISHED_BC_MODELS)}."
+            )
+        if raw in PUBLISHED_BC_MODELS:
+            return raw
+        variant = [m for m in PUBLISHED_BC_MODELS if m.lower() == raw.lower()]
+        if variant:
+            raise ValueError(
+                f"{where} is not a model name; model names are "
+                f"case-sensitive -- did you mean {variant[0]!r}?"
+            )
+        if Path(self.model_root) == Path(DEFAULT_MODEL_ROOT):
+            raise ValueError(
+                f"{where} has no published bolometric-correction tables; "
+                f"the published models are {sorted(PUBLISHED_BC_MODELS)} "
+                f"(another family is read from a `model_root:` tree holding "
+                f"{raw}/BCs/)."
+            )
+        return raw
 
     @classmethod
     def config_schema(cls):
@@ -490,9 +677,12 @@ class SED(Component):
                 "accepts": "*.sed",
                 "required": True,
                 "doc": (
-                    "SED photometry file (YAML content): declares 'model', "
+                    "SED photometry file (YAML content): declares 'model' "
+                    "(the bolometric-correction tables: NextGen, the "
+                    "default, or PHOENIX), "
                     "'nstars', and a 'filters' list of per-band rows "
-                    "(bandname, magnitude, errors, photType blend spec)."
+                    "(bandname, magnitude, errors, photType blend spec; "
+                    "neg_filter makes a row a color between two filters)."
                 ),
             },
             {
@@ -520,7 +710,83 @@ class SED(Component):
                 "required": False,
                 "doc": "Systematic bolometric-flux error floor. Default 0.024.",
             },
+            {
+                "key": "fit_rv_dust",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "true: compute the bolometric corrections from the R = "
+                    "3000 model spectra at every evaluation, reddened with "
+                    "the Cardelli et al. (1989) law at a fitted per-star "
+                    "R_V (star.rv_dust). Default false: the tabulated BCs "
+                    "at R_V = 3.1."
+                ),
+            },
+            {
+                "key": "distance_constrains_av",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "The sight-line dust profile: every SED object's A_V is "
+                    "one monotone A_V(d) at its distance. On by default "
+                    "when the objects the SED reads sit at two or more "
+                    "distances; false frees every A_V."
+                ),
+            },
+            {
+                "key": "dust_bins",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Number of profile bins (equal shares of the dust "
+                    "layer). Default one per object at its own distance, "
+                    "between 3 and 6; 1 is the smooth exponential layer."
+                ),
+            },
+            {
+                "key": "dust_scale_height",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": "Dust layer scale height (pc), the profile's prior center. Default 164 (Nataf et al. 2013).",
+            },
+            {
+                "key": "dust_anchor_band",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Filter whose extinction the anchored total (sed."
+                    "dust_anchor) is stated in, e.g. a NIR map's Ks. "
+                    "Default: A_V itself."
+                ),
+            },
+            {
+                "key": "fit_rv_dust_near",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Near/far R_V split under fit_rv_dust: dust in front of "
+                    "a sampled boundary has its own R_V (sed.rv_dust_near). "
+                    "On by default when an SED row reads an object nearer "
+                    "than the far group (lens light)."
+                ),
+            },
         ]
+
+    def sed_flux_filters(self, system):
+        """The dust anchor's band, read straight off the grid on the
+        reference spectrum (sight_line_dust.py)."""
+        if (
+            self.dust_anchor_band is None
+            or self.distance_constrains_av is False
+        ):
+            return set()
+        return {self.dust_anchor_band}
 
     # ------------------------------------------------------------------
     # 1) register_parameters — declare the manifest for stage 3.
@@ -528,6 +794,14 @@ class SED(Component):
     def register_parameters(self, system):
         # in future could foresee doing per facility error scaling
         self.manifest = {"errscale": None}
+        # The sight line's R_V under fit_rv_dust: one sampled number every
+        # read star's star.rv_dust derives from (sed/defaults.yaml).
+        if self.fit_rv_dust:
+            self.manifest[RV_DUST] = None
+            # ...and its near-infrared extinction exponent (extinction.py):
+            # one sampled number for the whole sight line, every layer and
+            # every source.
+            self.manifest[NIR_ALPHA] = None
 
         # The SED's own temperature is what its colors pin, independently
         # of everything else, so a contradiction elsewhere must not move it
@@ -541,6 +815,10 @@ class SED(Component):
         cm = self.config_manager
         for si in range(len(system.star.names)):
             cm.declare_likelihood_backed(f"star.{si}.teffsed")
+        self._bound_flux_sources()
+        # The sight-line dust profile (sight_line_dust.py): its SED-level
+        # parameters, when the plan is on.
+        self._register_dust(system)
 
         # errscale multiplies the photometric errors, so it is identified
         # only by the residual scatter of rows the stars' own parameters
@@ -550,7 +828,8 @@ class SED(Component):
         # U(0.001, 1000) prior: the "500x errscale inflation" once read off
         # those fits was this (review 2.9.11).  So it is pinned at 1.0
         # through the overrides channel, which layers UNDER the params file:
-        # a user who states errscale still wins.
+        # a user who states a prior or bounds on it lifts the pin
+        # (ConfigManager._user_lifts_pin, #687).
         inv = self.data_free_inventory(system)
         if inv.pin_errscale:
             self.manifest["errscale"] = {
@@ -561,10 +840,11 @@ class SED(Component):
                 if inv.n_rows == 0
                 else f"{inv.n_rows} photometric row(s) against {inv.n_free} "
                 f"free SED parameters (errscale + "
-                f"{inv.n_free - 1} stellar), so the rows leave no residual "
+                f"{inv.n_free - 1} stellar and sight-line), so the rows leave "
+                f"no residual "
                 f"scatter to measure it from"
             )
-            log = logger.info if inv.n_rows == 0 else logger.warning
+            log = logger.debug if inv.n_rows == 0 else logger.warning
             log(
                 f"[{self.prefix}] errscale pinned at 1.0: {why}. Give "
                 f"'sed.errscale' a prior or bounds in the params file to fit "
@@ -574,6 +854,25 @@ class SED(Component):
     # ------------------------------------------------------------------
     # 2) load_data — parse .sed file and build one BC interpolator
     # ------------------------------------------------------------------
+    # The keys a .sed filter row may carry.  Anything else raises naming
+    # the row: a misspelled `neg_filter` would otherwise turn a color into
+    # a same-filter differential row in silence.
+    ROW_KEYS = (
+        "name",
+        "mag",
+        "err",
+        "magsys",
+        "photType",
+        "neg_filter",
+        "neg_magsys",
+        "color_filter",
+    )
+
+    def _row_where(self, i):
+        """How an error names .sed row ``i``: the file, the row index and
+        its filter."""
+        return f"{self.sedfile}, filter row {i} ({self.filters[i]!r})"
+
     def _process_SED_yaml(self):
         # An empty (or absent) filter list is legal: the SED component can
         # still serve cross-component flux predictions (e.g. the mulensing
@@ -584,6 +883,87 @@ class SED(Component):
         # per filter information
         self.filters = [c.get("name") for c in filter_dict]
         self.photType_unprocessed = [c.get("photType") for c in filter_dict]
+        for i, c in enumerate(filter_dict):
+            unknown = sorted(set(c) - set(self.ROW_KEYS))
+            if unknown:
+                raise ValueError(
+                    f"{self._row_where(i)}: unknown key(s) {unknown}. A row "
+                    f"takes {list(self.ROW_KEYS)} (sed.md)."
+                )
+
+        # A COLOR row (review 8.9.10): `neg_filter` names the filter of the
+        # row's neg side, so the row is -2.5 log10(F_pos(name) /
+        # F_neg(neg_filter)).  Absent, the row is absolute or a same-filter
+        # differential, exactly as before.  Its second filter is a grid
+        # column of its own, appended after the rows' own filters:
+        # row_filters is every column the rows read, neg_col the column of
+        # each row's neg side (its own column on a same-filter row).
+        self.neg_filters = []
+        for i, c in enumerate(filter_dict):
+            nf = c.get("neg_filter")
+            if nf is not None and (not isinstance(nf, str) or not nf):
+                raise ValueError(
+                    f"{self._row_where(i)}: neg_filter must be a filter "
+                    f"name; got {nf!r}."
+                )
+            if "neg_magsys" in c and nf is None:
+                raise ValueError(
+                    f"{self._row_where(i)}: neg_magsys without neg_filter.  "
+                    f"A same-filter differential row has one magnitude "
+                    f"system (it cancels); neg_magsys is the system of a "
+                    f"color row's second filter."
+                )
+            self.neg_filters.append(nf)
+        self.color_rows = np.array(
+            [nf is not None for nf in self.neg_filters], dtype=bool
+        )
+        color_idx = np.flatnonzero(self.color_rows)
+        self.row_filters = list(self.filters) + [
+            self.neg_filters[i] for i in color_idx
+        ]
+        self.neg_col = np.arange(self.nfilters, dtype=int)
+        self.neg_col[color_idx] = self.nfilters + np.arange(color_idx.size)
+
+        # A DIFFERENTIAL COLOR row (review 8.9.11): `color_filter` names a
+        # second filter b, and the row is the difference of two same-filter
+        # differentials, [m_pos(a) - m_neg(a)] - [m_pos(b) - m_neg(b)] --
+        # four fluxes in two filters: the Delta(V-I) of a source from the
+        # red clump.  Its second filter is a grid column of its own too,
+        # appended after the color rows' (color_col; the row's own column
+        # on every other row).
+        self.color_filters = []
+        for i, c in enumerate(filter_dict):
+            cf = c.get("color_filter")
+            if cf is not None and (not isinstance(cf, str) or not cf):
+                raise ValueError(
+                    f"{self._row_where(i)}: color_filter must be a filter "
+                    f"name; got {cf!r}."
+                )
+            if cf is not None and self.neg_filters[i] is not None:
+                raise ValueError(
+                    f"{self._row_where(i)}: color_filter and neg_filter "
+                    f"together.  neg_filter makes the row a color "
+                    f"(pos side in one filter, neg side in another); "
+                    f"color_filter makes it a differential color (both "
+                    f"sides in both filters).  A row is one of them."
+                )
+            if cf is not None and "neg_magsys" in c:
+                raise ValueError(
+                    f"{self._row_where(i)}: neg_magsys on a differential "
+                    f"color row: every magnitude system cancels there "
+                    f"(each filter is on both sides), and neg_magsys is "
+                    f"the system of a color row's neg_filter."
+                )
+            self.color_filters.append(cf)
+        self.dcolor_rows = np.array(
+            [cf is not None for cf in self.color_filters], dtype=bool
+        )
+        dcolor_idx = np.flatnonzero(self.dcolor_rows)
+        self.color_col = np.arange(self.nfilters, dtype=int)
+        self.color_col[dcolor_idx] = len(self.row_filters) + np.arange(
+            dcolor_idx.size
+        )
+        self.row_filters += [self.color_filters[i] for i in dcolor_idx]
 
         # The row's magnitude system AS STATED, translated to the one
         # internal spelling at this boundary (None = not stated; an unknown
@@ -592,16 +972,22 @@ class SED(Component):
         # against the BC columns' record in _convert_to_bc_system, once the
         # grid has named each row's column.
         self._magsys_stated = [
+            parse_magsys(c.get("magsys"), self._row_where(i))
+            for i, c in enumerate(filter_dict)
+        ]
+        # A color row's second filter has its own system, stated or native.
+        self._neg_magsys_stated = [
             parse_magsys(
-                c.get("magsys"),
-                f"{self.sedfile}, filter row {i} ({c.get('name')!r})",
+                c.get("neg_magsys"),
+                f"{self._row_where(i)}, neg_filter {c.get('neg_filter')!r}",
             )
             for i, c in enumerate(filter_dict)
         ]
 
         # One observation per filter row (a row may be the blended or
         # differential magnitude of several stars; which stars is encoded
-        # in photType and resolved into self.blend_matrix by load_data).
+        # in photType and resolved into self.pos_matrix / self.neg_matrix by
+        # load_data).
         # mag_reported is the file's number in the row's own system; the
         # fitted (and plotted) self.mag is set by _convert_to_bc_system.
         self.mag_reported = np.array(
@@ -609,15 +995,25 @@ class SED(Component):
         )
         self.err = np.array([c.get("err") for c in filter_dict], dtype=float)
 
-    @staticmethod
-    def _resolve_star_ref(ref, star_names):
-        """A photType star reference (name, path or index) as an index.
-
-        The shared translator, so `photType` accepts exactly what every
-        other star reference does -- including the `star.<name>` path
-        spelling, which this local copy rejected.
-        """
-        return resolve_star_ref(ref, star_names, "photType")
+    def _resolve_source_ref(self, ref, star_names):
+        """A photType reference as a SOURCE index: a star (name, path or
+        index -- the shared translator, so `photType` accepts exactly what
+        every other star reference does), or an SED flux source by its
+        bare NAME, at ``nstars + k``.  A provider has no index spelling: an
+        index always means a star (one spelling, and no ambiguity), and a
+        provider name that is also a star name was refused when the
+        providers were collected (``_collect_flux_sources``)."""
+        names = [p.name for p in self.providers]
+        if isinstance(ref, str) and ref in names:
+            return len(star_names) + names.index(ref)
+        try:
+            return resolve_star_ref(ref, star_names, "photType")
+        except ValueError as exc:
+            if not names:
+                raise
+            raise ValueError(
+                f"{exc} SED flux sources (by name only): {names}."
+            ) from None
 
     @staticmethod
     def _combo_label(pos, neg, star_names):
@@ -634,8 +1030,13 @@ class SED(Component):
 
     def _build_blend_matrix(self, star_names):
         """
-        Resolve each filter row's photType into a +1/0/-1 coefficient matrix
-        (EXOFASTv2 exofast_multised convention), shape (nfilters, nstars).
+        Resolve each filter row's photType into two 0/1 coefficient
+        matrices over the system's stars, ``pos_matrix`` and ``neg_matrix``
+        (shape (nfilters, nstars)): the row predicts
+        -2.5*log10(F_pos / F_neg), F_pos the summed flux of its pos stars in
+        the row's filter and F_neg that of its neg stars in the neg side's
+        filter (``neg_col``; EXOFASTv2 exofast_multised convention, extended
+        to two filters).  A row with no neg stars is absolute.
 
         photType schema per filter row:
             photType:
@@ -645,9 +1046,19 @@ class SED(Component):
         `blend: [...]` is accepted as an alias for `pos` (original schema).
         Star references may be names or integer indices. A missing photType
         means the blend of all stars (the historical default).
+
+        A COLOR row (``neg_filter``) takes its neg stars in that second
+        filter, so pos and neg may name the same star -- the color of one
+        star -- where a same-filter row naming a star on both sides would
+        be identically zero and raises.  A color row must have neg stars.
         """
         nstars = len(star_names)
-        blend_matrix = np.zeros((self.nfilters, nstars), dtype=int)
+        # The column axis is the SED SOURCES: the stars, then the flux
+        # sources other components provide (sed.md, "SED flux sources").
+        source_names = list(star_names) + [p.name for p in self.providers]
+        nsources = len(source_names)
+        pos_matrix = np.zeros((self.nfilters, nsources), dtype=int)
+        neg_matrix = np.zeros((self.nfilters, nsources), dtype=int)
         combo_labels = []
 
         for i, phot in enumerate(self.photType_unprocessed):
@@ -674,11 +1085,11 @@ class SED(Component):
                         f"non-empty 'pos' (or 'blend') star list."
                     )
                 pos = [
-                    self._resolve_star_ref(r, star_names)
+                    self._resolve_source_ref(r, star_names)
                     for r in np.atleast_1d(pos_refs)
                 ]
                 neg = [
-                    self._resolve_star_ref(r, star_names)
+                    self._resolve_source_ref(r, star_names)
                     for r in np.atleast_1d(phot.get("neg") or [])
                 ]
             else:
@@ -687,30 +1098,151 @@ class SED(Component):
                     f"with 'pos'/'neg' (or 'blend') star lists; got {phot!r}."
                 )
 
+            color = bool(self.color_rows[i])
+            if color and not neg:
+                raise ValueError(
+                    f"{self._row_where(i)}: a color row (neg_filter "
+                    f"{self.neg_filters[i]!r}) needs a non-empty photType "
+                    f"'neg' star list -- the stars measured in "
+                    f"{self.neg_filters[i]!r}."
+                )
+            if self.dcolor_rows[i] and not neg:
+                raise ValueError(
+                    f"{self._row_where(i)}: a differential color row "
+                    f"(color_filter {self.color_filters[i]!r}) needs both "
+                    f"a 'pos' and a non-empty 'neg' list: it is "
+                    f"[pos - neg] in {self.filters[i]!r} minus [pos - neg] "
+                    f"in {self.color_filters[i]!r}."
+                )
             overlap = set(pos) & set(neg)
-            if overlap:
+            if overlap and not color:
                 raise ValueError(
                     f"photType for ``{self.filters[i]}`` lists star(s) "
                     f"{sorted(overlap)} in both pos and neg."
                 )
 
-            blend_matrix[i, pos] = 1
-            blend_matrix[i, neg] = -1
-            combo_labels.append(self._combo_label(pos, neg, star_names))
+            pos_matrix[i, pos] = 1
+            neg_matrix[i, neg] = 1
+            label = self._combo_label(pos, neg, source_names)
+            if color:
+                label = (
+                    f"{self._combo_label(pos, [], source_names)} "
+                    f"[{self.filters[i]}] - "
+                    f"{self._combo_label(neg, [], source_names)} "
+                    f"[{self.neg_filters[i]}]"
+                )
+            elif self.dcolor_rows[i]:
+                label = (
+                    f"{label} [{self.filters[i]} - {self.color_filters[i]}]"
+                )
+            combo_labels.append(label)
 
-        self.blend_matrix = blend_matrix
+        self.pos_matrix = pos_matrix
+        self.neg_matrix = neg_matrix
         self.combo_labels = combo_labels
 
-    def _ensure_model_data(self):
-        """Fetch the raw model spectra from Zenodo if not already cached.
+    # The inputs an SED flux source's ``paths`` must name: what the forward
+    # model reads for a star (``_predicted_appmag_node``), plus ``rv_dust``
+    # under ``fit_rv_dust``.
+    SOURCE_INPUTS = (
+        "teffsed",
+        "loggsed",
+        "feh",
+        "av",
+        "radiussed",
+        "distance",
+    )
 
-        Delegates to make_bc.ensure_model_data so the URL table and the
-        downsampling warning have exactly one home -- this used to be a
-        verbatim copy of it, which is how a warning goes stale. Imported
-        lazily: make_bc pulls in the BC-synthesis stack, which a fit that
-        never generates a table has no reason to load.
+    @staticmethod
+    def _split_path(path):
+        """``"comp.<i>.param"`` -> ``(comp, i, param)``; any other shape is
+        a provider's bookkeeping error and raises naming it."""
+        parts = str(path).split(".")
+        if len(parts) != 3 or not parts[1].isdigit():
+            raise ValueError(
+                f"SED flux source path {path!r} is not 'comp.<index>.param'."
+            )
+        return parts[0], int(parts[1]), parts[2]
+
+    def _source_inputs(self):
+        """The inputs a flux source must provide in this SED's mode."""
+        return self.SOURCE_INPUTS + ((RV_DUST,) if self.fit_rv_dust else ())
+
+    def _collect_flux_sources(self, system, star_names):
+        """Every component's ``sed_flux_sources`` (Component hook), checked.
+
+        Asked at stage 1, generically: this component knows no provider by
+        name.  A provider name that is a star name, two providers with one
+        name, or a path map that does not cover exactly this mode's
+        ``_source_inputs`` RAISES, naming the owner -- a row could not tell
+        which object it reads, or the forward model would read a value
+        nobody declared.
         """
-        from .make_bc import ensure_model_data
+        out, owner = [], {}
+        need = set(self._source_inputs())
+        for comp in system.active_components.values():
+            for src in comp.sed_flux_sources(system):
+                if not isinstance(src, SEDFluxSource):
+                    raise TypeError(
+                        f"[{comp.prefix}] sed_flux_sources must return "
+                        f"SEDFluxSource objects; got {type(src).__name__}."
+                    )
+                if src.name in star_names:
+                    raise ValueError(
+                        f"SED flux source {src.name!r} (from {comp.prefix}) "
+                        f"has the name of a star; a photType name must name "
+                        f"one object. Rename one of them."
+                    )
+                if src.name in owner:
+                    raise ValueError(
+                        f"SED flux source name {src.name!r} is provided by "
+                        f"both {owner[src.name]} and {comp.prefix}."
+                    )
+                got = set(src.paths)
+                if got != need:
+                    raise ValueError(
+                        f"SED flux source {src.name!r} ({comp.prefix}) maps "
+                        f"{sorted(got)}; this SED reads {sorted(need)}"
+                        + (
+                            " (sed.fit_rv_dust adds rv_dust)"
+                            if self.fit_rv_dust
+                            else ""
+                        )
+                        + "."
+                    )
+                for path in src.paths.values():
+                    self._split_path(path)
+                owner[src.name] = comp.prefix
+                out.append(src)
+        return out
+
+    def _collect_provider_filters(self, system):
+        """Filter labels components read directly off the grid
+        (``Component.sed_flux_filters``), not already a column."""
+        alias_df = _load_alias_table()
+        known = {
+            resolve_filter_name(n, alias_df, alias="MIST")
+            for n in list(self.row_filters) + list(self.band_filters)
+        }
+        out = []
+        for comp in system.active_components.values():
+            for label in sorted(comp.sed_flux_filters(system)):
+                mist = resolve_filter_name(label, alias_df, alias="MIST")
+                if mist in known:
+                    continue
+                known.add(mist)
+                out.append(label)
+        return out
+
+    def _ensure_model_data(self):
+        """Fetch the R = 150 plotting spectra from Zenodo if not cached.
+
+        These serve only the SED figure (plot.Plot); no BC is computed
+        from them. Delegates to plot_spectra.ensure_model_data so the
+        record table has exactly one home -- this used to be a verbatim
+        copy of it, which is how such a table goes stale.
+        """
+        from .plot_spectra import ensure_model_data
 
         # self.model_root, NOT DEFAULT_MODEL_ROOT: everything else in this
         # component reads the model under the configured root, so fetching
@@ -719,73 +1251,270 @@ class SED(Component):
         # twice, once uselessly (review 1.9.5).
         ensure_model_data(self.sedmodel, self.model_root)
 
-    def _collect_band_filters(self):
+    def consumed_sed_bands(self, system):
+        """{band name: [component prefix, ...]} for every band whose
+        SED-predicted flux some component reads.
+
+        Asked of EVERY component through the generic hook
+        ``Component.sed_flux_bands`` -- this component knows nothing about
+        which components read a band's flux or why; each one declares it.
+        Called at stage 1, so every answer comes from construction-time
+        state (raw config, params file).
         """
-        Gather filters referenced by Band blocks so cross-component flux
-        predictions (mulensing f_source, transit deblending, astrometry
-        fluxfrac) share this SED's BC grid.
+        out = {}
+        for comp in system.active_components.values():
+            for band in comp.sed_flux_bands(system):
+                out.setdefault(band, []).append(comp.prefix)
+        return out
 
-        A band filter whose facility has no BC tables is NOT skipped: it
-        is passed to build_bc_grid exactly as a filter listed in the .sed
-        file is, and build_bc_grid REFUSES it with a message naming the
-        request path (on-the-fly synthesis from the plotting spectra was
-        disabled 2026-09-28; bc_grid._refuse_missing).  Skipping it instead
-        silently dropped the SED flux constraint that band exists to carry:
-        the mulensing zeropoint tie, the transit dilution, the astrometry
-        fluxfrac (review 2.9.6).  So a band filter the tables do not cover
-        fails the fit loudly rather than quietly weakening it -- again as a
-        .sed filter does.
-
-        The one case still skipped is a filter label with no SVO identity
-        at all -- neither in the alias table nor SVO-shaped
-        ("Facility/Instrument.Band"), e.g. gj1214's "MIRILRS".  There is
-        nothing for the generator to synthesize a bandpass FROM, so the
-        skip is not a deferral of work; the warning says so instead of
-        pointing at machinery that cannot help.
-
-        Returns a list of filter names to append to the BC grid build,
-        deduplicated against the .sed file's own filters.
+    def _collect_band_filters(self, consumed):
         """
-        band_cfgs = self.config_manager.system_config.get("band") or []
+        Gather the band blocks' filters that go into the BC grid, so the
+        cross-component flux predictions (mulensing zeropoint, transit
+        dilution, astrometry fluxfrac) share this SED's grid.
+
+        ``consumed`` is ``consumed_sed_bands``: {band name: [reader, ...]}.
+        Which band filters go in is decided by whether the filter HAS a BC
+        column (published, or synthesized earlier into the per-user cache --
+        ``bc_grid.locate_bc_column``) and whether its band's flux is READ:
+
+          * a column exists: in, read or not, so predicted magnitudes, the
+            reported zeropoint and the outputs keep working;
+          * no column, read: in, and its column is synthesized from the
+            full-resolution spectra before the grid build
+            (``self._to_synthesize``; models/NextGen/bc_synthesis.py) --
+            which needs the filter's native magnitude system from the band's
+            ``mag_system:`` and raises without it.  Where synthesis does not
+            apply (an explicit model_root, the machine cache off) it is
+            passed on and build_bc_grid refuses it naming the request path.
+            Dropping it instead would silently lose the constraint the band
+            exists to carry (review 2.9.6);
+          * no column, not read: left out, with one INFO line saying nothing
+            reads its SED flux.  Requiring a column nobody reads is what
+            failed a microlensing fit whose MOA band had no zeropoint.
+
+        The one case skipped with a WARNING is a filter label with no SVO
+        identity at all -- neither in the alias table nor SVO-shaped
+        ("Facility/Instrument.Band"), e.g. gj1214's "MIRILRS": there is no
+        bandpass to synthesize a column FROM.
+
+        Returns the filter labels to append to the BC grid build,
+        deduplicated against the .sed file's own filters.  Sets
+        ``self._to_synthesize`` ({MIST column: (svo id, native system,
+        where)}) and ``self._band_mag_systems`` ({MIST column: {band: stated
+        system}}, checked against the column's record after the build).
+        """
+        sys_cfg = self.config_manager.system_config
+        band_cfgs = sys_cfg.get("band") or []
+        band_names = component_instance_names(sys_cfg, "band")
         alias_df = _load_alias_table()
 
         known_mist = {
             resolve_filter_name(n, alias_df, alias="MIST")
-            for n in self.filters
+            for n in self.row_filters
         }
-        extra = []
-        for cfg in band_cfgs:
-            name = cfg.get("filter")
-            if not name:
+        # One entry per distinct filter: two band blocks may share a filter
+        # (one read, one not), and the filter goes in if either needs it.
+        pending = {}
+        for band, cfg in zip(band_names, band_cfgs):
+            label = cfg.get("filter")
+            if not label:
                 continue
-            mist = resolve_filter_name(name, alias_df, alias="MIST")
+            mist = resolve_filter_name(label, alias_df, alias="MIST")
             if mist in known_mist:
                 continue
-            svo = resolve_filter_name(name, alias_df, alias="SVO")
+            entry = pending.setdefault(
+                mist,
+                {"label": label, "bands": [], "readers": [], "stated": {}},
+            )
+            entry["bands"].append(band)
+            entry["readers"].extend(consumed.get(band, []))
+            stated = parse_magsys(
+                cfg.get("mag_system"),
+                f"[band] {band!r} mag_system",
+            )
+            if stated is not None:
+                entry["stated"][band] = stated
+
+        self._to_synthesize = {}
+        self._band_mag_systems = {}
+        synth_root = synthesized_model_root(self.model_root, self.sedmodel)
+        extra = []
+        for mist, entry in pending.items():
+            label, bands = entry["label"], entry["bands"]
+            svo = resolve_filter_name(label, alias_df, alias="SVO")
             facility = facility_from_svo_name(svo)
             try:
-                find_bc_table(self.model_root, self.sedmodel, facility)
-            except (FileNotFoundError, NotImplementedError) as e:
-                if "/" not in svo:
-                    logger.warning(
-                        f"SED: no BC tables for band filter '{name}' "
-                        f"(facility '{facility}'): {e} That label resolves "
-                        f"to no SVO filter id, so there is no table to "
-                        f"look up -- give the band a "
-                        f"'Facility/Instrument.Band' filter the shipped "
-                        f"tables cover. Flux predictions in this band will "
-                        f"be unavailable."
-                    )
-                    continue
-                logger.info(
-                    f"SED: band filter '{name}' (facility '{facility}') has "
-                    f"no shipped BC tables; passing it to the grid build, "
-                    f"which refuses it with the request path (as for a "
-                    f"filter listed in the .sed file)."
+                path = locate_bc_column(
+                    self.model_root, self.sedmodel, facility, mist
                 )
+            except FileNotFoundError:
+                # This model_root has no BC tree for the model at all: no
+                # column, exactly as far as this choice is concerned (the
+                # grid build raises the model-level error if it gets there).
+                path = None
+            if entry["stated"]:
+                self._band_mag_systems[mist] = dict(entry["stated"])
+            if path is not None:
+                known_mist.add(mist)
+                extra.append(label)
+                continue
+            if "/" not in svo:
+                logger.warning(
+                    f"SED: no BC column for band filter '{label}' "
+                    f"(band(s) {bands}, facility '{facility}'). That label "
+                    f"resolves to no SVO filter id, so there is no bandpass "
+                    f"to compute one from -- give the band a "
+                    f"'Facility/Instrument.Band' filter. Flux predictions "
+                    f"in this band will be unavailable."
+                )
+                continue
+            if not entry["readers"]:
+                logger.debug(
+                    f"SED: band(s) {bands} filter '{label}' ({svo}) has no "
+                    f"{self.sedmodel} BC column, and no component reads its "
+                    f"SED flux, so it is left out of the BC grid (no "
+                    f"predicted magnitude or zeropoint is reported in it)."
+                )
+                continue
+            readers = sorted(set(entry["readers"]))
+            where = f"[band] {bands} (filter {svo!r}, read by {readers})"
             known_mist.add(mist)
-            extra.append(name)
+            extra.append(label)
+            if synth_root is None:
+                logger.info(
+                    f"SED: {where} has no {self.sedmodel} BC column, and a "
+                    f"column cannot be synthesized here (model_root "
+                    f"{self.model_root}, or the machine cache is off); the "
+                    f"grid build refuses it with the request path."
+                )
+                continue
+            self._to_synthesize[mist] = (
+                svo,
+                self._synthesis_native_system(svo, entry["stated"], where),
+                where,
+            )
         return extra
+
+    def _synthesis_native_system(self, svo, stated, where):
+        """The native magnitude system a synthesized column is recorded
+        with: the band's ``mag_system:``, REQUIRED -- the column's
+        m_AB - m_Vega record (magsys.py) needs it, and a guess would put
+        every AB light curve or row in that band off by the offset.  A
+        filter the generator already lists (``NATIVE_SYSTEM``) carries its
+        own, which a stated one must match.  Raises naming the band and the
+        key."""
+        from ...models.NextGen.generate_NextGen_BC_Tables import NATIVE_SYSTEM
+
+        systems = set(stated.values())
+        if len(systems) > 1:
+            raise ValueError(
+                f"{where}: the band blocks of one filter state different "
+                f"mag_system values {stated}; a filter has one native "
+                f"magnitude system."
+            )
+        given = next(iter(systems), None)
+        known = NATIVE_SYSTEM.get(svo)
+        if known:
+            if given is not None and given != known:
+                raise ValueError(
+                    f"{where}: mag_system: {given} contradicts the native "
+                    f"system {known} the {self.sedmodel} generator records "
+                    f"for {svo} (NATIVE_SYSTEM)."
+                )
+            return known
+        if given is None:
+            raise ValueError(
+                f"{where}: the published {self.sedmodel} BC tables have no "
+                f"column for this filter, so it is synthesized from the "
+                f"full-resolution spectra -- and its magnitude-system record "
+                f"(m_AB - m_Vega) needs the filter's native system, which "
+                f"is not guessed.  State it on the band block with the "
+                f"'mag_system' key: `mag_system: Vega` or `mag_system: AB` "
+                f"(case-sensitive)."
+            )
+        return given
+
+    def _synthesize_missing_columns(self):
+        """Synthesize every column ``_collect_band_filters`` found missing
+        and read (models/NextGen/bc_synthesis.py), before the grid build
+        reads them.  Imported lazily: a fit whose columns all exist never
+        loads the generator."""
+        if not self._to_synthesize:
+            return
+        from ...models.NextGen.bc_synthesis import synthesize_column
+
+        for svo, native, where in self._to_synthesize.values():
+            synthesize_column(svo, native, f"SED {where}")
+
+    def _column_table(self, col_idx):
+        """The BC table grid column ``col_idx`` was read from: published,
+        or the per-user synthesized-column cache (``_locate_grid_columns``,
+        right after the grid build)."""
+        return self._grid_column_tables[col_idx]
+
+    def _locate_grid_columns(self):
+        """After the grid build: which table each grid column came from
+        (``self._grid_column_tables``), and ``self.synthesized_filters``,
+        the grid filters read from the per-user synthesized-column cache
+        (this fit's synthesis, or an earlier one's) -- for the magnitude-
+        system record, the INFO line and the paper draft.  build_bc_grid
+        read every column, so a column no table holds is a bookkeeping
+        error and raises."""
+        alias_df = _load_alias_table()
+        self._grid_column_tables = []
+        for i, name in enumerate(self.all_filters):
+            col = self.mist_filters[i]
+            svo = resolve_filter_name(name, alias_df, alias="SVO")
+            fac = facility_from_svo_name(svo)
+            path = locate_bc_column(self.model_root, self.sedmodel, fac, col)
+            if path is None:
+                raise RuntimeError(
+                    f"SED grid column {i} ({name!r}, BC column {col}) is in "
+                    f"the grid but in no {self.sedmodel} BC table."
+                )
+            self._grid_column_tables.append(path)
+
+        synth_root = synthesized_model_root(self.model_root, self.sedmodel)
+        self.synthesized_filters = []
+        if synth_root is None:
+            return
+        for i, name in enumerate(self.all_filters):
+            path = self._grid_column_tables[i]
+            if model_root_of(path) == synth_root:
+                self.synthesized_filters.append(name)
+                if self.mist_filters[i] not in self._to_synthesize:
+                    logger.debug(
+                        f"SED: filter '{name}' (BC column "
+                        f"{self.mist_filters[i]}) is not in the published "
+                        f"{self.sedmodel} tables; reading the column "
+                        f"synthesized earlier from the full-resolution "
+                        f"spectra, cached at {path}."
+                    )
+
+    def _check_band_mag_systems(self):
+        """A band's ``mag_system:`` must agree with the native system its
+        column RECORDS.  It declares the native system only where a column
+        is synthesized; on a published or already-cached column it is
+        either redundant or wrong, and a wrong one would otherwise be
+        silently ignored."""
+        for mist, stated in self._band_mag_systems.items():
+            if mist not in self.mist_filters:
+                continue  # left out of the grid: nothing to check against
+            col_idx = self.mist_filters.index(mist)
+            rec, record_path = self._column_record(
+                col_idx, f"[band] {sorted(stated)}"
+            )
+            native = rec["native_system"]
+            for band, system in stated.items():
+                if system != native:
+                    raise ValueError(
+                        f"[band] {band!r} mag_system: {system} contradicts "
+                        f"the native system {native or 'none'} recorded for "
+                        f"BC column {mist} in {record_path}.  The key only "
+                        f"declares the native system of a SYNTHESIZED "
+                        f"column; drop it, or correct it."
+                    )
 
     def load_data(self, system):
         if self.sedfile is None:
@@ -804,18 +1533,35 @@ class SED(Component):
                 f"SED file declares nstars={yaml_nstars} but the system "
                 f"defines {self.nstars} star(s); using the system value."
             )
+        self.providers = self._collect_flux_sources(system, star_names)
+        self.source_names = star_names + [p.name for p in self.providers]
+        self.nsources = len(self.source_names)
         self._build_blend_matrix(star_names)
 
         # Filters from the .sed file first (their columns feed the SED
         # likelihood), then any Band-referenced filters for cross-component
-        # flux predictions.
-        self.band_filters = self._collect_band_filters()
-        self.all_filters = list(self.filters) + self.band_filters
+        # flux predictions -- those with a BC column, and those whose SED
+        # flux a component reads (synthesized below if they have none).
+        self.band_filters = self._collect_band_filters(
+            self.consumed_sed_bands(system)
+        )
+        # Filters a component reads straight off the grid (sed_flux_filters:
+        # the red clump's V and I at A_V = 0), after the band filters.  The
+        # grid box is re-peeked over them too, so a flux source is never
+        # bounded onto nodes one of its columns lacks.
+        self.provider_filters = self._collect_provider_filters(system)
+        if self.provider_filters:
+            self._inject_grid_bounds(extra_filters=self.provider_filters)
+        self.all_filters = (
+            list(self.row_filters) + self.band_filters + self.provider_filters
+        )
         if not self.all_filters:
             raise ValueError(
                 "SED has no usable filters: the .sed file lists none and no "
-                "band block references a filter with BC tables."
+                "band block references a filter with a BC column or one "
+                "whose SED flux a component reads."
             )
+        self._synthesize_missing_columns()
 
         # The star parameter bounds, from config_manager.resolve():
         # _inject_grid_bounds() registered the grid's coverage on the
@@ -833,6 +1579,21 @@ class SED(Component):
                 float(np.min(cfg["lower"])),
                 float(np.max(cfg["upper"])),
             )
+        # ...and every grid point a flux source can reach (its own bounds;
+        # register_parameters overlays the grid's on them at stage 3).
+        for prov in self.providers:
+            for axis, key in (
+                ("teff", "teffsed"),
+                ("feh", "feh"),
+                ("av", "av"),
+            ):
+                comp, idx, param = self._split_path(prov.paths[key])
+                cfg = self.config_manager.resolve(comp, param, element=idx)
+                lo, hi = bounds[axis]
+                bounds[axis] = (
+                    min(lo, float(np.min(cfg["lower"]))),
+                    max(hi, float(np.max(cfg["upper"]))),
+                )
 
         grid = build_bc_grid(
             user_filter_names=self.all_filters,
@@ -842,6 +1603,9 @@ class SED(Component):
         )
         self.bc_grid_data = grid
         self.mist_filters = grid["filter_order"]
+        self._check_color_columns()
+        self._locate_grid_columns()
+        self._check_band_mag_systems()
         self._convert_to_bc_system()
 
         # Column lookup by user-facing name, MIST name, or SVO name so
@@ -877,6 +1641,72 @@ class SED(Component):
             np.asarray(grid["bc_values"], dtype=float),
         )
 
+        # The fitted-R_V mode computes the BCs from the spectrum instead.
+        # The tables above still name every column, resolve its magnitude
+        # system and bound the star (their box is the runtime grid's box or
+        # smaller), so the two paths share everything but the BC itself.
+        if self.fit_rv_dust:
+            from exozippy.models.NextGen.runtime_spectra import (
+                load_runtime_grid,
+            )
+
+            from .spectral_bc import SpectralBC
+
+            if self.sedmodel != "NextGen":
+                raise ValueError(
+                    f"sed.fit_rv_dust reads the NextGen runtime spectra; this "
+                    f"SED's model is {self.sedmodel!r}."
+                )
+            # One spectral column per DISTINCT filter: rows may repeat a
+            # filter (two rows in I, a color row's second filter), and the
+            # filter-set integrals take each filter once.  `_spectral_take`
+            # maps the grid's columns onto them (None when it is the
+            # identity, so a file without a repeat builds the graph it
+            # always did).
+            mist = list(self.mist_filters)
+            first = {}
+            for label, m in zip(self.all_filters, mist):
+                first.setdefault(m, label)
+            uniq = list(first)
+            self.spectral = SpectralBC(
+                load_runtime_grid(self.model_root),
+                [first[m] for m in uniq],
+                law="ccm89_nir",
+            )
+            if self.spectral.filters_mist != uniq:
+                raise RuntimeError(
+                    f"The spectral BCs' columns {self.spectral.filters_mist} "
+                    f"are not the BC grid's distinct columns {uniq}."
+                )
+            take = [uniq.index(m) for m in mist]
+            self._spectral_take = (
+                None if take == list(range(len(uniq))) else np.asarray(take)
+            )
+
+    def _check_color_columns(self):
+        """A color row's two filters must be two BC columns.  ``neg_filter``
+        naming the row's own column (in any alias spelling) is a
+        same-filter differential row, whose one spelling has no
+        ``neg_filter``."""
+        for i in np.flatnonzero(self.color_rows):
+            col = self.mist_filters[i]
+            if self.mist_filters[self.neg_col[i]] == col:
+                raise ValueError(
+                    f"{self._row_where(i)}: neg_filter "
+                    f"{self.neg_filters[i]!r} is the row's own filter (BC "
+                    f"column {col}).  A same-filter differential row is "
+                    f"spelled without neg_filter."
+                )
+        for i in np.flatnonzero(self.dcolor_rows):
+            col = self.mist_filters[i]
+            if self.mist_filters[self.color_col[i]] == col:
+                raise ValueError(
+                    f"{self._row_where(i)}: color_filter "
+                    f"{self.color_filters[i]!r} is the row's own filter (BC "
+                    f"column {col}): the differential color would be "
+                    f"identically zero."
+                )
+
     # ------------------------------------------------------------------
     # The ONE place a row's magnitude system is applied (review 1.9.1).
     #
@@ -888,46 +1718,99 @@ class SED(Component):
     # the error unchanged.  A differential row (photType neg) is
     # -2.5 log10(F_pos/F_neg) in one band, where the offset cancels
     # exactly, so it is not shifted -- but its system is still resolved,
-    # so a misspelled or unrecordable system still raises.
+    # so a misspelled or unrecordable system still raises.  A COLOR row's
+    # two filters each have a system (``magsys``, ``neg_magsys``; unstated
+    # = native), and m_a - m_b moves onto Vega by the pos side's offset
+    # MINUS the neg side's: a Vega color is the reported one minus
+    # [m_AB - m_Vega](a) on an AB side a, plus [m_AB - m_Vega](b) on an AB
+    # side b.
     # ------------------------------------------------------------------
     def _convert_to_bc_system(self):
         self.magsys = []
+        self.neg_magsys = []
         self.ab_minus_vega = np.zeros(self.nfilters)
         if self.nfilters == 0:
             # Band filters only: no photometry row has a system to apply.
             self.mag = self.mag_reported
             return
 
-        has_neg = (self.blend_matrix < 0).any(axis=1)
+        has_neg = self.neg_matrix.any(axis=1)
         for i in range(self.nfilters):
             name = self.filters[i]
             col = self.mist_filters[i]
             where = f"{self.sedfile}, filter row {i} ({name!r}, column {col})"
+            color = bool(self.color_rows[i])
             system, offset = self._column_magsys(
                 i,
                 self._magsys_stated[i],
                 where,
                 differential_note=(
-                    " (for a differential row either gives the same "
-                    "fit: the system cancels)"
+                    ""
+                    if color
+                    else (
+                        " (for a differential row either gives the same "
+                        "fit: the system cancels)"
+                    )
                 ),
             )
             self.magsys.append(system)
-            if system == AB and not has_neg[i]:
-                self.ab_minus_vega[i] = offset
+            if self.dcolor_rows[i]:
+                # Every system cancels (each filter is on both sides), but
+                # the second filter's record is still resolved and checked
+                # against its column.
+                j = int(self.color_col[i])
+                self._column_magsys(
+                    j,
+                    None,
+                    f"{where}, color_filter {self.color_filters[i]!r} "
+                    f"(column {self.mist_filters[j]})",
+                    differential_note=" (either gives the same fit: a "
+                    "differential color cancels every system)",
+                )
+                self.neg_magsys.append(None)
+                continue
+            if not color:
+                self.neg_magsys.append(None)
+                if system == AB and not has_neg[i]:
+                    self.ab_minus_vega[i] = offset
+                continue
+            j = int(self.neg_col[i])
+            neg_system, neg_offset = self._column_magsys(
+                j,
+                self._neg_magsys_stated[i],
+                f"{where}, neg_filter {self.neg_filters[i]!r} (column "
+                f"{self.mist_filters[j]})",
+                key="neg_magsys",
+            )
+            self.neg_magsys.append(neg_system)
+            self.ab_minus_vega[i] = (offset if system == AB else 0.0) - (
+                neg_offset if neg_system == AB else 0.0
+            )
 
         # What the likelihood fits and the figures plot: the row's
         # magnitude on its column's Vega system.
         self.mag = self.mag_reported - self.ab_minus_vega
         converted = np.flatnonzero(self.ab_minus_vega)
         for i in converted:
-            logger.info(
+            if self.color_rows[i]:
+                logger.debug(
+                    f"SED: color row {i} ({self.filters[i]} "
+                    f"{self.magsys[i]} - {self.neg_filters[i]} "
+                    f"{self.neg_magsys[i]}); fitting "
+                    f"{self.mag_reported[i]:.4f} - "
+                    f"{self.ab_minus_vega[i]:.4f} = {self.mag[i]:.4f} "
+                    f"(Vega - Vega)."
+                )
+                continue
+            logger.debug(
                 f"SED: {self.filters[i]} is AB; fitting "
                 f"{self.mag_reported[i]:.4f} - {self.ab_minus_vega[i]:.4f} "
                 f"= {self.mag[i]:.4f} (Vega)."
             )
 
-    def _column_magsys(self, col_idx, stated, where, differential_note=""):
+    def _column_magsys(
+        self, col_idx, stated, where, differential_note="", key="magsys"
+    ):
         """(system, m_AB - m_Vega) for grid column ``col_idx``.
 
         The ONE resolution of a magnitude in one BC column, shared by the
@@ -942,27 +1825,15 @@ class SED(Component):
         is returned whatever the system; the caller applies it only to an
         AB magnitude.
         """
-        record = read_magsys_table(self.model_root, self.sedmodel)
-        record_path = magsys_table_path(self.model_root, self.sedmodel)
-        name = self.all_filters[col_idx]
         col = self.mist_filters[col_idx]
-        if col not in record.index:
-            raise ValueError(
-                f"{where}: BC column {col} has no magnitude-system "
-                f"record in {record_path}. Re-run write_magsys_table "
-                f"in models/NextGen/generate_NextGen_BC_Tables.py for "
-                f"its facility."
-            )
-        rec = record.loc[col]
+        rec, record_path = self._column_record(col_idx, where)
+        table = self._column_table(col_idx)
+        fac = table.name[: -len(".bc.parquet")]
 
-        svo = resolve_filter_name(name, _load_alias_table(), alias="SVO")
-        fac = facility_from_svo_name(svo)
         table_meta = self._bc_table_meta
-        if fac not in table_meta:
-            table_meta[fac] = read_bc_meta(
-                find_bc_table(self.model_root, self.sedmodel, fac)
-            )
-        meta = table_meta[fac]
+        if table not in table_meta:
+            table_meta[table] = read_bc_meta(table)
+        meta = table_meta[table]
         if meta.get("mag_system") != VEGA:
             raise ValueError(
                 f"{where}: the {fac} BC table's mag_system is "
@@ -987,14 +1858,32 @@ class SED(Component):
             system = rec["native_system"]
             if not system:
                 raise ValueError(
-                    f"{where}: no magsys is stated and {col} has "
+                    f"{where}: no {key} is stated and {col} has "
                     f"no native magnitude system ({record_path}: none "
                     f"exists for it, or it is UNRESOLVED -- Kepler Kp, "
                     f"JDE 2026-10-01). "
-                    f"State it with `magsys: Vega` or `magsys: AB`"
+                    f"State it with `{key}: Vega` or `{key}: AB`"
                     f"{differential_note}."
                 )
         return system, float(rec["ab_minus_vega"])
+
+    def _column_record(self, col_idx, where):
+        """(magnitude-system record row, record path) of grid column
+        ``col_idx``, from the record beside the table the column was read
+        from -- the published ``NextGen.magsys.csv``, or the synthesized-
+        column cache's own.  Raises naming ``where`` if it has no row."""
+        col = self.mist_filters[col_idx]
+        root = model_root_of(self._column_table(col_idx))
+        record = read_magsys_table(root, self.sedmodel)
+        record_path = magsys_table_path(root, self.sedmodel)
+        if col not in record.index:
+            raise ValueError(
+                f"{where}: BC column {col} has no magnitude-system record in "
+                f"{record_path}. Re-run write_magsys_table in "
+                f"models/NextGen/generate_NextGen_BC_Tables.py for its "
+                f"facility."
+            )
+        return record.loc[col], record_path
 
     def filter_magsys(self, filter_key, stated, where):
         """(system, m_AB - m_Vega) of a magnitude in one grid filter.
@@ -1013,7 +1902,7 @@ class SED(Component):
         )
 
     # ------------------------------------------------------------------
-    # 3) build_maps — the star axis is handled by blend_matrix; nothing
+    # 3) build_maps — the star axis is handled by pos/neg_matrix; nothing
     #    to convert here.
     # ------------------------------------------------------------------
     def build_maps(self):
@@ -1042,7 +1931,17 @@ class SED(Component):
     # Built at STAGE 6 (the mulensing zeropoint expression asks for it while
     # parameters are still being materialized), so it cannot be dropped at
     # the top of stage 7 the way transit's dilution node is.
-    per_build_caches = ("_m_pred_matrix",)
+    per_build_caches = ("_m_pred_matrix", "_dust_parts_cache")
+
+    # sed.av_anchor's A_V on the reference spectrum (sight_line_dust.py).
+    context_dep_names = frozenset({"anchor_av"})
+    aligned_context_deps = frozenset({"anchor_av"})
+
+    def add_parameter(self, model, param_name, system, context_nodes=None):
+        """Inject the dust profile's context nodes (sight_line_dust.py)."""
+        if not context_nodes and self._dust_plan is not None:
+            context_nodes = self.dust_context(param_name, system) or None
+        return super().add_parameter(model, param_name, system, context_nodes)
 
     def _ensure_star_nodes(self, system):
         """Materialize the star Parameters ``_predicted_appmag_node`` reads.
@@ -1065,30 +1964,172 @@ class SED(Component):
             if not Component._parameter_is_current(star, name, model):
                 star.add_parameter(model, name, system)
 
-    def _predicted_appmag_node(self, system):
-        """Per-star predicted apparent mags, shape (nstars, n_all_filters)."""
-        if getattr(self, "_m_pred_matrix", None) is not None:
-            return self._m_pred_matrix
+    def source_input_node(self, system, path):
+        """The scalar node an SED flux source's input ``path``
+        (``"comp.<i>.param"``) names, materializing that Parameter for THIS
+        build if it is not current -- the lazy build ``_ensure_star_nodes``
+        does for the stars, and for the same reason (the forward model can
+        be asked for at stage 6, before the topological order reaches the
+        provider)."""
+        comp_name, idx, param = self._split_path(path)
+        comp = getattr(system, comp_name, None)
+        if comp is None:
+            raise ValueError(
+                f"SED flux source path {path!r}: no component {comp_name!r}."
+            )
+        model = pm.modelcontext(None)
+        if not Component._parameter_is_current(comp, param, model):
+            comp.add_parameter(model, param, system)
+        return getattr(comp, param).value[idx]
 
+    def _source_vectors(self, system):
+        """{input: (nsources,) node}: the stars' inputs, then each flux
+        source's (``SOURCE_INPUTS`` + rv_dust under fit_rv_dust).  With no
+        flux source the star vectors are returned untouched, so the graph
+        is exactly the stars-only one (bit-identical start logp)."""
         self._ensure_star_nodes(system)
         star = system.star
-        teffsed = star.teffsed.value  # K,        (nstars,)
-        radiussed = star.radiussed.value  # R_sun,    (nstars,)
-        feh = star.feh.value  # dex
-        av = star.av.value  # mag
-        distance = star.distance.value  # pc
-
         # loggsed is derived from logmass + radiussed (NOT radius) by the
         # star component.  Read the Parameter rather than recomputing the
         # expression here: the grid's logg extent is a soft bound ON THAT
         # PARAMETER (_inject_grid_bounds), so the quantity the barrier
         # restrains and the quantity the interpolator is handed have to be
         # the same node.
-        loggsed = star.loggsed.value  # dex(cm/s2)
+        out = {
+            "teffsed": star.teffsed.value,  # K,        (nstars,)
+            "loggsed": star.loggsed.value,  # dex(cm/s2)
+            "feh": star.feh.value,  # dex
+            "av": star.av.value,  # mag
+            "radiussed": star.radiussed.value,  # R_sun
+            "distance": star.distance.value,  # pc
+        }
+        if self.fit_rv_dust:
+            out[RV_DUST] = star.rv_dust.value
+        if not self.providers:
+            return out
+        for key in list(out):
+            extra = [
+                self.source_input_node(system, prov.paths[key])
+                for prov in self.providers
+            ]
+            out[key] = pt.concatenate([out[key], pt.stack(extra)])
+        return out
 
+    def nir_alpha_node(self, system):
+        """The sight line's near-IR extinction exponent, ``sed.nir_alpha``
+        (a scalar node), materialized for THIS build if it is not current
+        -- the forward model, the red clump and the dust anchor can each
+        ask for it at stage 6 before the topological order reaches it."""
+        if not self.fit_rv_dust:
+            raise ValueError(
+                f"[{self.prefix}] nir_alpha exists only under fit_rv_dust."
+            )
+        model = pm.modelcontext(None)
+        if not Component._parameter_is_current(self, NIR_ALPHA, model):
+            self.add_parameter(model, NIR_ALPHA, system)
+        # The singleton's one element: a SCALAR, so it broadcasts over every
+        # source and every bin alike.
+        return self.nir_alpha.value[0]
+
+    def nir_alpha_start(self):
+        """``sed.nir_alpha``'s start (numpy start-value solvers), read the
+        way they read sed.rv_dust's."""
+        if not self.fit_rv_dust:
+            raise ValueError(
+                f"[{self.prefix}] nir_alpha exists only under fit_rv_dust."
+            )
+        return float(
+            np.atleast_1d(
+                self.config_manager.resolve("sed", NIR_ALPHA, element=0)[
+                    "initval"
+                ]
+            )[0]
+        )
+
+    def bc_node(self, teff, logg, feh, av, rv=None, alpha=None):
+        """(n, n_all_filters) bolometric corrections at (n,) coordinate
+        vectors: the table interpolator, or under ``fit_rv_dust`` the
+        spectral path at ``rv`` and the sight line's near-IR exponent
+        ``alpha`` (``nir_alpha_node``; both required there, ignored here).
+        THE one evaluation of this SED's grid -- the forward model calls
+        it, and a component reading a BC directly (the red clump's (V-I)_0
+        and its band extinctions) calls it too, so there is never a second
+        grid (components.md, "A plot never recomputes the model")."""
+        if self.fit_rv_dust:
+            if rv is None or alpha is None:
+                raise ValueError(
+                    "SED.bc_node: fit_rv_dust needs rv and alpha "
+                    "(sed.nir_alpha_node)."
+                )
+            # Interpolate the spectrum, redden it at the star's own R_V and
+            # the sight line's alpha, integrate the bands (spectral_bc.py).
+            bc = self.spectral.bc_node(teff, logg, feh, av, rv, alpha)
+            if self._spectral_take is not None:
+                bc = bc[:, self._spectral_take]
+            return bc
         # RegularGridInterpolator.evaluate expects shape (ntest, ndim).
-        coords = pt.stack([teffsed, loggsed, feh, av], axis=-1)  # (nstars, 4)
-        bc = self.bc_interpolator.evaluate(coords)  # (nstars, n_all_filters)
+        coords = pt.stack([teff, logg, feh, av], axis=-1)
+        return self.bc_interpolator.evaluate(coords)  # (n, n_filters)
+
+    def bc_np(self, filter_key, teff, logg, feh, av, rv=None, alpha=None):
+        """``bc_node`` for one point and one filter, as numpy (start-value
+        solvers), with coordinates clipped to the grid -- the twin
+        ``predict_flux_fraction_at`` uses.  Under ``fit_rv_dust`` ``rv``
+        and ``alpha`` (``nir_alpha_start``) are required."""
+        col = self.filter_column(filter_key)
+        if self.fit_rv_dust:
+            if self._spectral_take is not None:
+                col = int(self._spectral_take[col])
+            return float(
+                self.spectral.bc_np(teff, logg, feh, av, rv, alpha)[col]
+            )
+        from scipy.interpolate import RegularGridInterpolator as _RGI
+
+        axes, bc_values = self._bc_grid_np
+        coords = [
+            float(np.clip(c, ax[0], ax[-1]))
+            for c, ax in zip((teff, logg, feh, av), axes)
+        ]
+        return float(_RGI(axes, bc_values[..., col])([coords])[0])
+
+    def appmag_np(
+        self,
+        filter_key,
+        teff,
+        logg,
+        feh,
+        av,
+        radius,
+        distance,
+        rv=None,
+        alpha=None,
+    ):
+        """Predicted apparent magnitude of one source in one filter, as
+        numpy: the forward model of ``_predicted_appmag_node`` at a point
+        (start-value solvers; the red clump's extinction seed)."""
+        bc = self.bc_np(filter_key, teff, logg, feh, av, rv, alpha)
+        lbol = LUM_CONST * radius**2 * teff**4
+        mbol = -2.5 * np.log10(lbol) + LOG_L0_CONST
+        return float(mbol - bc + 5.0 * np.log10(distance) - 5.0)
+
+    def _predicted_appmag_node(self, system):
+        """Per-source predicted apparent mags, shape (nsources,
+        n_all_filters): the stars, then the SED flux sources."""
+        if getattr(self, "_m_pred_matrix", None) is not None:
+            return self._m_pred_matrix
+
+        v = self._source_vectors(system)
+        teffsed = v["teffsed"]
+        radiussed = v["radiussed"]
+        distance = v["distance"]
+        bc = self.bc_node(
+            teffsed,
+            v["loggsed"],
+            v["feh"],
+            v["av"],
+            v.get(RV_DUST),
+            self.nir_alpha_node(system) if self.fit_rv_dust else None,
+        )
 
         # Bolometric luminosity
         Lbol = calc_luminosity(radiussed, teffsed)
@@ -1108,19 +2149,40 @@ class SED(Component):
     def _combined_appmag_node(self, system):
         """
         Predicted magnitude for each .sed filter row, combining stars per
-        the blend matrix: blended rows are flux sums, differential rows
-        are -2.5*log10(F_pos/F_neg) (exofast_multised convention).
-        Shape (nfilters,).
+        the pos/neg matrices: blended rows are flux sums, differential rows
+        are -2.5*log10(F_pos/F_neg) (exofast_multised convention), with
+        F_neg in the neg side's filter (``neg_col``: the row's own column,
+        or a color row's second one).  Shape (nfilters,).
         """
-        m_app = self._predicted_appmag_node(system)[:, : self.nfilters]
+        m_all = self._predicted_appmag_node(system)
+        m_app = m_all[:, : self.nfilters]
         F = 10 ** (-0.4 * m_app)  # (nstars, nfilters)
-        Cpos = np.clip(self.blend_matrix, 0, None)  # (nfilters, nstars)
-        Cneg = np.clip(-self.blend_matrix, 0, None)
+        Cpos = self.pos_matrix  # (nfilters, nstars)
+        Cneg = self.neg_matrix
         F_pos = pt.sum(Cpos * F.T, axis=1)  # (nfilters,)
-        F_neg = pt.sum(Cneg * F.T, axis=1)
-        has_neg = (self.blend_matrix < 0).any(axis=1)  # static numpy mask
+        # Without a color row every neg side reads its row's own column, so
+        # the graph is the same-filter one (start logp bit-identical).
+        F_negside = (
+            10 ** (-0.4 * m_all[:, self.neg_col])
+            if self.color_rows.any()
+            else F
+        )
+        F_neg = pt.sum(Cneg * F_negside.T, axis=1)
+        has_neg = self.neg_matrix.any(axis=1)  # static numpy mask
         F_neg_safe = pt.switch(pt.as_tensor(has_neg), F_neg, 1.0)
-        return -2.5 * (pt.log10(F_pos) - pt.log10(F_neg_safe))
+        m_rows = -2.5 * (pt.log10(F_pos) - pt.log10(F_neg_safe))
+        idx = np.flatnonzero(self.dcolor_rows)
+        if idx.size == 0:
+            # No differential color row: the graph it always was.
+            return m_rows
+        # A differential color row subtracts the same differential in its
+        # color_filter, [m_pos(b) - m_neg(b)]; only those rows enter (a
+        # static index set, assembled with set_subtensor, never a where).
+        F_b = 10 ** (-0.4 * m_all[:, self.color_col[idx]])  # (nsrc, nd)
+        Fp_b = pt.sum(self.pos_matrix[idx] * F_b.T, axis=1)
+        Fn_b = pt.sum(self.neg_matrix[idx] * F_b.T, axis=1)
+        m_b = -2.5 * (pt.log10(Fp_b) - pt.log10(Fn_b))
+        return pt.set_subtensor(m_rows[idx], m_rows[idx] - m_b)
 
     # ------------------------------------------------------------------
     # Public flux-prediction API for other components (mulensinstrument
@@ -1176,7 +2238,8 @@ class SED(Component):
         ``SEDReader(label, star)``, from which ``seen_star_mask`` and
         ``data_free_inventory`` are both derived.  A star is read when:
 
-          * an SED filter row names it (``blend_matrix`` column non-zero);
+          * an SED filter row names it, on either side (``pos_matrix`` or
+            ``neg_matrix`` column non-zero);
           * a microlensing light curve TIES its source flux to the SED --
             a prediction in its band AND a user-stated zeropoint ``mu`` and
             ``sigma`` (``MulensInstrument.sed_tie_mask``).  With no stated
@@ -1238,10 +2301,12 @@ class SED(Component):
             except Exception:  # noqa: BLE001 -- an unresolvable body is not ours to diagnose here
                 return None
 
-        # 1. SED filter rows (blend_matrix is built in load_data, stage 1).
-        bm = np.asarray(self.blend_matrix)
+        # 1. SED filter rows (pos/neg matrices built in load_data, stage 1).
+        # Their columns past the stars are SED flux sources, which
+        # provider_readers reports: an SEDReader is a star.
+        bm = np.asarray(self.pos_matrix) | np.asarray(self.neg_matrix)
         if bm.size:
-            _mark(SED_ROW, np.nonzero((bm != 0).any(axis=0))[0])
+            _mark(SED_ROW, np.nonzero((bm[:, :n] != 0).any(axis=0))[0])
 
         # 2. microlensing source ties, 3. blend-tied light curves.
         src = in_topology(system, "source")
@@ -1303,6 +2368,20 @@ class SED(Component):
                 _mark("astrometric fluxfrac", range(n))
         return out
 
+    def provider_readers(self, system):
+        """{flux-source name: [labels]} of the terms reading each SED flux
+        source -- today only SED rows (no cross-component tie reads one).
+        The sibling of ``photometric_readers``, kept apart so an SEDReader
+        stays a STAR index and nothing star-side (``seen_star_mask``,
+        ``Star.structure_consumers``, the unseen-star pins) changes."""
+        n = int(system.star.n_elements)
+        bm = np.asarray(self.pos_matrix) | np.asarray(self.neg_matrix)
+        out = {}
+        for k, prov in enumerate(self.providers):
+            read = bm.size and bool((bm[:, n + k] != 0).any())
+            out[prov.name] = [SED_ROW] if read else []
+        return out
+
     def seen_star_mask(self, system):
         """Which stars some likelihood term actually SEES through the SED.
 
@@ -1343,23 +2422,65 @@ class SED(Component):
             if r.label not in read_by[r.star]:
                 read_by[r.star].append(r.label)
         row_stars = sorted({r.star for r in readers if r.label == SED_ROW})
-        pinned = {
-            p: set(system.star.user_pinned_stars(p))
-            for p in self.PHOTOMETRIC_DOF
-        }
+        # Under the sight-line dust profile a star's A_V is DERIVED from the
+        # profile, and its own coordinate is the scatter about it, av_frac;
+        # the profile's anchor (and the split's near R_V and boundary) are
+        # counted once, below.
+        plan = self.dust_plan(system)
+        dof = self.photometric_dof(plan)
+        pinned = {p: set(system.star.user_pinned_stars(p)) for p in dof}
         n_free = 1 + sum(
-            1
-            for s in row_stars
-            for p in self.PHOTOMETRIC_DOF
-            if s not in pinned[p]
+            1 for s in row_stars for p in dof if s not in pinned[p]
         )
+        # A flux source a row reads brings its own count (SEDFluxSource.
+        # photometric_dof); one no row reads constrains nothing here.
+        prov_read = self.provider_readers(system)
+        read_providers = [p for p in self.providers if prov_read[p.name]]
+        n_free += sum(p.photometric_dof for p in read_providers)
+        # The sight line's R_V and near-IR exponent are ONE free coordinate
+        # each however many sources the rows read (unless the user pinned
+        # it).
+        if self.fit_rv_dust and (row_stars or read_providers):
+            n_free += sum(
+                1
+                for name in (RV_DUST, NIR_ALPHA)
+                if not self._sightline_param_user_pinned(name)
+            )
+        if plan.on and (row_stars or read_providers):
+            n_free += 1 + (2 if plan.split else 0)
         return DataFreeInventory(
             n_rows=int(self.nfilters),
             n_free=n_free,
             readers={i: tuple(v) for i, v in read_by.items()},
             severed=tuple(sorted(self.severed_stars)),
-            star_knobs=self.STAR_KNOBS,
+            star_knobs=self.star_knobs(plan),
         )
+
+    def star_knobs(self, plan):
+        """``STAR_KNOBS``, plus ``av_frac`` under the dust profile (where av
+        is derived and av_frac is the star's own extinction coordinate)."""
+        return self.STAR_KNOBS + (("av_frac",) if plan.on else ())
+
+    def photometric_dof(self, plan):
+        """``PHOTOMETRIC_DOF``, with av_frac for av under the profile."""
+        if not plan.on:
+            return self.PHOTOMETRIC_DOF
+        return tuple(
+            "av_frac" if p == "av" else p for p in self.PHOTOMETRIC_DOF
+        )
+
+    def _sightline_param_user_pinned(self, name):
+        """Did the params file pin sed.<name> (sigma: 0)?"""
+        user = getattr(self.config_manager, "user_params", None) or {}
+        for key in (
+            f"{self.prefix}.{name}",
+            f"{self.prefix}.0.{name}",
+            f"{self.prefix}.{self.names[0]}.{name}",
+        ):
+            entry = user_entry(user, key)
+            if entry is not None and entry.get("sigma") == 0:
+                return True
+        return False
 
     def can_predict(self, star_indices):
         """Can this SED predict the (blended) flux of ``star_indices``?
@@ -1425,7 +2546,11 @@ class SED(Component):
         cm = self.config_manager
         inv = self.data_free_inventory(system)
         off = {}
-        for param in self._SAMPLED_GRID_AXES:
+        plan = self.dust_plan(system)
+        axes = tuple(
+            a for a in self._SAMPLED_GRID_AXES if not (plan.on and a == "av")
+        )
+        for param in axes:
             cfg = cm.resolve("star", param, shape=(n,), names=star.names)
             init = np.asarray(cfg["initval"], dtype=float)
             lo = np.asarray(cfg["lower"], dtype=float)
@@ -1580,16 +2705,28 @@ class SED(Component):
         interp = _RGI(axes, bc_values[..., col])
         flux = {}
         for j in star_indices:
-            coords = [
-                values["teffsed"][j],
-                values["loggsed"][j],
-                values["feh"][j],
-                values["av"][j],
-            ]
-            coords = [
-                float(np.clip(c, ax[0], ax[-1])) for c, ax in zip(coords, axes)
-            ]
-            bc = float(interp([coords])[0])
+            if self.fit_rv_dust:
+                bc = self.bc_np(
+                    filter_key,
+                    values["teffsed"][j],
+                    values["loggsed"][j],
+                    values["feh"][j],
+                    values["av"][j],
+                    values[RV_DUST][j],
+                    self.nir_alpha_start(),
+                )
+            else:
+                coords = [
+                    values["teffsed"][j],
+                    values["loggsed"][j],
+                    values["feh"][j],
+                    values["av"][j],
+                ]
+                coords = [
+                    float(np.clip(c, ax[0], ax[-1]))
+                    for c, ax in zip(coords, axes)
+                ]
+                bc = float(interp([coords])[0])
             flux[j] = (
                 values["radiussed"][j] ** 2
                 * values["teffsed"][j] ** 4
@@ -1678,6 +2815,10 @@ class SED(Component):
 
         self._declare_grid_support(system)
         self._add_data_free_prose(system)
+        self._add_synthesized_prose(system)
+        self._add_spectral_prose(system)
+        self._add_model_prose(system)
+        self._add_dust_prose(system)
 
     # ------------------------------------------------------------------
     # The BC grid's support, as the reports see it.
@@ -1727,15 +2868,31 @@ class SED(Component):
             # interval's edges, not a density over it.
             support_phrase="whose logg support is",
         )
+        if self.fit_rv_dust:
+            support = (
+                r"The model spectra are interpolated on a regular grid in "
+                r"effective temperature, surface gravity and metallicity, "
+                r"and the extinction is bounded to the range the "
+                r"bolometric-correction tables cover; each star is held "
+                r"inside that support, the temperature, metallicity and "
+                r"extinction as hard bounds on the sampled parameters and "
+                r"the surface gravity -- which is derived from the mass "
+                r"and radius, so that bounding its inputs would not bound "
+                r"it -- as a soft barrier at the grid edge."
+            )
+        else:
+            support = (
+                r"The bolometric corrections are interpolated on a regular "
+                r"grid in effective temperature, surface gravity, metallicity "
+                r"and extinction; each star is held inside that grid's "
+                r"support, the first, third and fourth as hard bounds on the "
+                r"sampled parameters and the surface gravity -- which is "
+                r"derived from the mass and radius, so that bounding its "
+                r"inputs would not bound it -- as a soft barrier at the grid "
+                r"edge."
+            )
         get_collector(system).add(
-            r"The bolometric corrections are interpolated on a regular "
-            r"grid in effective temperature, surface gravity, metallicity "
-            r"and extinction; each star is held inside that grid's "
-            r"support, the first, third and fourth as hard bounds on the "
-            r"sampled parameters and the surface gravity -- which is "
-            r"derived from the mass and radius, so that bounding its "
-            r"inputs would not bound it -- as a soft barrier at the grid "
-            r"edge.",
+            support,
             section="priors",
             key=f"{self.prefix}.bc_grid_support",
             rank=20,
@@ -1840,7 +2997,10 @@ class SED(Component):
 
         # All compiled functions take the FULL plot-parameter bundle
         # (vectors stay vectors) and return per-star / per-row arrays:
-        #   _compiled_mag_predictors : (nstars, nfilters) per-star app mags
+        #   _compiled_mag_predictors : (nstars, n_row_columns) per-star app
+        #                              mags in every column a row reads
+        #                              (row_filters: the rows' own, then
+        #                              the color rows' second filters)
         #   _compiled_combined_mag   : (nfilters,) blended/diff row mags
         #   _compiled_logg_calc      : (nstars,) loggsed
         # In the model's context: with no SED rows and no other reader
@@ -1849,9 +3009,21 @@ class SED(Component):
         # materialize star nodes.
         with model:
             m_star_node = self._predicted_appmag_node(system)[
-                :, : self.nfilters
+                :, : len(self.row_filters)
             ]
-        loggsed_node = star.loggsed.value
+            # (nsources,) each: the stars' inputs, then each flux source's
+            source_vectors = self._source_vectors(system)
+            # The figure reddens with the fit's law, so it also needs the
+            # sight line's near-IR exponent: one value, broadcast per source.
+            figure_inputs = dict(source_vectors)
+            if self.fit_rv_dust:
+                figure_inputs[NIR_ALPHA] = pt.ones_like(
+                    source_vectors["av"]
+                ) * self.nir_alpha_node(system)
+        loggsed_node = source_vectors["loggsed"]
+        self._source_input_keys = tuple(
+            k for k in figure_inputs if k != "loggsed"
+        )
 
         # Retain a symbolic model node so plot_data can derive param_deps
         # (graph walk) and hand G5 the tensors behind the model traces.
@@ -1873,6 +3045,14 @@ class SED(Component):
                 outputs=loggsed_node,
                 on_unused_input="ignore",
             )
+            # The figure's per-source spectrum inputs, off the SAME nodes
+            # the forward model reads (a flux source's come from its own
+            # parameter paths), never from the draw dict by hand.
+            self._compiled_source_inputs = pytensor.function(
+                inputs=param_symbols,
+                outputs=[figure_inputs[k] for k in self._source_input_keys],
+                on_unused_input="ignore",
+            )
             if self.nfilters > 0:
                 self._compiled_combined_mag = pytensor.function(
                     inputs=param_symbols,
@@ -1881,12 +3061,18 @@ class SED(Component):
                 )
             else:
                 self._compiled_combined_mag = None
+            # The sight-line dust profile's figure (sight_line_dust.py).
+            with model:
+                self._compile_dust_plotter(
+                    system, param_symbols, source_vectors
+                )
         except Exception as e:
             # Don't let plotting infra kill model build; warn
             # and leave None in place so plot() skips gracefully.
             logger.warning(f"SED plotter compile failed: {e}")
             self._compiled_mag_predictors = None
             self._compiled_logg_calc = None
+            self._compiled_source_inputs = None
             self._compiled_combined_mag = None
 
     # ------------------------------------------------------------------
@@ -1907,6 +3093,13 @@ class SED(Component):
         module = load_model_plot_module(plot_class_path, sed.sedmodel)
         return plot_class_from(module, plot_class_path)(system, points)
 
+    def _source_label(self, name):
+        """A source's legend/trace label: "Star <name>" for a star, the
+        bare name for an SED flux source (the red clump is not a star)."""
+        if name in {p.name for p in self.providers}:
+            return name
+        return f"Star {name}"
+
     @staticmethod
     def _identity_styles(plot_obj):
         """
@@ -1922,7 +3115,9 @@ class SED(Component):
         charts always style an identity the same way.
         """
         identities = list(plot_obj.star_names)
-        for combo in plot_obj.unique_combos:
+        for combo in list(plot_obj.unique_combos) + list(
+            plot_obj.row_only_labels
+        ):
             if combo not in identities:
                 identities.append(combo)
         n_colors = len(plot_obj.colors_obs)
@@ -1951,12 +3146,14 @@ class SED(Component):
         Returns (label, sorted star-index list) pairs, size >= 2 only.
         Shared by plot() and plot_data().
         """
-        all_idx = frozenset(range(plot_obj.nstars))
+        all_idx = frozenset(range(plot_obj.n_stars_only))
         sub_combos = []
         seen_combos = set()
         for row in range(plot_obj.nfilters):
-            bm = plot_obj.blend_matrix[row]
-            for idx in (np.where(bm > 0)[0], np.where(bm < 0)[0]):
+            for idx in (
+                np.flatnonzero(plot_obj.pos_matrix[row]),
+                np.flatnonzero(plot_obj.neg_matrix[row]),
+            ):
                 combo = frozenset(idx)
                 if (
                     len(combo) >= 2
@@ -1986,16 +3183,20 @@ class SED(Component):
         if isinstance(points, dict):
             points = [points]
         if not points:
-            logger.warning("SED.plot: no points provided.")
+            logger.warning("[sed] plot: no points provided.")
             return
+        # The dust profile's figure needs no photometry row (a row-less SED
+        # still places its stars on the profile).
+        if getattr(self, "_compiled_dust", None) is not None:
+            self.plot_dust_profile(system, points, filename_prefix)
         if self.nfilters == 0:
-            logger.info(
-                "SED.plot: no catalog photometry rows; skipping SED plot."
+            logger.debug(
+                "[sed] plot: no catalog photometry rows; skipping the SED plot."
             )
             return
         if getattr(self, "_compiled_mag_predictors", None) is None:
             logger.warning(
-                "SED.plot: plotting functions failed to compile "
+                "[sed] plot: plotting functions failed to compile "
                 "(see the earlier 'SED plotter compile failed' warning); "
                 "skipping SED plot."
             )
@@ -2039,11 +3240,15 @@ class SED(Component):
                     ls=id_line[name],
                     color=id_color[name],
                     alpha=alpha_spec,
-                    label=f"Star {name}",
+                    label=self._source_label(name),
                 )
-            if plot_obj.nstars > 1:
-                # blended total (exofast_multised plots this in black)
-                total = np.sum(plot_obj.flux_model_draws[d], axis=0)
+            if plot_obj.n_stars_only > 1:
+                # blended total of the STARS (exofast_multised plots this in
+                # black); an SED flux source is not part of the blend
+                total = np.sum(
+                    plot_obj.flux_model_draws[d][: plot_obj.n_stars_only],
+                    axis=0,
+                )
                 ax_top.plot(
                     x_spec,
                     np.log10(total * wave_ang),
@@ -2113,22 +3318,19 @@ class SED(Component):
             )
 
         # ---- residuals: one per filter ROW (the actual measurement),  ----
-        # ---- against its combined (blend/diff) prediction              ----
-        wave_row = (
-            np.array(
-                [
-                    plot_obj.filter_params[f]["wave_eff"]
-                    for f in plot_obj.filters
-                ]
-            )
-            * ANG_TO_MICRON_CONST
-        )
+        # ---- against its combined (blend/diff/color) prediction; a     ----
+        # ---- color row's sits between its two filters                 ----
+        wave_row = plot_obj.row_wave_eff() * ANG_TO_MICRON_CONST
         for row in range(plot_obj.nfilters):
-            # use the pos-side point's color/marker for this row's residual
-            p = np.where(
-                (plot_obj.point_row == row) & (plot_obj.point_side == 1)
-            )[0][0]
-            label = plot_obj.point_labels[p]
+            # use the pos-side point's color/marker for this row's residual;
+            # a differential color row has no point and uses its own label
+            if plot_obj.dcolor_rows[row]:
+                label = plot_obj.combo_labels[row]
+            else:
+                p = np.where(
+                    (plot_obj.point_row == row) & (plot_obj.point_side == 1)
+                )[0][0]
+                label = plot_obj.point_labels[p]
             color = id_color[label]
             marker = id_marker[label]
 
@@ -2161,7 +3363,7 @@ class SED(Component):
                     color=id_color[name],
                     linestyle=id_line[name],
                     alpha=0.7,
-                    label=f"Star {name}",
+                    label=self._source_label(name),
                 )
                 marker = Line2D(
                     [0],
@@ -2177,7 +3379,7 @@ class SED(Component):
                 legend_handles.append((line, marker))
 
             labels = [
-                f"Star {plot_obj.star_names[nstar]}"
+                self._source_label(plot_obj.star_names[nstar])
                 for nstar in range(plot_obj.nstars)
             ]
 
@@ -2203,9 +3405,12 @@ class SED(Component):
                         alpha=0.7,
                     )
                 )
-                labels.append(f"Star {name}")
-            legend_handles.append(Line2D([0], [0], color="#001219", lw=1.2))
-            labels.append("Total")
+                labels.append(self._source_label(name))
+            if plot_obj.n_stars_only > 1:
+                legend_handles.append(
+                    Line2D([0], [0], color="#001219", lw=1.2)
+                )
+                labels.append("Total")
             for label, combo_idx in sub_combos:
                 legend_handles.append(
                     Line2D(
@@ -2250,7 +3455,8 @@ class SED(Component):
         plt.close(fig)
 
     def _filter_wave_eff_micron(self):
-        """Effective wavelength (micron) of each .sed filter row."""
+        """Effective wavelength (micron) of each .sed filter row (a color
+        row's pos-side filter)."""
         from ...filters import filter as VOID
 
         alias_df = _load_alias_table()
@@ -2270,22 +3476,33 @@ class SED(Component):
         """
         from exozippy.chart import Chart, Trace
 
+        if point is not None and getattr(self, "_compiled_dust", None):
+            dust_charts = self.dust_profile_charts(system, point)
+        else:
+            dust_charts = []
         if self.nfilters == 0:
             # No catalog photometry rows -- the SED only serves
-            # cross-component flux predictions; nothing to chart.
-            return []
+            # cross-component flux predictions; nothing else to chart.
+            return dust_charts
 
         # ---- Data-only preview: observed mag vs effective wavelength --
+        # A color row's value is a magnitude DIFFERENCE between two
+        # filters, with no place on a magnitude-vs-wavelength axis, so the
+        # preview leaves it out (the model chart below places each of its
+        # sides against the model, as for a differential row).
         if point is None:
-            wave = self._filter_wave_eff_micron()
+            keep = ~(self.color_rows | self.dcolor_rows)
+            if not keep.any():
+                return []
+            wave = self._filter_wave_eff_micron()[keep]
             traces = [
                 Trace(
                     name="observed",
                     role="data",
                     kind="scatter",
                     x=wave,
-                    y=self.mag,
-                    yerr=self.err,
+                    y=self.mag[keep],
+                    yerr=self.err[keep],
                 )
             ]
             return [
@@ -2306,7 +3523,7 @@ class SED(Component):
         # ---- Model mode: model spectra + observed flux points ---------
         if getattr(self, "_compiled_mag_predictors", None) is None:
             logger.warning(
-                "SED.plot_data: plotters failed to compile; "
+                "[sed] plot_data: plotters failed to compile; "
                 "returning data-only spec."
             )
             return self.plot_data(system, point=None)
@@ -2347,10 +3564,10 @@ class SED(Component):
         # per-star model spectra: lambda * F_lambda at Earth, from the shared helper
         for nstar in range(plot_obj.nstars):
             name = plot_obj.star_names[nstar]
-            identity[f"Star {name}"] = name
+            identity[self._source_label(name)] = name
             traces.append(
                 Trace(
-                    name=f"Star {name}",
+                    name=self._source_label(name),
                     role="model",
                     kind="line",
                     x=wave_micron,
@@ -2359,7 +3576,7 @@ class SED(Component):
                     style={"color": id_color[name]},
                 )
             )
-        if plot_obj.nstars > 1:
+        if plot_obj.n_stars_only > 1:
             identity["Total"] = "Total"
             traces.append(
                 Trace(
@@ -2368,7 +3585,13 @@ class SED(Component):
                     kind="line",
                     x=wave_micron,
                     y=_log10(
-                        np.sum(plot_obj.flux_model_draws[0], axis=0) * wave_ang
+                        np.sum(
+                            plot_obj.flux_model_draws[0][
+                                : plot_obj.n_stars_only
+                            ],
+                            axis=0,
+                        )
+                        * wave_ang
                     ),
                     node=getattr(self, "_sed_mag_node", None),
                     style={"color": "#001219", "lw": 1.2},
@@ -2451,7 +3674,7 @@ class SED(Component):
         # the axis autorange to those would squash the interesting region.
         plot_obj._get_ylim()
 
-        return [
+        return dust_charts + [
             Chart(
                 id=f"{self.prefix}.sed",
                 component={"yaml_key": self.prefix, "instance": None},
@@ -2515,16 +3738,23 @@ class SED(Component):
         """The AB-conversion sentence, declared where the conversion is fitted.
 
         Only when a row is actually shifted (an AB row that is not
-        differential): an all-Vega SED does nothing worth a sentence, and
-        its draft is unchanged.
+        differential, or an AB side of a color row): an all-Vega SED does
+        nothing worth a sentence, and its draft is unchanged.
         """
         from ...outputs.prose import join_names
         from ...outputs.texutils import latex_escape
 
-        converted = np.flatnonzero(self.ab_minus_vega)
-        if converted.size == 0:
+        names = {}
+        for i in np.flatnonzero(self.ab_minus_vega):
+            if not self.color_rows[i]:
+                names[self.filters[i]] = None
+                continue
+            if self.magsys[i] == AB:
+                names[self.filters[i]] = None
+            if self.neg_magsys[i] == AB:
+                names[self.neg_filters[i]] = None
+        if not names:
             return
-        names = dict.fromkeys(self.filters[i] for i in converted)
         bands = join_names(latex_escape(n) for n in names)
         get_collector(system).add(
             "The bolometric corrections are referenced to the Vega "
@@ -2537,6 +3767,78 @@ class SED(Component):
             section="data",
             key=f"{self.prefix}.magsys",
             rank=21.5,
+        )
+
+    def _add_synthesized_prose(self, system):
+        """The draft says which bolometric corrections are NOT from the
+        published tables: a column synthesized from the full-resolution
+        spectra (models/NextGen/bc_synthesis.py) for a filter the tables
+        lack, by this fit or an earlier one (``synthesized_filters``).  It is
+        computed exactly as the published columns are, but a reader
+        reproducing the fit from the published tables alone would not find
+        it, so the paper must say where it came from."""
+        from ...outputs.prose import join_names
+        from ...outputs.texutils import latex_escape
+
+        names = list(dict.fromkeys(self.synthesized_filters))
+        if not names:
+            return
+        filters = join_names(latex_escape(n) for n in names)
+        get_collector(system).add(
+            f"The bolometric corrections in {filters}, which the published "
+            r"tables \citep{Eastman:2026bc} do not include, were computed "
+            "for this fit from the BT-NextGen (AGSS2009) model spectra "
+            r"resampled to $R = 20000$ \citep{Eastman:2026spectra}, by the "
+            "same procedure, filter transmission curves, flux weighting, "
+            "extinction law and Vega zero points as the published "
+            "tables. ",
+            section="data",
+            key=f"{self.prefix}.synthesized_bcs",
+            rank=21.6,
+        )
+
+    def _add_model_prose(self, system):
+        """Which atmospheres the bolometric corrections come from, declared
+        only for the PHOENIX tables (a NextGen draft is unchanged)."""
+        if self.sedmodel != "PHOENIX":
+            return
+        get_collector(system).add(
+            r"The bolometric corrections are interpolated from tables "
+            r"computed from the PHOENIX-ACES model atmospheres "
+            r"\citep{Husser:2013}: each band flux is integrated from the "
+            r"models' specific intensities through the filter's "
+            r"transmission curve, reddened with the tables' extinction law, "
+            r"and referenced to the model's own bolometric flux at the same "
+            r"radius. ",
+            section="stellar",
+            key=f"{self.prefix}.bc_model",
+            rank=20.1,
+        )
+
+    def _add_spectral_prose(self, system):
+        """How the fitted-R_V mode computes a band magnitude, declared only
+        in that mode (a table-mode draft is unchanged)."""
+        if not self.fit_rv_dust:
+            return
+        get_collector(system).add(
+            r"The bolometric corrections are computed at every model "
+            r"evaluation rather than interpolated from tables: the "
+            r"BT-NextGen (AGSS2009) model spectra \citep{Allard:2011, "
+            r"Allard:2012}, resampled to a resolution of 3000, are "
+            r"interpolated linearly in the logarithm of the flux, reddened "
+            r"with the \citet{Cardelli:1989} extinction law with the "
+            r"optical coefficients of \citet{ODonnell:1994} at each star's "
+            r"own $A_V$ and $R_V$ blueward of $0.909\,\mu$m, joined "
+            r"continuously there to a near-infrared power law "
+            r"$A_\lambda \propto \lambda^{-\alpha_{\rm NIR}}$ whose "
+            r"exponent is a parameter of the sight line "
+            r"\citep[cf.][]{Nishiyama:2009, Nataf:2013, Nataf:2016}, and "
+            r"integrated through each filter's "
+            r"transmission curve with the same flux weighting and Vega "
+            r"zero point as the tabulated corrections.",
+            section="stellar",
+            key=f"{self.prefix}.spectral_bc",
+            rank=20.2,
         )
 
     def _add_data_free_prose(self, system):
@@ -2553,7 +3855,14 @@ class SED(Component):
 
         inv = self.data_free_inventory(system)
         prose = get_collector(system)
-        if inv.pin_errscale and inv.n_rows > 0:
+        # Asked of the built parameter, not of the inventory: a params file
+        # that states a prior or bounds lifts the pin (#687), and then the
+        # paper must not say it was fixed.
+        if (
+            inv.pin_errscale
+            and inv.n_rows > 0
+            and not self.errscale.element_is_sampled(0)
+        ):
             prose.add(
                 f"With only {inv.n_rows} photometric measurements against "
                 f"{inv.n_free} free SED parameters, the photometry cannot "

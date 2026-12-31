@@ -57,6 +57,7 @@ import dataclasses
 import difflib
 import logging
 import math
+import time
 from pathlib import Path
 
 import numpy as np
@@ -481,11 +482,44 @@ def _draw_model_traces(system, panels, draws):
         for panel in panels
         for chart in panel.charts
     }
-    components = [system.active_components[key] for key in sorted(keys)]
+    components = [(key, system.active_components[key]) for key in sorted(keys)]
     models = {}
-    for extra in draws:
-        for comp in components:
-            for chart in comp.plot_data(system, extra):
+    if not draws:
+        return models
+    # Per component, the first draw in-process (its time decides whether
+    # the rest go to the wrap-up's plot pool, plotrender.plot_pool; review
+    # 2.6.44), then the rest.  Chart ids are per component, so each chart's
+    # traces still arrive in draw order.
+    from ..plotrender import plot_data_at_points
+
+    for key, comp in components:
+        t0 = time.perf_counter()
+        first = comp.plot_data(system, draws[0])
+        t_first = time.perf_counter() - t0
+        rest = plot_data_at_points(comp, system, draws[1:], t_first=t_first)
+        per_draw = [first]
+        n_timeout = 0
+        for idx, (state, value) in enumerate(rest, start=1):
+            if state == "ok":
+                per_draw.append(value)
+            elif state == "timeout":
+                n_timeout += 1
+            else:
+                raise RuntimeError(
+                    f"summary figure: plot_data of {key} raised at "
+                    f"posterior draw {idx}: {value}"
+                )
+        if n_timeout:
+            logger.warning(
+                "summary figure: %d of %d draw(s) of %s exceeded "
+                "eval_timeout in plot_data and are left out of the "
+                "spaghetti; raise the sampler's eval_timeout to draw them.",
+                n_timeout,
+                len(draws),
+                key,
+            )
+        for charts in per_draw:
+            for chart in charts:
                 traces = _role(chart, "model")
                 if chart.id in wanted and traces:
                     models.setdefault(chart.id, []).append(traces)
@@ -537,7 +571,7 @@ def _panels(charts):
         else:
             by_kind[kind].append(chart)
     if owners - drawn:
-        logger.info(
+        logger.debug(
             "summary plot: no summary panel for component(s) %s; their "
             "charts are in their own PDFs.",
             ", ".join(sorted(owners - drawn)),
@@ -1448,7 +1482,7 @@ def _contours(ax, contours):
         x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
         why = _degeneracy(x, y)
         if why is not None:
-            logger.info(
+            logger.debug(
                 "summary plot: no %s contour -- its posterior has no 2-D "
                 "density (%s).",
                 label,
@@ -1880,7 +1914,7 @@ def write_summary_plot(
             "declares a summary chart."
         )
         return None
-    logger.info(
+    logger.debug(
         f"summary plot: median draw chain {chain}, draw {draw} of the "
         f"post-burn-in trace ({distance:.1f} posterior widths from the "
         "median, summed in quadrature over the sampled coordinates)."
@@ -1950,7 +1984,7 @@ def create_summary_plot(
 
     from ..angles import restore_from_trace as restore_direct_angles
     from ..system import System
-    from ..trace_meta import check_trace_freshness
+    from ..trace_meta import check_trace_freshness, restore_build_choices
     from ..yamlio import load_system_config
 
     config_path = Path(config_file).expanduser().resolve()
@@ -1976,6 +2010,7 @@ def create_summary_plot(
         # were sampled in (exozippy.angles), which the automatic switch chose
         # from a start this path never computes.
         restore_direct_angles(system, trace_path)
+        restore_build_choices(system, trace_path)
         model = system.build_model()
 
         idata = az.from_netcdf(str(trace_path))

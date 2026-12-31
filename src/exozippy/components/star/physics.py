@@ -100,7 +100,7 @@ def calc_dec_from_lens_offset(dec_source, offset_n):
     return dec_source + offset_n / RAD2MAS
 
 
-# --- Proper motion relative to Sgr A* (mulensing/conventions.md C31) -----
+# --- Proper motion relative to Sgr A* (mulensing/conventions.md C8.7) -----
 #
 # Sgr A*'s apparent (reflex) proper motion, Galactic components, mas/yr:
 # mu_l* = mu_l cos(b) = -6.411 +/- 0.008 along the plane and
@@ -155,7 +155,7 @@ def calc_pm_ra_sgra(pm_ra, ra, dec):
     # A*'s, both resolved on the local axes at the star's own position.  A
     # pure translation of pm_ra at fixed (ra, dec); the full map
     # (pm, ra, dec) -> (pm_sgra, ra, dec) is unit-triangular, so |J| = 1
-    # even with ra/dec sampled and a mu/sigma on it needs no Jacobian (C31).
+    # even with ra/dec sampled and a mu/sigma on it needs no Jacobian (C8.7).
     return pm_ra - sgra_pm_equatorial(ra, dec)[0]
 
 

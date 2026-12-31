@@ -64,6 +64,12 @@ orbit:
       from_sampled:
         func_name: "calc_tc_from_sampled"
         deps: [ "tc_sampled", "period", "_tc_epoch" ]
+      # `fittt` at the user's epoch: the conjunction from the sampled time
+      # of minimum projected separation (orbit.md, "Sampling the transit
+      # time").
+      from_tt:
+        func_name: "calc_tc_from_tt"
+        deps: [ "tt", "ecc", "omega", "cosi", "period" ]
   # The conjunction the sampler actually moves on an orbit whose user epoch
   # is far from the data: `_tc_epoch` (Orbit.tc_epoch) whole periods after
   # the user's, so within half a period of the data's time center.  INTERNAL:
@@ -81,6 +87,47 @@ orbit:
     description: "Time of Conjunction (sampled epoch)"
     print_to_table: false
     restart_as: "tc"
+    expressions:
+      # `fittt` on a shifted orbit: from the transit time at the same epoch.
+      from_tt_sampled:
+        func_name: "calc_tc_from_tt"
+        deps: [ "tt_sampled", "ecc", "omega", "cosi", "period" ]
+  # The time of MINIMUM PROJECTED SEPARATION, EXOFASTv2's T_T: the center
+  # of the transit, which on an inclined eccentric orbit is not the
+  # conjunction (Csizmadia 2020 eq 14; physics.tt_minus_tc).  An observed
+  # BJD_TDB time like `tc`.  SAMPLED by default on a transit-timed orbit
+  # (`fittt`), with `tc` derived from it, because a transit pins T_T almost
+  # independently of e, omega and i while T_C has to move with them;
+  # REPORTED where `tc` is sampled.  Absent on an orbit no transit times.
+  # Bounds and start come from the orbit's stage 3, as tc's do.
+  tt:
+    lower: 2000000.0
+    upper: 3000000.0
+    initval: 2460000.0
+    init_scale: 0.001
+    unit: "d"
+    internal_unit: "d"
+    latex: "T_T"
+    description: "Time of Minimum Projected Separation"
+    debug_print: true
+    expressions:
+      from_tc:
+        func_name: "calc_tt"
+        deps: [ "tc", "ecc", "omega", "cosi", "period" ]
+  # The transit time the sampler moves on a `fittt` orbit whose user epoch
+  # is far from the data -- `tc_sampled`'s twin, internal like it, and
+  # written back by a restart file as `tt` at the user's epoch.
+  tt_sampled:
+    lower: 2000000.0
+    upper: 3000000.0
+    initval: 2460000.0
+    init_scale: 0.001
+    unit: "d"
+    internal_unit: "d"
+    latex: "T_{T,\\rm sampled}"
+    description: "Time of Minimum Projected Separation (sampled epoch)"
+    print_to_table: false
+    restart_as: "tt"
   # EXOFASTv2's T_0: the conjunction at the integer epoch that minimizes its
   # covariance with the period, so its uncertainty is the smallest any
   # epoch's is.  The node is the conjunction at the SAMPLED epoch; the
@@ -247,19 +294,16 @@ orbit:
   # 2*sqrt(a/R* + R_P/R* - 1): this component already enforces it per orbit as a
   # SOFT bound on the eccentricity itself (Orbit._add_ecc_barrier, against
   # min(MAX_ECC, planet.max_ecc)), and a hard bound on a different coordinate
-  # would be a second, disagreeing spelling of one limit.  Where the inversion
-  # has no real root at all (V_c/V_e > 1/|cos omega|) the soft
-  # `vcve_real_root` bound is what pushes back, with a gradient.
+  # would be a second, disagreeing spelling of one limit.  Every (V_c/V_e,
+  # vcvephi) inside the bounds is a point in the eccentricity disk, so there
+  # is no rootless region to wall off.
   vcve:
     lower: 0.0
     upper: 141.5
-    # 0.99, not 1.0.  V_c/V_e = 1 IS the circular orbit, and at omega = 0 that
-    # is exactly the degenerate point of the inversion (the discriminant
-    # 1 - (V_c/V_e)^2 cos^2 omega vanishes, the two roots merge, and
-    # d(e)/d(V_c/V_e) is infinite) -- a start there gives a non-finite gradient
-    # for the same reason secosw/sesinw start at 0.01 rather than 0.  With
-    # omega = 90 deg (the xomega/yomega start below) the discriminant is 1 and
-    # this gives e = 0.01: near-circular, and nowhere near a singularity.
+    # 0.99, not 1.0.  V_c/V_e = 1 at vcvephi = 90 deg (the xvcvephi/yvcvephi
+    # start below) IS the circular orbit, e = 0 exactly, where omega is
+    # undefined and the uniform-in-e prior's 1/e diverges -- the reason
+    # secosw/sesinw start at 0.01 rather than 0.  0.99 there gives e = 0.01.
     initval: 0.99
     init_scale: 0.1
     unit: ""
@@ -275,49 +319,6 @@ orbit:
       from_ecc:
         func_name: "calc_vcve"
         deps: ["ecc", "omega"]
-  # The omega direction vector, sampled only under `fitvcve: true`.  Same
-  # geometry trick as xbigomega/ybigomega and the microlensing xalpha/yalpha:
-  # the angle is arctan2(y, x) and the magnitude is a free positive scale the
-  # N(0, 1) priors absorb, giving a uniform marginal on omega with no
-  # wrap-around seam for the sampler to cross.  (The paper samples
-  # L*cos/L*sin inside the unit disk and marginalizes over L; with the
-  # eccentricity root marginalized instead of selected by |L|, the magnitude
-  # carries no information.)
-  # The start is omega = 90 deg (x = 0, y = 1), not 0 deg: cos(omega) = 0 puts
-  # the inversion's discriminant at exactly 1, its furthest point from the
-  # degenerate double root, so the start has a healthy gradient in both
-  # coordinates.  (omega = 90 deg is also where a transit-only fit has the
-  # least information, so it is not a sneaky prior either.)
-  xomega:
-    lower: -100.0
-    upper: 100.0
-    initval: 0.0
-    init_scale: 0.01
-    mu: 0.0
-    sigma: 1.0
-    unit: ""
-    internal_unit: ""
-    latex: "\\omega_x"
-    description: "x of omega direction"
-    # The N(0, 1) above is STRUCTURAL (review 2.2.21): with its partner's it
-    # makes the angle arctan2(y, x) uniform, so a user mu/sigma is refused.
-    structural_prior: true
-    structural_remedy: "constrain the physical angle orbit.<name>.omega instead"
-  yomega:
-    lower: -100.0
-    upper: 100.0
-    initval: 1.0
-    init_scale: 0.01
-    mu: 0.0
-    sigma: 1.0
-    unit: ""
-    internal_unit: ""
-    latex: "\\omega_y"
-    description: "y of omega direction"
-    # The N(0, 1) above is STRUCTURAL (review 2.2.21): with its partner's it
-    # makes the angle arctan2(y, x) uniform, so a user mu/sigma is refused.
-    structural_prior: true
-    structural_remedy: "constrain the physical angle orbit.<name>.omega instead"
 
   # --- Derived/Switchboard Targets ---
   ecc:
@@ -329,13 +330,12 @@ orbit:
       default:
         func_name: "calc_ecc"
         deps: ["secosw", "sesinw"]
-      # The UPPER root of the V_c/V_e quadratic -- the primary branch (for
-      # x < 1 the lower root is negative, so "prefer the lower eccentricity"
-      # would pin the forward model circular; see physics.calc_ecc_from_vcve).
-      # The lower root is built directly by Orbit for the branch mixture.
-      from_vcve:
-        func_name: "calc_ecc_from_vcve"
-        deps: ["vcve", "omega"]
+      # Under fitvcve: e is the radius of the point at angle vcvephi around
+      # the V_c/V_e ellipse (physics.py, "V_c/V_e and the angle around its
+      # ellipse").  One smooth map, no roots to choose between.
+      from_vcvephi:
+        func_name: "calc_ecc_from_vcvephi"
+        deps: ["vcve", "vcvephi"]
   omega:
     unit: "deg"
     internal_unit: "rad"
@@ -346,22 +346,60 @@ orbit:
     # "Periodic parameters").  Every angle and epoch below carries the same
     # declaration; the epochs take the orbital period from `period`.
     periodic: {value: 360.0, unit: "deg"}
-    # Only the V_c/V_e orbits (`from_xy`) derive omega from direction
-    # latents, so only they are eligible for the direct coordinate
-    # (src/exozippy/angles.py); `fitomega:` on the orbit block overrides.
-    direction_latents: {pair: [xomega, yomega], expression: from_xy}
     expressions:
       default:
         func_name: "calc_omega"
         deps: ["secosw", "sesinw"]
-      # Under V_c/V_e, omega comes from its own direction vector rather than
-      # from the sqrt(e)cos/sin pair.  Deliberately NOT the cosw/sinw pair the
-      # WIP stub named: those are derived FROM omega on every orbit, so
-      # sampling them here would make omega and cosw each other's input and
-      # cost a deferred build phase for nothing.
-      from_xy:
-        func_name: "calc_omega_from_xy"
-        deps: ["xomega", "yomega"]
+      # Under fitvcve: the polar angle of the V_c/V_e ellipse point.
+      from_vcvephi:
+        func_name: "calc_omega_from_vcvephi"
+        deps: ["vcve", "vcvephi"]
+  # The angle around the V_c/V_e ellipse, sampled under `fitvcve: true`
+  # through its direction latents (physics.py, "V_c/V_e and the angle around
+  # its ellipse").  With V_c/V_e it maps smoothly onto the whole
+  # eccentricity disk; phi = +90 deg is the low-eccentricity end of the
+  # ellipse (omega = -90 deg for V_c/V_e > 1), phi = -90 deg the e = 1 corner.
+  xvcvephi:
+    lower: -100.0
+    upper: 100.0
+    initval: 0.0
+    init_scale: 0.01
+    mu: 0.0
+    sigma: 1.0
+    unit: ""
+    internal_unit: ""
+    latex: "\\phi_x"
+    description: "x of the $V_c/V_e$ ellipse angle direction"
+    # The N(0, 1) above is STRUCTURAL (review 2.2.21): with its partner's it
+    # makes the angle arctan2(y, x) uniform, so a user mu/sigma is refused.
+    structural_prior: true
+    structural_remedy: "constrain the physical orbit.<name>.ecc or omega instead"
+  yvcvephi:
+    lower: -100.0
+    upper: 100.0
+    initval: 1.0
+    init_scale: 0.01
+    mu: 0.0
+    sigma: 1.0
+    unit: ""
+    internal_unit: ""
+    latex: "\\phi_y"
+    description: "y of the $V_c/V_e$ ellipse angle direction"
+    # The N(0, 1) above is STRUCTURAL (review 2.2.21): with its partner's it
+    # makes the angle arctan2(y, x) uniform, so a user mu/sigma is refused.
+    structural_prior: true
+    structural_remedy: "constrain the physical orbit.<name>.ecc or omega instead"
+  vcvephi:
+    unit: "deg"
+    internal_unit: "rad"
+    latex: "\\phi_{V}"
+    description: "Angle around the $V_c/V_e$ ellipse"
+    periodic: {value: 360.0, unit: "deg"}
+    direction_latents: {pair: [xvcvephi, yvcvephi], expression: default}
+    expressions:
+      default:
+        func_name: "calc_vcvephi_from_xy"
+        deps: ["xvcvephi", "yvcvephi"]
   xbigomega:
     lower: -100.0
     upper: 100.0
@@ -653,11 +691,11 @@ orbit:
     description: "RV curvature"
   ds_dt:
     # Rate of change of the projected separation of a microlensing lens
-    # binary, Einstein radii (of the TOTAL mass, C13) per Julian year, at
+    # binary, Einstein radii (of the TOTAL mass, C4.2) per Julian year, at
     # t0_par (type: uniform_rotation; for type: constant_velocity the
     # straight line's radial rate AT t0_par, so gamma_par = ds_dt / s_0
     # holds at first order either way).  gamma_par = ds_dt / s_0.  Read by a lens companion whose
-    # `orbit:` names this orbit (conventions.md C24; it lived on the lens
+    # `orbit:` names this orbit (conventions.md C5.1; it lived on the lens
     # until the orbit types were unified).
     # Bounds are rope, not gates: |gamma| ~ 0.25-0.6 /yr is typical for a
     # bound binary (Skowron A19), so +/-20 r_E/yr is far outside anything
@@ -675,7 +713,7 @@ orbit:
   dalpha_dt:
     # Rate of change of the microlensing trajectory angle alpha at t0_par,
     # rad/yr internally and deg/yr for the user -- the identity mapping to
-    # MulensModel's dalpha_dt (C18/C24).  Skowron's gamma_perp = -dalpha_dt
+    # MulensModel's dalpha_dt (C8.2/C5.1).  Skowron's gamma_perp = -dalpha_dt
     # (their Appendix A.4).  NEVER quote its sign without sign(u_0): the
     # A16 mirror reverses (u_0, alpha, pi_E_perp, dalpha_dt) together.
     # Bounds (USER units, deg/yr): +/-1146 deg/yr = +/-20 rad/yr (~3

@@ -15,7 +15,7 @@ So the question is whether those events contain FOUR CONSECUTIVE 2-sigma
 residuals anywhere.  That is measurable directly from the data and the
 point-lens fit, with no reference to the truth table -- in particular no
 reference to alpha, whose DC2018 mapping onto ours is event-dependent
-(conventions.md C22).
+(conventions.md C8.6).
 
 The longest run in the FULL residual series is an UPPER BOUND on the longest
 run in any window: a window is a contiguous time interval, so a run inside one

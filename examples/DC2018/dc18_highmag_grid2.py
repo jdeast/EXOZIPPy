@@ -15,7 +15,7 @@ search's shape and is not re-derivable from the package module:
   1. Scoring "chi2 at truth" with the DC2018 key's ALPHA AS WRITTEN carries
      no information: it is not in our convention and maps by the per-event
      node-line rule `dc18_common.key_alpha_to_exozippy` (conventions.md
-     C22, found 2026-10-02).  Best-fit alphas came out 288/330/316/112/356
+     C8.6, found 2026-10-02).  Best-fit alphas came out 288/330/316/112/356
      against raw key values 320/259.5/71.25/29.33/299.33, no consistent
      offset.  s and q ARE convention-independent and are scored; alpha is
      recorded and never scored.

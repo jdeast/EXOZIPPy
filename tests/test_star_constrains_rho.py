@@ -182,7 +182,7 @@ def test_rho_pred_matches_an_astropy_theta_star_over_an_independent_theta_e(
       test from the model's physical inputs alone: theta_star = R_* / D_S
       through astropy units (R_sun -> pc -> mas), and theta_E =
       sqrt(4 G M_tot pi_rel / (c^2 AU)) from astropy constants, with M_tot
-      the host star mass plus the planet's mass (the TOTAL lens mass, C13,
+      the host star mass plus the planet's mass (the TOTAL lens mass, C4.2,
       the planet's read in its user unit and converted by astropy) and
       pi_rel = 1 AU / D_L - 1 AU / D_S.  Tolerance is float precision.
 

@@ -12,8 +12,11 @@ from scipy.optimize import nnls
 
 from exozippy.compat import patch_mulensmodel_method_order
 from exozippy.components.instrument import Instrument
-from exozippy.components.star.position import probe_star_radec
-from exozippy.config import PRECEDENCE_DERIVED_DATA, user_entry
+from exozippy.config import (
+    PRECEDENCE_DERIVED_DATA,
+    user_entry,
+    user_start_value,
+)
 from exozippy.ephemeris import observer_position_at_reception
 from exozippy.outputs.prose import get_collector
 from exozippy.skyframe import observer_sky_offset
@@ -252,6 +255,14 @@ class MulensInstrument(Instrument):
     # Magnitude-space detrend coefficients MULTIPLY the flux model by
     # 10**(-0.4 X.c) (Instrument.DETREND_SPACE).
     DETREND_SPACE = "magnitude"
+    # Exposure smearing (instrument.md, "Exposure smearing";
+    # mulensing.md, "Exposure smearing"): with ninterp > 1 the
+    # magnification is averaged over each exposure, the observer placed at
+    # its ephemeris position at every node.  Gauss-Legendre: the
+    # magnification is smooth except at a caustic crossing, and no parity
+    # with another code constrains the rule.
+    supports_exposure = True
+    EXPOSURE_RULE = "gauss"
 
     # Deps of the derived `zeropoint` that are injected as context nodes by
     # add_parameter below rather than resolved as manifest parameters, so
@@ -480,6 +491,7 @@ class MulensInstrument(Instrument):
                 ),
             ),
             *cls._time_config_schema(),
+            *cls._exposure_config_schema(),
             cls._plot_style_config_schema(),
             cls._label_config_schema(),
             cls._gp_config_schema(),
@@ -584,26 +596,24 @@ class MulensInstrument(Instrument):
         # stage is the user's config key order, so they may not exist yet).
         self._n_sources = int(system.source.n_elements)
 
-        # Source RA/Dec (radians), stashed for MulensEvent._earth_vperp_en:
-        # the mu_helio -> mu_geo conversion must project Earth's velocity
-        # with the same (ra, dec) the Skowron deltas are projected with.
+        # Source RA/Dec (radians), stashed for the observer positions and
+        # handed to MulensEvent.set_line_of_sight below: the mu_helio ->
+        # mu_geo conversion (MulensEvent._earth_vperp_en) must project
+        # Earth's velocity with the same (ra, dec) the Skowron deltas are
+        # projected with.
         self._source_radec_rad = self._resolve_source_radec_rad(system)
         ra_rad, dec_rad = self._source_radec_rad
 
-        # A PROVISIONAL geocentric frame, at MulensEvent's preliminary
-        # t0_par, so the relaxation engine's geocentric t_E / pi_E relations
-        # (review 8.6.23) are usable by the stage-1 probes that run before
-        # t0_par is final -- the peak finder's question of which of
-        # t_0/u_0/t_E is already informed.  Re-anchored below once t0_par
-        # is final, before the bootstrap's own probe.
+        # The PROVISIONAL geocentric frame -- MulensEvent's preliminary
+        # t0_par, this same line of sight -- was anchored and handed to the
+        # relaxation engine when MulensEvent was CONSTRUCTED
+        # (MulensEvent._register_provisional_frame), so the stage-1 probes
+        # that run before t0_par is final (the peak finder's question of
+        # which of t_0/u_0/t_E is already informed, and any component's
+        # probe that stage 1 runs before this one) see the geocentric t_E /
+        # pi_E relations (review 8.6.23).  Re-anchored below once t0_par is
+        # final, before the bootstrap's own probe.
         self._event = system.mulensevent
-        # The frame's Earth is placed at the instant it received each
-        # epoch's light, which needs the line of sight (review 1.10.13).
-        self._event.set_line_of_sight(ra_rad, dec_rad)
-        _, self._earth_pos_ref, self._earth_vel_ref = (
-            self._event.geocentric_frame()
-        )
-        self._event.register_frame_constants(system)
 
         # Pass 1: read every file.  The raw times must exist before the
         # Skowron reference frame is anchored below (t0_par can fall back to
@@ -744,15 +754,10 @@ class MulensInstrument(Instrument):
         system.mulensevent.t0_par[0] = self._t0_par
         # The frame anchors are the EVENT's (MulensEvent.geocentric_frame):
         # an astrometric dataset of a lensed source builds deviations in the
-        # same frame (conventions.md C30), so there is one owner.  Kept as
-        # attributes here because MulensEvent._earth_vperp_en reads
-        # _earth_vel_ref off this instrument for the mu_helio -> mu_geo
-        # conversion.
+        # same frame (conventions.md C6.1), so there is one owner, read at
+        # the final t0_par from here on.
         self._event = system.mulensevent
         self._event.set_line_of_sight(ra_rad, dec_rad)
-        _, self._earth_pos_ref, self._earth_vel_ref = (
-            self._event.geocentric_frame()
-        )
         # ... and handed to the relaxation engine BEFORE the probe below:
         # its t_E and pi_E relations are geocentric (review 8.6.23).
         self._event.register_frame_constants(system)
@@ -781,6 +786,7 @@ class MulensInstrument(Instrument):
         # Median absolute position per instrument (used by MulensEvent to
         # detect satellite parallax when sizing the logmass scale)
         self.inst_ref_pos = []
+        self._node_obs_file = []
 
         # Pass 2: observer positions, flux bootstraps, and sanity checks.
         for i, (t, f, e, df) in enumerate(per_file):
@@ -789,6 +795,14 @@ class MulensInstrument(Instrument):
             self.inst_ref_pos.append(np.median(xyz_abs, axis=0))
 
             xyz_delta = self._abs_to_delta(t, xyz_abs)
+            # The observer at every sub-exposure node of a smeared file,
+            # from the same ephemeris and frame as xyz_delta (None for an
+            # unsmeared file, whose one node is the epoch).
+            self._node_obs_file.append(
+                self._node_observer_positions(i, t)
+                if self.ninterp[i] > 1
+                else None
+            )
 
             # Kept for reread_after_starts, which re-runs the bootstrap at
             # the SOLVED geometry when the start solve moved it.
@@ -853,7 +867,7 @@ class MulensInstrument(Instrument):
         reference epoch decades before the data.
 
         Priority: explicit mulensevent ``t0_par`` > user ``source.0.t_0``
-        initval > seed-0 t_0 > median data time.  Any of these
+        start (initval, else mu) > seed-0 t_0 > median data time.  Any of these
         keeps the linear Earth extrapolation within the season it is a good
         approximation for.
         """
@@ -861,13 +875,13 @@ class MulensInstrument(Instrument):
         if "t0_par" in event_config:
             return float(event_config["t0_par"])
         cm = self.config_manager
-        val = _raw_initval(cm.user_params, "source.0.t_0")
+        val = user_start_value(cm.user_params, "source.0.t_0")
         if val is None:
             val = cm.seed_start_value("source.0.t_0")
         if val is not None:
             return float(val)
         t_med = float(np.median(all_times))
-        logger.info(
+        logger.debug(
             f"[{self.prefix}] No t0_par, lens t_0, or seed t_0 found; "
             f"anchoring the parallax reference epoch at the median data "
             f"time ({t_med:.2f})."
@@ -1011,6 +1025,16 @@ class MulensInstrument(Instrument):
             rank=30,
         )
 
+    def _time_coord(self, i, label):
+        """The event's own line of sight, not star 0's: a params file may
+        state the source's position alone (``_resolve_source_radec_rad``
+        reads the source, else the lens), and star 0 is usually the lens."""
+        import astropy.units as u
+        from astropy.coordinates import SkyCoord
+
+        ra_rad, dec_rad = self._source_radec_rad
+        return SkyCoord(ra=ra_rad * u.rad, dec=dec_rad * u.rad)
+
     def _resolve_source_radec_rad(self, system):
         """Source star's sky position in radians.
 
@@ -1029,7 +1053,13 @@ class MulensInstrument(Instrument):
         1.1.10).  A STATED position (a number, or a link to numbers)
         replaces the old ``in user_params`` test, so a link counts as set
         and an unset position raises instead of reaching the placeholder.
+        The reading itself is MulensEvent.stated_line_of_sight (the event
+        anchors its provisional frame with it at construction); this adds
+        the errors for a position that is not stated.
         """
+        radec = system.mulensevent.stated_line_of_sight()
+        if radec is not None:
+            return radec
         # bodies, not star_map: called from load_data (stage 1), before the
         # source component's build_maps has necessarily run.
         source_ndx = int(system.source.bodies[0][1])
@@ -1039,10 +1069,6 @@ class MulensInstrument(Instrument):
         # enforced here rather than silently borrowing a star COMPANION's
         # coordinates.
         p_type, p_ndx = system.lens.bodies[0]
-        wanted = [source_ndx] + ([int(p_ndx)] if p_type == "star" else [])
-        pos = probe_star_radec(self.config_manager, wanted)
-        if pos[source_ndx] is not None:
-            return pos[source_ndx]
         if p_type != "star":
             raise ValueError(
                 f"[{self.prefix}] the source star has no ra/dec, and the "
@@ -1050,16 +1076,14 @@ class MulensInstrument(Instrument):
                 f"which must be a star to lend its coordinates (see "
                 f"MulensEvent._validate_bodies)."
             )
-        if pos[int(p_ndx)] is None:
-            raise ValueError(
-                f"[{self.prefix}] the microlensing line of sight needs the "
-                f"target's sky position, but neither the source "
-                f"(star.{source_ndx}) nor the primary lens "
-                f"(star.{int(p_ndx)}) has ra/dec set (only the "
-                f"defaults.yaml placeholder exists).  Give star.<i>.ra and "
-                f"star.<i>.dec (deg) for one of them in the params file."
-            )
-        return pos[int(p_ndx)]
+        raise ValueError(
+            f"[{self.prefix}] the microlensing line of sight needs the "
+            f"target's sky position, but neither the source "
+            f"(star.{source_ndx}) nor the primary lens "
+            f"(star.{int(p_ndx)}) has ra/dec set (only the "
+            f"defaults.yaml placeholder exists).  Give star.<i>.ra and "
+            f"star.<i>.dec (deg) for one of them in the params file."
+        )
 
     def _probe_bootstrap_geometry(self, system):
         """The flux bootstrap's event geometry, read with ``probe_start``.
@@ -1335,7 +1359,7 @@ class MulensInstrument(Instrument):
                 zp,
             )
         else:
-            logger.info(
+            logger.debug(
                 "[%s:%s] data_format: dia -- reference flux %.6g at "
                 "zp %.4f (residual rms %.3g mag); total flux = ref - dflux. "
                 "A solved pySIS reference is the pipeline's, not the "
@@ -1446,14 +1470,16 @@ class MulensInstrument(Instrument):
         an invented 30 d and a negative one was abs()'d, so the NNLS flux
         split described a different event (review 2.6.30(b)); callers now
         take their "no geometry" branch instead, and a non-positive t_E is a
-        seed bug, named here.
+        seed bug, named here.  The floor is the model's own ``T_E_FLOOR``: a
+        1 d one made the peak finder unable to fit, and the flux split
+        misread, every event shorter than a day (free-floating planets).
         """
         if tE is None or not float(tE) > 0.0:
             raise ValueError(
                 f"flux bootstrap: t_E = {tE!r} is not a positive timescale; "
                 f"the caller must skip the PSPL columns when t_E is unknown."
             )
-        tE_safe = max(float(tE), 1.0)
+        tE_safe = max(float(tE), T_E_FLOOR)
         tau = (t - float(t0)) / tE_safe
         tau_p = tau - delta_n * float(pi_E_N) - delta_e * float(pi_E_E)
         u_p = (
@@ -1510,7 +1536,7 @@ class MulensInstrument(Instrument):
             if val is None
         ]
         if missing:
-            logger.info(
+            logger.debug(
                 f"[{label}] flux bootstrap: the companion lens's "
                 f"{', '.join(missing)} has no start derivable at stage 1, so "
                 f"the flux split uses point-lens columns (degenerate for "
@@ -1868,7 +1894,7 @@ class MulensInstrument(Instrument):
             if val is None
         ]
         if missing:
-            logger.info(
+            logger.debug(
                 f"[{label}] flux bootstrap: {', '.join(missing)} has no start "
                 f"derivable at stage 1 (no user entry, seed or hint implies "
                 f"one), so the flux scale is the data's median and "
@@ -1902,7 +1928,7 @@ class MulensInstrument(Instrument):
                 tE_j = tE  # ONE event t_E now (the per-source fallback dance dissolved)
                 if t0_j is None or u0_j is None:
                     logger.warning(
-                        f"source.{j}.t_0/u_0 missing — flux bootstrap treats source {j} "
+                        f"source.{j}.t_0/u_0 missing -- flux bootstrap treats source {j} "
                         f"as blended into source 0."
                     )
                     continue
@@ -2070,7 +2096,7 @@ class MulensInstrument(Instrument):
         treated just as any other observatory."
 
         Delegates to ``MulensEvent.skowron_deviations`` -- the frame has one
-        owner since the astrometric centroid shift (C30) consumes it too.
+        owner since the astrometric centroid shift (C6.1) consumes it too.
         """
         return self._event.skowron_deviations(t, xyz_abs)
 
@@ -2418,22 +2444,26 @@ class MulensInstrument(Instrument):
         src = int(system.source.star_map[0])
         src_name = system.star.names[src]
 
-        d_pc = self._user_or_default(
-            [f"star.{src}.distance", f"star.{src_name}.distance"],
-            "initval",
-            None,
-        )
+        cm = self.config_manager
+
+        def stated(param):
+            # In internal units (pc, mag), whatever `unit:` the user wrote.
+            path = f"star.{src}.{param}"
+            val = user_start_value(cm.user_params, path)
+            return None if val is None else cm.to_internal(path, val)
+
+        d_pc = stated("distance")
         if d_pc is None:
             d_pc = self.config_manager.hints.get(f"star.{src}.distance")
         if d_pc is None:
             d_pc = 8000.0
-            logger.info(
+            logger.debug(
                 f"source-flux seeding: no distance start for star "
                 f"'{src_name}'; assuming a bulge source at {d_pc:.0f} pc."
             )
-        av = self._user_or_default(
-            [f"star.{src}.av", f"star.{src_name}.av"], "initval", 0.0
-        )
+        av = stated("av")
+        if av is None:
+            av = 0.0
 
         masses = []
         for i, name in enumerate(self.names):
@@ -2530,7 +2560,7 @@ class MulensInstrument(Instrument):
         loci = np.array(self._ms_locus())[::-1]  # ascending mass for interp
         teff = float(np.interp(mass, loci[:, 2], loci[:, 0]))
         radius = float(np.interp(mass, loci[:, 2], loci[:, 1]))
-        logger.info(
+        logger.debug(
             f"source-flux seeding: star '{src_name}' starts as a "
             f"{mass:.2f} Msun / {radius:.2f} Rsun / {teff:.0f} K dwarf "
             f"(from f_source through the zeropoint at {d_pc:.0f} pc), "
@@ -2547,18 +2577,51 @@ class MulensInstrument(Instrument):
                 f"star.{src}.{param}", val, rank=PRECEDENCE_DERIVED_DATA
             )
 
-    # Flux-space images of the magnitude caps these amplitudes used to carry:
-    # a 5 mag GP amplitude is a factor 10**(0.4*5) = 100 in flux, and a 10 mag
-    # outlier scale a factor 10**(0.4*10) = 1e4.  Applied per light curve
-    # against its own bootstrapped baseline flux, because a microlensing file's
-    # flux zeropoint is arbitrary (10**(-0.4 m) ~ 1e-8 for a magnitude file,
-    # O(1) or O(1e4) counts for difference imaging) and no single number in
-    # defaults.yaml can serve both.
+    # out_scale's upper bound is a MEASURED REGULARIZER and stays a modeling
+    # choice: uncapped on DC2018-128 it grew to 300-1000x the median error,
+    # forgave 777 nats of caustic residuals and picked the wrong mode by +142
+    # nats (review 8.6.3).  1e4 is the flux-space image of the 10 mag cap it
+    # carried before the switch, applied per light curve against its own
+    # bootstrapped baseline flux, because a microlensing file's flux zeropoint
+    # is arbitrary (10**(-0.4 m) ~ 1e-8 for a magnitude file, O(1) or O(1e4)
+    # counts for difference imaging) and no single number in defaults.yaml can
+    # serve both.
     _FLUX_AMPLITUDE_CAPS = {
-        "gp_rot_sigma": (1.0e2, 1.85e-2),
-        "gp_sho_sigma": (1.0e2, 1.85e-2),
         "out_scale": (1.0e4, 2.0e-1),
     }
+
+    # THE GP AMPLITUDES ARE NOT REGULARIZED (review 2.1.26, CANNON-GPCAP,
+    # 3524 core-h; JDE ruling 2026-11-09).  Their old 1e2 multiplier was the
+    # flux-space image of a 5 mag cap -- a statistical statement nobody ever
+    # measured.  Measured now: on 5 events x 2 arms (cap 1e2 vs 1e6) NO event
+    # absorbs a microlensing anomaly into the GP; the amplitude sits at its
+    # floor three or more decades under the cap either way, and the two arms'
+    # posteriors agree.  So the bound carries no modeling content and the
+    # number below is NOT a prior width.
+    #
+    # It cannot simply be removed.  Two things need a finite upper:
+    #   - the logit transform (a parameter is bounded within e^30 of its
+    #     floor; defaults.yaml's 1e30 ceiling is unrunnable, it puts
+    #     sigma >= 9.4e16), and
+    #   - celerite2's semiseparable factorization, which in the uncapped
+    #     (1e6) arm raised "LinAlgError: failed to factorize or solve matrix"
+    #     in the polish, the whitening probe and the hot rungs of every fit,
+    #     where the capped arm raised none.  Those proposals are rejected, so
+    #     the T=1 posterior survives, but the evaluations are wasted.
+    # The honest replacement is therefore a NUMERICAL bound that scales with
+    # the data: see _gp_numerical_upper.
+    _GP_AMPLITUDE_PARAMS = ("gp_rot_sigma", "gp_sho_sigma")
+    _GP_AMPLITUDE_START = 1.85e-2
+
+    # Keep the normal matrix's condition number under ~1e10 in float64 (~6
+    # significant digits left), which is what celerite's factorization needs:
+    # a GP with variance sigma^2 against a white diagonal err^2 over n points
+    # conditions like n*sigma^2/err^2, so sigma <= sqrt(BUDGET/n) * err.
+    _GP_COND_BUDGET = 1.0e10
+    # ... and never tighter than the bound this code shipped with, so the
+    # change can only ever LOOSEN an existing fit.  The measured posterior
+    # sits >= 3 decades below this floor, so it is not reachable either.
+    _GP_UPPER_FLOOR = 1.0e2
 
     def _scale_flux_amplitudes(self, manifest, f_total_init):
         """Put the optional noise amplitudes on each light curve's flux scale.
@@ -2571,8 +2634,11 @@ class MulensInstrument(Instrument):
         ``overrides`` channel, i.e. layered UNDER the user's params file so an
         explicit bound or start still wins.
 
-        The multipliers are the flux-space images of the magnitude caps these
-        parameters carried before the switch (see ``_FLUX_AMPLITUDE_CAPS``).
+        ``out_scale``'s multiplier is the flux-space image of the magnitude
+        cap it carried before the switch, and is a measured regularizer (see
+        ``_FLUX_AMPLITUDE_CAPS``).  The GP amplitudes get a NUMERICAL bound
+        instead -- ``_gp_numerical_upper``, review 2.1.26 -- because the
+        measurement found no modeling content in theirs.
         The ``initval`` is only a fallback -- ``Instrument._prepare_gp`` and
         ``_prepare_robust`` push data-driven hints (the median error bar,
         for both) which outrank it -- but it matters when a file has
@@ -2584,16 +2650,59 @@ class MulensInstrument(Instrument):
         degenerate-error files.
         """
         scale = np.asarray(f_total_init, dtype=float)
-        for param, (cap, start) in self._FLUX_AMPLITUDE_CAPS.items():
+        bounds = {
+            param: (cap * scale, start * scale)
+            for param, (cap, start) in self._FLUX_AMPLITUDE_CAPS.items()
+        }
+        gp_upper = self._gp_numerical_upper(scale)
+        for param in self._GP_AMPLITUDE_PARAMS:
+            bounds[param] = (gp_upper, self._GP_AMPLITUDE_START * scale)
+        for param, (upper, start) in bounds.items():
             if param not in manifest:
                 continue
             entry = dict(manifest[param] or {})
             overrides = dict(entry.get("overrides") or {})
-            overrides["upper"] = (cap * scale).tolist()
-            overrides["initval"] = (start * scale).tolist()
+            overrides["upper"] = np.asarray(upper, dtype=float).tolist()
+            overrides["initval"] = np.asarray(start, dtype=float).tolist()
             entry["overrides"] = overrides
             manifest[param] = entry
         return manifest
+
+    def _gp_numerical_upper(self, scale):
+        """The GP amplitudes' upper bound, per light curve: NOT a prior.
+
+        Two numbers, whichever is larger (the constants carry the measured
+        reasons both exist):
+
+        * ``sqrt(_GP_COND_BUDGET / n) * median(err)`` -- the amplitude at
+          which celerite2's factorization of this file's own matrix runs out
+          of float64.  It is data-scaled in the way the numerics actually
+          care about: a noisy light curve can carry a larger GP than a
+          precise one of the same brightness, which a multiple of the
+          baseline flux cannot express.
+        * ``_GP_UPPER_FLOOR * baseline flux`` -- the bound this code shipped
+          with, kept as a floor so the change can only ever LOOSEN an
+          existing fit, never tighten one.
+
+        A file whose errors are degenerate (zero or non-finite) records no
+        white-noise level in ``_prepare_gp`` and keeps the floor alone.
+        """
+        upper = np.atleast_1d(
+            np.array(
+                self._GP_UPPER_FLOOR * np.asarray(scale, dtype=float),
+                dtype=float,
+            )
+        )
+        white = getattr(self, "_gp_white_level", None) or {}
+        for i, (err, n_obs) in white.items():
+            if not (0 <= i < upper.size) or n_obs < 1:
+                continue
+            if not np.isfinite(err) or err <= 0.0:
+                continue
+            cond = float(np.sqrt(self._GP_COND_BUDGET / n_obs) * err)
+            if np.isfinite(cond):
+                upper[i] = max(float(upper[i]), cond)
+        return upper
 
     def _finite_source_limb_darkening(self, system, i):
         """(u1, u2, bandpass) for light curve ``i``'s magnification, or
@@ -2677,8 +2786,137 @@ class MulensInstrument(Instrument):
         groups = [np.flatnonzero(group_of_lc == g) for g in range(len(unique))]
         return group_of_lc, groups
 
+    def _node_observer_positions(self, i, t):
+        """Light curve ``i``'s observer at the ``(n, k)`` sub-exposure nodes
+        of epochs ``t`` (numpy): Skowron+2011 deviations, ``(n, k, 3)``,
+        from the observer's ephemeris AT each node time -- the same lookup
+        and frame as the per-epoch ``observer_pos``, so a satellite's or the
+        Earth's motion during the exposure is followed, not held."""
+        offsets, _ = self.exposure_nodes(i)
+        t_sub = np.asarray(t, dtype=float)[:, None] + offsets[None, :]
+        obs_loc = self.config[i].get("observer_location", "earth")
+        flat = t_sub.ravel()
+        dev = self._abs_to_delta(
+            flat, self.get_observer_position(flat, observer_location=obs_loc)
+        )
+        return np.asarray(dev).reshape(t_sub.shape + (3,))
+
+    def _smeared_magnifications(self, system, t, row_lc, exposure):
+        """Every source's magnification averaged over each exposure,
+        ``[<A_j>]`` -- the flux is linear in A, so ``f_s <A> + f_b`` is the
+        exposure-mean flux, and a variable source composes as ``<S_j A_j>``
+        because ``S_j`` is inside the magnification call.
+
+        ``exposure`` is ``"data"`` (the likelihood: every row of
+        ``self.time``, each file's own nodes and node observer positions,
+        through ``Instrument.smear``) or ``(i, obs_nodes)`` (a plot grid of
+        ONE light curve, ``obs_nodes`` the ``(n, k, 3)`` node positions,
+        through ``Instrument.smear_file``).  Either way the nodes are
+        flattened and handed to the one ``_magnifications`` builder, each
+        node carrying its row's light curve for the limb darkening.
+        """
+        if exposure == "data":
+            node_obs = {}
+            for i in range(self.n_elements):
+                k = int(self.ninterp[i])
+                if k == 1:
+                    continue
+                sl = self.rows(i)
+                node_obs.setdefault(
+                    k, np.full((len(self.time), k, 3), np.nan)
+                )[sl] = self._node_obs_file[i]
+            row_lc = np.asarray(row_lc)
+
+            def fn(t_sub, rows):
+                k = int(self.ninterp[self.inst_map[rows[0]]])
+                obs = (
+                    self.observer_pos[rows]
+                    if k == 1
+                    else node_obs[k][rows].reshape((-1, 3))
+                )
+                A = self._magnifications(
+                    system,
+                    t_sub.reshape((-1,)),
+                    obs,
+                    np.repeat(row_lc[rows], k),
+                )
+                return tuple(a.reshape((len(rows), k)) for a in A)
+
+            blocks = [
+                (i, np.arange(self.rows(i).start, self.rows(i).stop))
+                for i in range(self.n_elements)
+            ]
+            return list(self.smear(fn, t, blocks))
+
+        i, obs_nodes = exposure
+
+        def fn_file(t_sub):
+            A = self._magnifications(
+                system,
+                t_sub.reshape((-1,)),
+                pt.as_tensor_variable(obs_nodes).reshape((-1, 3)),
+                int(row_lc),
+            )
+            return tuple(a.reshape(t_sub.shape) for a in A)
+
+        return list(self.smear_file(fn_file, t, i))
+
+    def _magnifications(
+        self, system, t, obs_pos, row_lc, resolve_method=False
+    ):
+        """Each source's instantaneous magnification on times ``t`` with
+        observer positions ``obs_pos``, ``[A_j]`` -- the per-LD-group
+        assembly ``_model_flux`` documents."""
+        group_of_lc, groups = self._ld_groups(system)
+        row_lc = np.asarray(row_lc)
+        if row_lc.ndim == 0:
+            row_group = None
+            present = [int(group_of_lc[int(row_lc)])]
+        else:
+            row_group = group_of_lc[row_lc]
+            present = [int(g) for g in np.unique(row_group)]
+
+        event = system.mulensevent
+        A_per_source = []
+        for j in range(self._n_sources):
+            if resolve_method:
+                event.resolve_auto_vbbl(index=j)
+
+            def magnification(g, times, obs, j=j):
+                u1, u2, bandpass = self._finite_source_limb_darkening(
+                    system, int(groups[g][0])
+                )
+                return event.get_magnification_op(
+                    times,
+                    obs,
+                    system,
+                    index=j,
+                    u1=u1,
+                    u2=u2,
+                    bandpass=bandpass,
+                )
+
+            if len(present) == 1:
+                A_per_source.append(magnification(present[0], t, obs_pos))
+                continue
+            A = pt.zeros_like(pt.as_tensor_variable(t), dtype="float64")
+            for g in present:
+                rows = np.flatnonzero(row_group == g)
+                A = pt.set_subtensor(
+                    A[rows], magnification(g, t[rows], obs_pos[rows])
+                )
+            A_per_source.append(A)
+        return A_per_source
+
     def _model_flux(
-        self, system, t, obs_pos, inst, row_lc, resolve_method=False
+        self,
+        system,
+        t,
+        obs_pos,
+        inst,
+        row_lc,
+        resolve_method=False,
+        exposure=None,
     ):
         """The ONE detrend-free flux-model expression, in each row's own
         instrument flux system.
@@ -2723,47 +2961,28 @@ class MulensInstrument(Instrument):
         colour).  No clamp: the model flux may legitimately be <= 0
         (f_blend may be negative, difference-imaging data live around zero),
         and the likelihood is Gaussian in flux, so nothing takes a log.
-        """
-        group_of_lc, groups = self._ld_groups(system)
-        row_lc = np.asarray(row_lc)
-        if row_lc.ndim == 0:
-            row_group = None
-            present = [int(group_of_lc[int(row_lc)])]
-        else:
-            row_group = group_of_lc[row_lc]
-            present = [int(g) for g in np.unique(row_group)]
 
+        ``exposure`` (``None``: the magnification at each time) asks for
+        the exposure-averaged magnification instead -- ``"data"`` from the
+        likelihood when a light curve smears, ``(i, obs_nodes)`` from a
+        smeared light curve's plotter; ``_smeared_magnifications``.
+        """
         event = system.mulensevent
         n_src = self._n_sources
-        A_per_source = []
-        for j in range(n_src):
+        if exposure is None:
+            A_per_source = self._magnifications(
+                system, t, obs_pos, row_lc, resolve_method=resolve_method
+            )
+        else:
+            # The backend's method list is fixed once per source, on the
+            # whole time axis (resolve_auto_vbbl), BEFORE any node group's
+            # Op is built -- a per-row decision, never a per-node one.
             if resolve_method:
-                event.resolve_auto_vbbl(index=j)
-
-            def magnification(g, times, obs, j=j):
-                u1, u2, bandpass = self._finite_source_limb_darkening(
-                    system, int(groups[g][0])
-                )
-                return event.get_magnification_op(
-                    times,
-                    obs,
-                    system,
-                    index=j,
-                    u1=u1,
-                    u2=u2,
-                    bandpass=bandpass,
-                )
-
-            if len(present) == 1:
-                A_per_source.append(magnification(present[0], t, obs_pos))
-                continue
-            A = pt.zeros_like(pt.as_tensor_variable(t), dtype="float64")
-            for g in present:
-                rows = np.flatnonzero(row_group == g)
-                A = pt.set_subtensor(
-                    A[rows], magnification(g, t[rows], obs_pos[rows])
-                )
-            A_per_source.append(A)
+                for j in range(n_src):
+                    event.resolve_auto_vbbl(index=j)
+            A_per_source = self._smeared_magnifications(
+                system, t, row_lc, exposure
+            )
 
         fs = self.f_source.value[inst]
         fb = self.f_blend.value[inst]
@@ -2775,6 +2994,32 @@ class MulensInstrument(Instrument):
             + fs * qf_safe / (1.0 + qf_safe) * A_per_source[1]
             + fb
         )
+
+    def _exposure_check_terms(self, system):
+        """``Instrument._exposure_check_terms``: the likelihood's
+        detrend-free flux model at the data (``_model_flux``, the one
+        builder, exposure-averaged where a light curve smears) and its
+        sigma, every row in its instrument's flux."""
+        model_flux = self._model_flux(
+            system,
+            pt.as_tensor_variable(self.time),
+            self.observer_pos,
+            self.inst_map_tensor,
+            self.inst_map,
+            resolve_method=True,
+            exposure="data" if any(k > 1 for k in self.ninterp) else None,
+        )
+        sigma = self.total_sigma(pt.as_tensor_variable(self.err))
+        return [(self.inst_map, model_flux, sigma)]
+
+    def _refresh_exposure_state(self):
+        """The observer at every sub-exposure node follows the counts."""
+        self._node_obs_file = [
+            self._node_observer_positions(i, self.time[self.rows(i)])
+            if self.ninterp[i] > 1
+            else None
+            for i in range(self.n_elements)
+        ]
 
     def build_likelihood(self, model, system):
 
@@ -2792,7 +3037,13 @@ class MulensInstrument(Instrument):
             self.inst_map_tensor,
             self.inst_map,
             resolve_method=True,
+            exposure="data" if any(k > 1 for k in self.ninterp) else None,
         )
+
+        # Retained (detrend-free, exposure-averaged where a light curve
+        # smears) so the plotted model can be pinned to the likelihood's
+        # (tests/test_mulens_exposure.py).
+        self._model_flux_data_node = model_flux
 
         # Optional detrending against extra data columns, through the shared
         # base mechanism: the coefficients are magnitude-space (airmass,
@@ -2888,20 +3139,25 @@ class MulensInstrument(Instrument):
         sed = system.sed
         keys = [None] * self.n_elements
         band_map = self._band_indices(system)
+        read = self.sed_flux_bands(system)
         for i, name in enumerate(self.names):
             band_idx = int(band_map[i])
             if band_idx < 0:
-                logger.info(
-                    f"mulensinstrument {name}: no band reference; skipping "
+                logger.debug(
+                    f"{self.log_tag(i)} no band reference; skipping "
                     f"SED flux constraint."
                 )
                 continue
             filter_key = system.band.filter_mist[band_idx]
             if not sed.has_filter(filter_key):
-                logger.warning(
+                # A band nothing ties has no BC column only because none was
+                # needed (sed.md, "Which band filters need a BC column"): no
+                # constraint is lost, only the reported zeropoint.
+                tied = self.config[i].get("band") in read
+                (logger.warning if tied else logger.info)(
                     f"mulensinstrument {name}: band filter '{filter_key}' "
-                    f"is not in the SED's BC grid; skipping SED flux "
-                    f"constraint."
+                    f"is not in the SED's BC grid; no SED flux constraint "
+                    f"and no zeropoint for this light curve."
                 )
                 continue
             keys[i] = filter_key
@@ -2942,6 +3198,22 @@ class MulensInstrument(Instrument):
             ],
             dtype=bool,
         )
+
+    def sed_flux_bands(self, system):
+        """The bands whose SED-predicted source flux a light curve reads
+        (``Component.sed_flux_bands``): its zeropoint tie, where the user
+        stated both ``mu`` and ``sigma`` (``sed_tie_mask`` without the
+        prediction mask, which needs the grid this answer decides), and its
+        blend tie under ``sed_constrains_blend: true``.  A light curve with
+        neither only REPORTS a zeropoint, which needs no BC column: its band
+        enters the grid only if a column already exists."""
+        stated = self._user_states("mu") & self._user_states("sigma")
+        return {
+            c.get("band")
+            for i, c in enumerate(self.config)
+            if c.get("band") is not None
+            and (stated[i] or c.get("sed_constrains_blend", False))
+        }
 
     def sed_tie_mask(self, system):
         """Per light curve: is f_source TIED to the SED-predicted source
@@ -3014,7 +3286,7 @@ class MulensInstrument(Instrument):
             # estimate re-read after the start solve, System.prepare): log a
             # light curve's resolution once, and again only if it CHANGED.
             if self._zp_magsys_logged.get(name) != message:
-                logger.info(message)
+                logger.debug(message)
                 self._zp_magsys_logged[name] = message
 
     def _user_states(self, field):
@@ -3077,7 +3349,7 @@ class MulensInstrument(Instrument):
         for i, name in enumerate(self.names):
             if has_mu[i] and not has_sigma[i]:
                 logger.warning(
-                    f"mulensinstrument.{name}.zeropoint has a mu but no "
+                    f"{self.log_tag(i)} zeropoint has a mu but no "
                     f"sigma: a zeropoint center with no width applies no SED "
                     f"tie, so it DOES NOTHING. Give a sigma (how much you "
                     f"trust the calibration, in mag) to tie f_source to the "
@@ -3085,14 +3357,28 @@ class MulensInstrument(Instrument):
                 )
         has_pred = self.sed_prediction_mask(system)
         tied = self.sed_tie_mask(system)
-        for i, name in enumerate(self.names):
-            if has_pred[i] and not tied[i]:
-                logger.info(
-                    f"mulensinstrument {name}: no zeropoint prior stated "
-                    f"(mu and sigma), so f_source is NOT tied to the SED; "
-                    f"the zeropoint is reported as derived "
-                    f"({self.zp_magsys[i]})."
-                )
+        untied = [
+            name
+            for i, name in enumerate(self.names)
+            if has_pred[i] and not tied[i]
+        ]
+        # ONE line for every untied light curve (docs/logging.md).  When NO
+        # light curve with an SED prediction is tied, the SED constrains no
+        # source flux at all -- in a config that has an SED, almost always a
+        # forgotten (or misspelled) zeropoint entry -- so it is a WARNING.
+        # When at least one is tied, the untied ones are a choice the user
+        # made per light curve (a survey with no trustworthy calibration),
+        # and the line is DEBUG.
+        if untied:
+            level = logging.WARNING if not np.any(tied) else logging.DEBUG
+            logger.log(
+                level,
+                f"{self.log_tag()} no zeropoint prior on "
+                f"{', '.join(untied)}, so their f_source is NOT tied to the "
+                f"SED (the zeropoint is only reported, as derived).\nTo tie "
+                f"one, set `mulensinstrument.<name>.zeropoint: {{mu: <zp>, "
+                f"sigma: <mag>}}` in the params file.",
+            )
         return tied
 
     def _predicted_mag_on_zp_system(self, star_indices, i, system):
@@ -3239,8 +3525,10 @@ class MulensInstrument(Instrument):
                 continue
             if not other_indices:
                 logger.warning(
-                    f"mulensinstrument {name}: sed_constrains_blend is "
-                    f"set but every modeled star is a source; skipping."
+                    f"{self.log_tag(i)} sed_constrains_blend is set but "
+                    f"every modeled star is a source, so there is no blend "
+                    f"star to constrain and it is IGNORED.  Remove it, or "
+                    f"add the blend star to the config."
                 )
                 continue
             if not system.sed.can_predict(other_indices):
@@ -3382,8 +3670,37 @@ class MulensInstrument(Instrument):
             nodes[0] if len(nodes) == 1 else pt.stack(nodes)
         )
 
+        # A SMEARED light curve's own curve: the same builder averaged
+        # over each exposure (_smeared_magnifications), on the grid's own
+        # node observer positions, which it computes from t -- the obs_pos
+        # it is handed (the epochs') is not what it needs.
+        obs_nodes_input = pt.tensor3("obs_nodes")
+        smeared_fns = {}
+        for i in range(self.n_elements):
+            if self.ninterp[i] <= 1:
+                continue
+            node = self._model_flux(
+                system,
+                t_input,
+                None,
+                inst_idx,
+                int(i),
+                exposure=(i, obs_nodes_input),
+            )
+            nodes.append(node)
+            smeared_fns[i] = pytensor.function(
+                inputs=[t_input, obs_nodes_input, inst_idx] + param_symbols,
+                outputs=node,
+                on_unused_input="ignore",
+            )
+
         def compiled_model_flux(t, obs_pos, i, *values):
-            return fns[group_of_lc[int(i)]](t, obs_pos, i, *values)
+            i = int(i)
+            if i in smeared_fns:
+                return smeared_fns[i](
+                    t, self._node_observer_positions(i, t), i, *values
+                )
+            return fns[group_of_lc[i]](t, obs_pos, i, *values)
 
         self._compiled_model_flux = compiled_model_flux
 
@@ -3970,7 +4287,7 @@ class MulensInstrument(Instrument):
         noted = self.__dict__.setdefault("_plot_notes", set())
         if key not in noted:
             noted.add(key)
-            logger.info(f"[{self.prefix}] {message}")
+            logger.debug(f"[{self.prefix}] {message}")
 
     def _anomaly_windows(self, system, param_values, tE, peak):
         """Where the companion shows in the data (mmplot.anomaly_windows).

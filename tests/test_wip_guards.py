@@ -50,9 +50,9 @@ def test_orbit_fitvcve_is_implemented_and_no_longer_guarded():
     History: this guard raised for two reasons, and both are gone.  The
     structural one -- `fitvcve` is per orbit but `Parameter.build_pymc` derived
     a whole vector -- was fixed by the per-element roles; the physics one
-    (calc_ecc_from_vcve / calc_omega_from_vcve undefined) by implementing them,
-    with the discrete root choice the paper uses replaced by a marginalization
-    over both roots.  What is left guarded is the CHORD half; see below.
+    (calc_ecc_from_vcve / calc_omega_from_vcve undefined) by implementing them
+    -- since replaced by the ellipse coordinate, which has no root to choose
+    (review 2.3.40).  What is left guarded is the CHORD half; see below.
     """
     orbit = _orbit([{"name": "b", "fitvcve": True}])
 

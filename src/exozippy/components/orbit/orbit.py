@@ -236,9 +236,8 @@ class Orbit(Component):
     # the previous model's chord geometry or unclipped V_c/V_e root.  Being
     # None at stage 7 on an orbit that needs one is a bookkeeping bug and
     # raises (review 2.8.6).
-    per_build_caches = ("_chord_geometry", "_vcve_unclipped_nodes")
+    per_build_caches = ("_chord_geometry",)
     _chord_geometry = None
-    _vcve_unclipped_nodes = None
 
     def __init__(self, config, config_manager):
         # 1. Initialize the base Component
@@ -260,10 +259,11 @@ class Orbit(Component):
     _KEPLERIAN_ONLY_KEYS = (
         "fitvcve",
         "fitchord",
+        "fittt",
         "i180",
         "global_search",
         "fitbigomega",
-        "fitomega",
+        "fitvcvephi",
     )
 
     def _parse_types(self):
@@ -366,10 +366,16 @@ class Orbit(Component):
         },
         "vcve": {
             "vcve": None,
-            "xomega": None,
-            "yomega": None,
-            "ecc": {"expr_key": "from_vcve", "force_node": True},
-            "omega": {"expr_key": "from_xy", "force_node": True},
+            # The angle around the V_c/V_e ellipse, through its direction
+            # latents: with vcve a smooth bijection onto the eccentricity
+            # disk, so e and omega are plain functions of it -- no second
+            # root, no fold, no forbidden region (physics.py, "V_c/V_e and
+            # the angle around its ellipse").
+            "xvcvephi": None,
+            "yvcvephi": None,
+            "vcvephi": {"expr_key": "default", "force_node": True},
+            "ecc": {"expr_key": "from_vcvephi", "force_node": True},
+            "omega": {"expr_key": "from_vcvephi", "force_node": True},
             # tp must come from (e, omega) here: this orbit does not sample the
             # sqrt(e) pair, it REPORTS it, and a reported element is consumed by
             # nothing -- reading it would read its pre-patch placeholder.
@@ -451,9 +457,9 @@ class Orbit(Component):
 
         For V_c/V_e there is a second, sharper reason, and it is why this is
         not merely polite: pinning `secosw`/`sesinw` at zero IS a circular
-        orbit, and a circular orbit is exactly where the V_c/V_e inversion is
-        SINGULAR (V_c/V_e = 1 at omega = 0 is the double root, where the two
-        branches merge and de/d(V_c/V_e) is infinite).  The parameterization
+        orbit, and a circular orbit is a single POINT of the V_c/V_e
+        coordinate (V_c/V_e = 1, vcvephi = 90 deg), where omega is undefined
+        and the uniform-in-e prior's 1/e diverges.  The parameterization
         cannot express the fit that config asks for.
 
         An explicit `fitvcve: true` still wins -- the user asked -- and
@@ -464,13 +470,11 @@ class Orbit(Component):
             return False
         if not log:
             return True
-        name = self.names[index] if index < len(self.names) else index
-        logger.info(
-            "[%s.%s] keeping the conventional coordinates: %s %s pinned "
+        logger.debug(
+            "%s keeping the conventional coordinates: %s %s pinned "
             "(sigma: 0), and the %s parameterization would make %s derived, "
             "which drops the pin.  Set '%s: true' explicitly to override.",
-            self.prefix,
-            name,
+            self.log_tag(index),
             ", ".join(pinned),
             "is" if len(pinned) == 1 else "are",
             "V_c/V_e" if switch == "fitvcve" else "transit-chord",
@@ -550,10 +554,11 @@ class Orbit(Component):
         """Say which orbits the topology moved off the conventional
         coordinates.
 
-        A default that changes the sampled coordinates is exactly the kind of
-        thing that should not be discovered by reading a table of unfamiliar
-        parameter names, so it is logged per orbit, with the reason and the
-        key that turns it off.
+        A default that changes the sampled coordinates should not have to be
+        reverse-engineered from a table of unfamiliar parameter names, so it
+        is logged, with the reason and the key that turns it off -- at DEBUG,
+        as a default taking effect (docs/logging.md), so it is in the file
+        log rather than on the console.
         """
         if system is None:
             return
@@ -565,7 +570,7 @@ class Orbit(Component):
         ]
         if not flipped:
             return
-        logger.info(
+        logger.debug(
             "[%s] %s measured by transits alone: sampling V_c/V_e and the "
             "transit chord instead of sqrt(e)cos(omega)/sqrt(e)sin(omega) and "
             "cos i (Eastman 2024), which is what a transit duration "
@@ -638,15 +643,12 @@ class Orbit(Component):
             if not self.fitvcve[i] or not datasets[i]:
                 continue
             logger.warning(
-                "[%s] orbit '%s' samples V_c/V_e (fitvcve), but %s also "
-                "measure(s) its eccentricity and argument of periastron "
-                "directly.  V_c/V_e is the parameterization for a transit "
-                "duration alone; with these data sqrt(e)cos(omega)/"
-                "sqrt(e)sin(omega) is the better one -- set 'fitvcve: false' "
-                "on the orbit (it mixes slowly along the (V_c/V_e, omega) "
-                "ridge otherwise).",
-                self.prefix,
-                self.names[i],
+                "%s samples V_c/V_e (fitvcve), but %s also measure(s) its "
+                "eccentricity and argument of periastron directly, so it "
+                "mixes slowly along the (V_c/V_e, omega) ridge.  Set "
+                "'fitvcve: false' on the orbit to sample "
+                "sqrt(e)cos(omega)/sqrt(e)sin(omega) instead.",
+                self.log_tag(i),
                 "; ".join(datasets[i]),
             )
 
@@ -730,6 +732,23 @@ class Orbit(Component):
         """
         _, fitchord = self._resolve_switches(system, log=False)
         return self._inc_modes_for(fitchord, system)
+
+    def chord_planets(self, system):
+        """``{planet index: orbit name}`` for every orbit that SAMPLES the
+        transit chord, computed without side effects.
+
+        A `chord` orbit derives its cos i from its one planet's `p`
+        (``from_chord``), so that planet's radius is read by the likelihood
+        whatever else the topology holds.  ``Planet.radius_consumers`` asks
+        this at its own stage 3, which may run before this orbit's; the modes
+        come from ``inclination_modes`` for the same reason.
+        """
+        planets = self._chord_planet_indices()
+        return {
+            int(planets[o]): self.names[o]
+            for o, mode in enumerate(self.inclination_modes(system))
+            if mode == "chord"
+        }
 
     def _parse_ecc_parameterization(self, system=None):
         """Read `fitvcve:`/`fitchord:` into per-orbit mode lists.
@@ -994,16 +1013,16 @@ class Orbit(Component):
                 ),
             },
             {
-                "key": "fitomega",
+                "key": "fitvcvephi",
                 "kind": "option",
                 "accepts": [True, False],
                 "required": False,
                 "doc": (
-                    "Under fitvcve only (the one parameterization that samples "
-                    "omega through direction latents xomega/yomega): sample "
-                    "omega directly on a full-turn window centered on its "
-                    "start.  Default: automatic, exactly as fitbigomega; true "
-                    "forces it, false keeps the latents."
+                    "Under fitvcve only: sample the angle around the V_c/V_e "
+                    "ellipse directly on a full-turn window centered on its "
+                    "start, instead of through its direction latents "
+                    "xvcvephi/yvcvephi.  Default: automatic, exactly as "
+                    "fitbigomega; true forces it, false keeps the latents."
                 ),
             },
             {
@@ -1022,6 +1041,32 @@ class Orbit(Component):
                     "is set explicitly."
                 ),
             },
+            {
+                "key": "fitchord",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Sample the transit chord (b and the duration) instead of "
+                    "cos i.  Default: on for an orbit that only transits "
+                    "measure (with fitvcve), off otherwise."
+                ),
+            },
+            {
+                "key": "fittt",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Sample the time of minimum projected separation T_T "
+                    "(the transit center) instead of the conjunction T_C, "
+                    "and derive T_C from it.  A transit pins T_T almost "
+                    "independently of e, omega and i, while T_C must move "
+                    "with them.  Default: on for an orbit a transit times, "
+                    "unless tc is pinned, bounded or linked; T_T is "
+                    "reported wherever a transit times the orbit."
+                ),
+            },
         ]
 
     # ------------------------------------------------------------------
@@ -1030,6 +1075,17 @@ class Orbit(Component):
     def bodies(self, i):
         """All (comp_type, index) bodies of orbit i (both groups)."""
         return self.primary_bodies[i] + self.companion_bodies[i]
+
+    def _moves_rigidly(self, t, o):
+        """True when orbit ``t`` holds every body of orbit ``o`` inside one
+        of its two groups, so that ``t`` moves all of ``o`` together and
+        ``o``'s relative separation does not see ``t``.  An outer orbit
+        whose groups split ``o``'s bodies, or that holds only some of them,
+        moves one side of ``o`` and not the other: False."""
+        inner = set(self.bodies(o))
+        return inner <= set(self.primary_bodies[t]) or inner <= set(
+            self.companion_bodies[t]
+        )
 
     def star_membership(self, star_idx):
         """
@@ -1190,16 +1246,31 @@ class Orbit(Component):
 
         Stage 3 runs BEFORE the relaxation engine, so this sees only what
         the user wrote (plus component hints and defaults.yaml) -- nothing
-        the engine will later derive.  Values are in the parameter's own
-        user unit; the caller converts.
+        the engine will later derive.  Values are in INTERNAL units
+        (`_seed_internal`): a user's `period: {initval: 2, unit: yr}` is
+        730.5 d here.
         """
-        n_el = int(np.prod(shape))
-        val = self.config_manager.resolve(
-            self.prefix, name, shape=shape, names=self.names
-        )["initval"]
+        return self._seed_internal(
+            self.prefix, name, int(np.prod(shape)), self.names
+        )
+
+    def _seed_internal(self, prefix, name, n, names):
+        """``prefix.name``'s stage-3 initval for its ``n`` elements in
+        INTERNAL units, NaN where unseeded.
+
+        `resolve` answers in each element's user unit; `to_internal`
+        converts per element, so a `unit:` override on one element is
+        honored.  Never hand-apply a conversion factor here: there are two
+        and they are reciprocals (CLAUDE.md invariants).
+        """
+        cm = self.config_manager
+        val = cm.resolve(prefix, name, shape=(n,), names=names)["initval"]
         if val is None:
-            return np.full(n_el, np.nan)
-        return np.atleast_1d(val).astype(float).copy()
+            return np.full(n, np.nan)
+        val = np.broadcast_to(np.atleast_1d(val).astype(float), (n,))
+        return np.array(
+            [cm.to_internal(f"{prefix}.{i}.{name}", val[i]) for i in range(n)]
+        )
 
     def _seeded_period(self, shape):
         """The per-orbit period in days implied by the stage-2 seeds.
@@ -1250,11 +1321,7 @@ class Orbit(Component):
         """
         sc0 = self._resolve_initval("secosw", shape)
         ss0 = self._resolve_initval("sesinw", shape)
-        factor_om = (
-            self.config_manager.get_conversion_factor(self.prefix, "omega")
-            or 1.0
-        )
-        om = self._resolve_initval("omega", shape) * factor_om
+        om = self._resolve_initval("omega", shape)
         e_u = self._resolve_initval("ecc", shape)
         have_ew = ~np.isnan(om) & ~np.isnan(e_u)
         sc0 = np.where(have_ew, np.sqrt(np.abs(e_u)) * np.cos(om), sc0)
@@ -1290,12 +1357,27 @@ class Orbit(Component):
         """
         tc = self._resolve_initval("tc", shape)
         tp = self._resolve_initval("tp", shape)
-        use_tp = ~np.isnan(tp) & ~self._user_seeded_initval("tc")
-        if not use_tp.any():
+        user_tc = self._user_seeded_initval("tc")
+        # A seed on the time of minimum projected separation (`tt`, what a
+        # published mid-transit time is) ranks below one on `tc` and above
+        # one on `tp`; the conjunction it implies is `tt - (T_T - T_C)` at
+        # the seeded geometry (orbit.md, "Sampling the transit time").
+        use_tt = self._user_seeded_initval("tt") & ~user_tc
+        use_tp = ~np.isnan(tp) & ~user_tc & ~use_tt
+        if not (use_tp.any() or use_tt.any()):
             return tc
         ecc0, w0 = self._seeded_ecc_omega(shape)
-        implied = physics.tc_from_tp(tp, ecc0, w0, self._seeded_period(shape))
-        return np.where(use_tp, implied, tc)
+        period0 = self._seeded_period(shape)
+        out = tc
+        if use_tp.any():
+            implied = physics.tc_from_tp(tp, ecc0, w0, period0)
+            out = np.where(use_tp, implied, out)
+        if use_tt.any():
+            tt = self._resolve_initval("tt", shape)
+            cosi0 = self._resolve_initval("cosi", shape)
+            implied = tt - physics.tt_minus_tc(ecc0, w0, cosi0, period0, xp=np)
+            out = np.where(use_tt, implied, out)
+        return out
 
     # Which conjunction the sampler moves, per orbit (orbit.md, "tc is
     # SAMPLED near the data").  `user`: the one the user's seed names, which
@@ -1303,13 +1385,123 @@ class Orbit(Component):
     # the graph every orbit had before (JDE 2026-10-07).  `shifted`: the
     # conjunction `tc_epoch` whole periods later, near the data, with `tc` at
     # the user's epoch derived from it.
+    #
+    # Crossed with WHICH time is sampled (`fittt`; orbit.md, "Sampling the
+    # transit time"): on a transit-timed orbit the `_tt` modes sample the
+    # time of minimum projected separation instead and DERIVE the
+    # conjunction from it, and the `_tc` modes REPORT it.  An orbit no
+    # transit times has no `tt` row at all (`user`/`shifted`).
     EPOCH_MODE_TABLE = {
         "user": {"tc": None},
         "shifted": {
             "tc_sampled": None,
             "tc": {"expr_key": "from_sampled", "force_node": True},
         },
+        "user_tc": {
+            "tc": None,
+            "tt": {"output_expr_key": "from_tc"},
+        },
+        "shifted_tc": {
+            "tc_sampled": None,
+            "tc": {"expr_key": "from_sampled", "force_node": True},
+            "tt": {"output_expr_key": "from_tc"},
+        },
+        "user_tt": {
+            "tt": None,
+            "tc": {"expr_key": "from_tt", "force_node": True},
+        },
+        "shifted_tt": {
+            "tt_sampled": None,
+            "tc_sampled": {"expr_key": "from_tt_sampled", "force_node": True},
+            "tc": {"expr_key": "from_sampled", "force_node": True},
+            "tt": {"output_expr_key": "from_tc"},
+        },
     }
+
+    def _transit_timed_orbits(self, system):
+        """Per orbit: does a transit time it? (`fittt`'s domain)
+
+        A Keplerian orbit with at least one declared planet in its companion
+        group, in a system with transit data -- every transit light curve
+        models every planet, as `_transit_only` and `Planet._resolve_chen`
+        also assume.  The time of minimum projected separation is reported
+        on exactly these orbits, and sampled on them by default.
+        """
+        if in_topology(system, "transit") is None:
+            return [False] * self.n_elements
+        return [
+            bool(self.is_keplerian[i]) and bool(self._companion_planets(i))
+            for i in range(self.n_elements)
+        ]
+
+    def _resolve_fittt(self, system):
+        """Per orbit: sample the time of minimum projected separation?
+
+        Tri-state like `fitvcve`: unset is ON for a transit-timed orbit
+        (`_transit_timed_orbits`) and off elsewhere; `true`/`false` decide.
+        Two things keep it off by default and make an explicit `true`
+        RAISE, because each is a statement about the SAMPLED conjunction:
+
+        - the user pinned, bounded or linked `tc` (`_user_fixes_tc_support`
+          -- the rule that also keeps such an orbit at the user's epoch);
+        - the ascending node is degenerate (`_node_degenerate_orbits`): the
+          fold moves the sampled conjunction to the other node, and T_T is
+          not a conjunction.  (An orbit a transit times is not degenerate in
+          that sense physically; the predicate reads RVs only.)
+
+        orbit.md, "Sampling the transit time (`fittt`)".
+        """
+        fixed = self._user_fixes_tc_support()
+        degenerate = self._node_degenerate_orbits(system)
+        out = []
+        for i in range(self.n_elements):
+            asked = (self.config[i] or {}).get("fittt")
+            if asked is not None and not isinstance(asked, bool):
+                raise ValueError(
+                    f"[{self.prefix}.{self.names[i]}] 'fittt' must be true "
+                    f"or false, not {asked!r}."
+                )
+            if asked:
+                why = None
+                if not self.tt_timed[i]:
+                    why = (
+                        "no transit times this orbit (it needs a planet in "
+                        "its companion group and a transit block)"
+                    )
+                elif fixed[i]:
+                    why = (
+                        "'tc' is pinned, bounded or linked, which is a "
+                        "statement about the SAMPLED conjunction; put it on "
+                        "'tt' instead, or drop 'fittt: true'"
+                    )
+                elif degenerate[i]:
+                    why = (
+                        "its ascending node is degenerate, and the fold that "
+                        "collapses it moves a sampled conjunction"
+                    )
+                if why is not None:
+                    raise ValueError(
+                        f"[{self.prefix}.{self.names[i]}] 'fittt: true' "
+                        f"samples the time of minimum projected separation, "
+                        f"but {why}."
+                    )
+                out.append(True)
+                continue
+            if asked is False:
+                out.append(False)
+                continue
+            on = self.tt_timed[i] and not fixed[i] and not degenerate[i]
+            if self.tt_timed[i] and not on:
+                logger.info(
+                    "%s samples tc, not the transit time tt: %s.  tt is "
+                    "still reported.",
+                    self.log_tag(i),
+                    "tc is pinned, bounded or linked"
+                    if fixed[i]
+                    else "its ascending node is degenerate",
+                )
+            out.append(on)
+        return out
 
     def _user_fixes_tc_support(self):
         """Per orbit: did the user pin, bound or link `tc` itself?
@@ -1343,17 +1535,14 @@ class Orbit(Component):
         return fixed
 
     def _seed_array(self, system, prefix, name):
-        """``prefix.name``'s stage-3 initval for every element (user unit,
-        NaN where unseeded): what the user wrote, else a component hint,
-        else defaults.yaml -- nothing the relaxation engine will derive."""
+        """``prefix.name``'s stage-3 initval for every element (INTERNAL
+        units, NaN where unseeded): what the user wrote, else a component
+        hint, else defaults.yaml -- nothing the relaxation engine will
+        derive."""
         comp = system.active_components[prefix]
-        n = int(comp.n_elements)
-        val = self.config_manager.resolve(
-            prefix, name, shape=(n,), names=comp.names
-        )["initval"]
-        if val is None:
-            return np.full(n, np.nan)
-        return np.broadcast_to(np.atleast_1d(val).astype(float), (n,)).copy()
+        return self._seed_internal(
+            prefix, name, int(comp.n_elements), comp.names
+        )
 
     def _user_seeded_in(self, system, prefix, name):
         """Per element of ``prefix``: did the USER write an initval for
@@ -1389,8 +1578,7 @@ class Orbit(Component):
 
     def seeded_group_masses(self, system, o):
         """Orbit ``o``'s (primary, companion) group masses in solMass from
-        the stage-3 seeds (`seeded_star_mass`; a planet's `mass`,
-        converted).  One orbit at a time: only the orbits a transit or an
+        the stage-3 seeds (`seeded_star_mass`; a planet's `mass`).  One orbit at a time: only the orbits a transit or an
         astrometric amplitude actually reads need their bodies' seeds."""
         out = np.zeros(2)
         for side, group in enumerate(
@@ -1405,9 +1593,7 @@ class Orbit(Component):
                 if kind == "star":
                     out[side] += self.seeded_star_mass(system)[idx]
                 else:
-                    out[side] += self._seed_array(system, kind, "mass")[
-                        idx
-                    ] * self.config_manager.get_conversion_factor(kind, "mass")
+                    out[side] += self._seed_array(system, kind, "mass")[idx]
         return out
 
     def _seed_timing(self, tc_seed, period):
@@ -1427,7 +1613,25 @@ class Orbit(Component):
             cosi=np.asarray(cosi, dtype=float),
         )
 
+    def seeded_timing(self):
+        """The stage-3 seeds `_seed_timing` describes, computed afresh from
+        `_seeded_tc` and `_seeded_period` -- for a reader that may run
+        BEFORE this orbit's own stage 3 sets `timing_seed` (stage 3 follows
+        the config's key order).  The planet's per-epoch transit offsets
+        number their epochs from these (components/planet/ttv.md)."""
+        shape = (self.n_elements,)
+        return self._seed_timing(
+            self._seeded_tc(shape), self._seeded_period(shape)
+        )
+
     def seeded_transit_shape(self, system, planet_idx):
+        """`transit_shape_from_seed` at this orbit's `timing_seed` (set by
+        its stage 3, `_sampling_epochs`)."""
+        return self.transit_shape_from_seed(
+            system, planet_idx, self.timing_seed
+        )
+
+    def transit_shape_from_seed(self, system, planet_idx, seed):
         """``(orbit index, depth, T, tau)`` of planet ``planet_idx``'s transit
         from the stage-3 seeds (`timing.transit_shape`; days, depth as a
         fraction of the host's flux).
@@ -1449,9 +1653,7 @@ class Orbit(Component):
         rstar = self._seed_array(system, "star", "radius")[host]
         p_seed = self._seed_array(system, "planet", "p")[planet_idx]
         r_seed = (
-            self._seed_array(system, "planet", "radius")[planet_idx]
-            * self.config_manager.get_conversion_factor("planet", "radius")
-            / rstar
+            self._seed_array(system, "planet", "radius")[planet_idx] / rstar
         )
         user_p = self._user_seeded_in(system, "planet", "p")[planet_idx]
         user_r = self._user_seeded_in(system, "planet", "radius")[planet_idx]
@@ -1461,7 +1663,6 @@ class Orbit(Component):
             p = r_seed
         else:
             p = r_seed if np.isnan(p_seed) else p_seed
-        seed = self.timing_seed
         m_total = self.seeded_group_masses(system, o).sum()
         ar = (
             timing.semimajor_axis_au(seed.period[o], m_total)
@@ -1655,7 +1856,25 @@ class Orbit(Component):
         )
         shifted = self.tc_epoch != 0
         tc_sampled_init = tc_init + self.tc_epoch * period_init
-        self.epoch_modes = ["shifted" if s else "user" for s in shifted]
+
+        # WHICH TIME is sampled (`fittt`; orbit.md, "Sampling the transit
+        # time"): on a transit-timed orbit, the time of minimum projected
+        # separation by default, with the conjunction derived from it.  Its
+        # START comes from the engine (`orbit.tt` solver: the resolved tc
+        # moved by T_T - T_C at the resolved geometry, which stage 3 does
+        # not have yet -- a params file seeds `inc`, not `cosi`).  Its
+        # one-period WINDOW is centered on the seeded conjunction: T_T - T_C
+        # is minutes against a half-period half-width.
+        self.tt_timed = self._transit_timed_orbits(system)
+        self.fittt = self._resolve_fittt(system)
+        tt_init = tc_init
+        tt_sampled_init = tc_sampled_init
+        fittt = np.asarray(self.fittt, dtype=bool)
+        self.epoch_modes = [
+            ("shifted" if s else "user")
+            + ("" if not timed else ("_tt" if on else "_tc"))
+            for s, timed, on in zip(shifted, self.tt_timed, fittt)
+        ]
 
         # The window is a MODELLING default, not a validity limit (the
         # likelihood is finite a period away), so it is an option WITH A GAP
@@ -1679,25 +1898,63 @@ class Orbit(Component):
                 # -inf/+inf on a DERIVED element: no barrier (a bound nobody
                 # stated is no bound), where NaN would fall through to the
                 # defaults.yaml range and add one.
+                # A `fittt` orbit never has a user-fixed tc
+                # (`_resolve_fittt` refuses one), so its -inf/+inf is never
+                # gapped either.
                 "tc": {
                     "force_node": True,
                     "lower": _gap(
                         "tc",
                         "lower",
-                        np.where(shifted, -np.inf, tc_init - half_period),
+                        np.where(
+                            shifted | fittt, -np.inf, tc_init - half_period
+                        ),
                     ),
                     "upper": _gap(
                         "tc",
                         "upper",
-                        np.where(shifted, np.inf, tc_init + half_period),
+                        np.where(
+                            shifted | fittt, np.inf, tc_init + half_period
+                        ),
                     ),
                 },
                 "tc_sampled": {
                     "lower": _gap(
-                        "tc_sampled", "lower", tc_sampled_init - half_period
+                        "tc_sampled",
+                        "lower",
+                        np.where(
+                            fittt, -np.inf, tc_sampled_init - half_period
+                        ),
                     ),
                     "upper": _gap(
-                        "tc_sampled", "upper", tc_sampled_init + half_period
+                        "tc_sampled",
+                        "upper",
+                        np.where(fittt, np.inf, tc_sampled_init + half_period),
+                    ),
+                },
+                # The same one-period windows, around the transit time.
+                "tt": {
+                    "lower": _gap(
+                        "tt",
+                        "lower",
+                        np.where(
+                            fittt & ~shifted, tt_init - half_period, -np.inf
+                        ),
+                    ),
+                    "upper": _gap(
+                        "tt",
+                        "upper",
+                        np.where(
+                            fittt & ~shifted, tt_init + half_period, np.inf
+                        ),
+                    ),
+                },
+                "tt_sampled": {
+                    "lower": _gap(
+                        "tt_sampled", "lower", tt_sampled_init - half_period
+                    ),
+                    "upper": _gap(
+                        "tt_sampled", "upper", tt_sampled_init + half_period
                     ),
                 },
             },
@@ -1710,13 +1967,13 @@ class Orbit(Component):
             self.config_manager.add_hint(
                 f"{self.prefix}.{i}.tc_sampled", float(tc_sampled_init[i])
             )
-            logger.info(
-                "[%s.%s] tc is sampled %d period(s) from the seeded epoch, "
+
+            logger.debug(
+                "%s tc is sampled %d period(s) from the seeded epoch, "
                 "at %.6f (the data's information-weighted epoch is %.6f); tc is reported "
                 "at the seeded epoch and t0 at the epoch the posterior "
                 "prefers.",
-                self.prefix,
-                self.names[i],
+                self.log_tag(i),
                 int(self.tc_epoch[i]),
                 float(tc_sampled_init[i]),
                 float(self.data_time_center[i]),
@@ -1727,8 +1984,9 @@ class Orbit(Component):
             "period": {"force_node": True, "expr_key": "default"},
             "n": "default",
         }
-        if "tc_sampled" in epoch_entries:
-            self.manifest["tc_sampled"] = epoch_entries["tc_sampled"]
+        for key in ("tt_sampled", "tt", "tc_sampled"):
+            if key in epoch_entries:
+                self.manifest[key] = epoch_entries[key]
         self.manifest["tc"] = epoch_entries["tc"]
 
         # Re-read the switches, NOW with the system: this is the pass that
@@ -1804,7 +2062,7 @@ class Orbit(Component):
         # the period: built at the SAMPLED epoch, moved after sampling to the
         # one the posterior prefers (defaults.yaml `optimal_epoch:`).
         self.manifest["t0"] = "default"
-        for key in ("vcve", "xomega", "yomega"):
+        for key in ("vcve", "xvcvephi", "yvcvephi", "vcvephi"):
             if key in ecc_entries:
                 self.manifest[key] = ecc_entries[key]
         if "chord" in inc_entries:
@@ -1930,12 +2188,12 @@ class Orbit(Component):
         # bigomega, like the microlensing trajectory angle alpha) and allow
         # the full inclination range when an astrometry component is active.
         # A lens block driving its geometry from an orbit (orbital_motion:
-        # keplerian, conventions.md C24) measures BOTH the same way: the
+        # keplerian, conventions.md C5.1) measures BOTH the same way: the
         # sky rotation sense of the binary axis is sign(cos i) once the
         # node is fixed, and the axis's position angle is the node -- it is
         # the ONLY effect here that measures them for a lens binary
         # (review 8.6.8 5e).
-        # A xallarap orbit (a source entry's `orbit:`, C25) is
+        # A xallarap orbit (a source entry's `orbit:`, C5.2) is
         # astrometry-like too: the source's sky track enters the
         # trajectory, so bigomega is measurable -- but unlike the
         # lens-geometry case it stays node-DEGENERATE (the track, like all
@@ -2019,12 +2277,12 @@ class Orbit(Component):
             ]
             if chord_orbits:
                 logger.warning(
-                    "[%s] 'fitchord: true' on %s, but this system has "
-                    "astrometry, which measures the SIGN of cos i -- and the "
-                    "transit chord is even in it, so the fit is restricted to "
-                    "the %s branch (set 'i180: true' to select the other). "
-                    "Sample 'cosi' instead to let the astrometry choose.",
-                    self.prefix,
+                    "%s 'fitchord: true' on %s restricts the fit to the %s "
+                    "branch: the astrometry measures the sign of cos i, but "
+                    "the transit chord is even in it.  Set 'fitchord: false' "
+                    "to sample cosi and let the astrometry choose (or "
+                    "'i180: true' to select the other branch).",
+                    self.log_tag(),
                     ", ".join(chord_orbits),
                     "i > 90 deg" if own_i180.any() else "i < 90 deg",
                 )
@@ -2157,7 +2415,7 @@ class Orbit(Component):
         reflex is the primary's scaled by a mass ratio no Taylor orbit has),
         RVs or absolute astrometry of a uniform_rotation orbit (a relative
         frame with no line of sight), and a lens on a Cartesian type (the
-        backends take polar first derivatives, C24).  A Taylor orbit from
+        backends take polar first derivatives, C5.1).  A Taylor orbit from
         which NO consumer reads a coefficient raises too ("nothing
         observable"): its coefficients would be free dimensions no
         likelihood term constrains -- a constant_velocity orbit read only by
@@ -2204,7 +2462,7 @@ class Orbit(Component):
                     f"[{self.prefix}.{name(o)}] a lens companion moves on "
                     f"this type: {self.types[o]} orbit.  A lens reads "
                     f"type: uniform_rotation (constant ds_dt, dalpha_dt "
-                    f"about t0_par, conventions.md C24), constant_velocity "
+                    f"about t0_par, conventions.md C5.1), constant_velocity "
                     f"(the straight line those rates start at t0_par) or "
                     f"keplerian; the backends take no relative "
                     f"acceleration."
@@ -2216,7 +2474,7 @@ class Orbit(Component):
                 raise NotImplementedError(
                     f"[{self.prefix}.{name(o)}] a source's orbit is "
                     f"a type: {self.types[o]} orbit; Taylor xallarap is "
-                    f"deliberately not supported (conventions.md C25, "
+                    f"deliberately not supported (conventions.md C5.2, "
                     f"review 8.6.9) -- a linear source drift is absorbed by "
                     f"t_E/t_0/u_0/alpha.  Use a keplerian source orbit."
                 )
@@ -2284,16 +2542,18 @@ class Orbit(Component):
             }
         )
         if touched:
+            star_names = components["star"].names
             logger.warning(
-                "[%s] the galactic model's kinematic prior reads the proper "
-                "motion of star(s) %s on Taylor orbit(s) %s as BARYCENTRIC, "
-                "but with an outer Taylor orbit pm_ra/pm_dec are the inner "
-                "system's at the astrometric epoch, which includes the "
-                "unseen companion's reflex velocity (orbit.md, 'Taylor "
-                "orbits').",
-                self.prefix,
-                sorted({idx for _, idx in touched}),
-                sorted({n for n, _ in touched}),
+                "%s the galactic model's kinematic prior reads the proper "
+                "motion of star(s) %s as barycentric, but on Taylor orbit(s) "
+                "%s it includes the unseen companion's reflex velocity.  "
+                "Usually negligible (m/s to a few km/s against a 20-100 km/s "
+                "dispersion); see orbit.md, 'Taylor orbits'.",
+                self.log_tag(),
+                ", ".join(
+                    star_names[idx] for idx in sorted({i for _, i in touched})
+                ),
+                ", ".join(sorted({n for n, _ in touched})),
             )
 
     def _taylor_astrometry_consumers(self, ast, consumers):
@@ -2314,7 +2574,14 @@ class Orbit(Component):
         astrometry.
 
         A relative dataset (``rel``, ``lensrel``) touching a star on a
-        Taylor orbit is refused: relative Taylor terms are not implemented.
+        Taylor orbit it does not name is refused: relative Taylor terms are
+        not implemented -- except where that Taylor orbit carries every body
+        of the rel dataset's orbit inside ONE of its groups.  The Taylor
+        state moves a group rigidly, so the difference of two of its
+        members does not see it, and ``_rel_model`` (which reads only the
+        named orbit and the orbits nested in its groups) is already exact:
+        the B-C pair of a hierarchical triple whose outer orbit is a
+        constant_velocity A-(B+C) line (``_moves_rigidly``).
         """
 
         def name(o):
@@ -2336,9 +2603,12 @@ class Orbit(Component):
                 group = self.primary_bodies[o] + self.companion_bodies[o]
                 stars = {idx for t, idx in group if t == "star"}
                 for t in consumers:
-                    if t != o and stars & {
-                        idx for ty, idx in self.bodies(t) if ty == "star"
-                    }:
+                    if (
+                        t != o
+                        and stars
+                        & {idx for ty, idx in self.bodies(t) if ty == "star"}
+                        and not self._moves_rigidly(t, o)
+                    ):
                         refused.add(t)
                 continue
             elif mode == "lensrel":
@@ -2387,7 +2657,9 @@ class Orbit(Component):
                 f"a Cartesian one (constant_velocity, constant_acceleration, "
                 f"constant_jerk; review 8.8.14) -- uniform_rotation is the "
                 f"lens's polar frame.  Give the orbit type: keplerian or a "
-                f"Cartesian Taylor type."
+                f"Cartesian Taylor type, or (for a rel dataset of another "
+                f"orbit) put every body of that orbit inside one group of "
+                f"the Taylor orbit, which then moves the pair together."
             )
 
     def _refuse_static_readers(self, system):
@@ -2432,7 +2704,7 @@ class Orbit(Component):
         ``epoch`` is the SHARED state's reference: the instant the
         acceleration (and jerk) are quoted at.  A lens-read orbit is anchored
         at the event's t0_par -- the epoch the parallax and the lens rates
-        already share (C24) -- so an `epoch:` there must be t0_par or
+        already share (C5.1) -- so an `epoch:` there must be t0_par or
         absent.  Otherwise `epoch:` if given; else, for an orbit absolute
         astrometry reads, the astrometric reference epoch of ra/dec/pm
         (JDE 2026-11-03), so position, proper motion and the Taylor terms
@@ -2471,7 +2743,7 @@ class Orbit(Component):
                     raise ValueError(
                         f"[{self.prefix}.{self.names[o]}] epoch: {user} "
                         f"differs from the event's t0_par {t0_par}.  A lens "
-                        f"orbit's rates are anchored at t0_par (C24); set "
+                        f"orbit's rates are anchored at t0_par (C5.1); set "
                         f"t0_par on the mulensevent block instead, or drop "
                         f"'epoch:'."
                     )
@@ -2485,11 +2757,10 @@ class Orbit(Component):
             else:
                 epochs[o] = midpoint
                 why = "the midpoint of its RVs"
-            logger.info(
-                "[%s] Taylor orbit '%s': reference epoch %.6f BJD_TDB, %s "
+            logger.debug(
+                "%s Taylor orbit reference epoch %.6f BJD_TDB, %s "
                 "(set 'epoch:' to choose another).",
-                self.prefix,
-                self.names[o],
+                self.log_tag(o),
                 epochs[o],
                 why,
             )
@@ -2732,7 +3003,7 @@ class Orbit(Component):
 
         uniform_rotation: the relative separation of a lens pair in the
         lens's own trajectory frame and Einstein radii, in the axis and sign
-        convention the lens geometry places a companion with (C15: +x along
+        convention the lens geometry places a companion with (C4.4: +x along
         tau_hat, +y along beta_hat): ``X, Y = s(t) (cos alpha(t),
         -sin alpha(t))`` with ``s(t) = s0 + ds_dt dt`` and
         ``alpha(t) = alpha0 + dalpha_dt dt`` about t0_par (dt in Julian
@@ -2775,7 +3046,7 @@ class Orbit(Component):
             alpha = alpha0 + dal * dt_y
             cos_a, sin_a = pt.cos(alpha), pt.sin(alpha)
             zero = pt.zeros_like(dt_d)
-            # C15: the companion sits at s (cos alpha, -sin alpha).
+            # C4.4: the companion sits at s (cos alpha, -sin alpha).
             X = s * cos_a
             Y = -s * sin_a
             VX = ds * cos_a - s * dal * sin_a
@@ -2847,7 +3118,7 @@ class Orbit(Component):
             ds = self.ds_dt.value[o]
             dal = self.dalpha_dt.value[o]
             cos_a, sin_a = pt.cos(alpha0), pt.sin(alpha0)
-            # uniform_rotation's position and velocity AT t0_par (C15:
+            # uniform_rotation's position and velocity AT t0_par (C4.4:
             # s (cos alpha, -sin alpha)), held constant.
             VX = ds * cos_a - s0 * dal * sin_a
             VY = -(ds * sin_a + s0 * dal * cos_a)
@@ -2998,7 +3269,7 @@ class Orbit(Component):
 
     def _lens_keplerian_orbits(self, system):
         """Keplerian orbits a lens companion's geometry is DERIVED from
-        (C24's keplerian mode)."""
+        (C5.1's keplerian mode)."""
         return {
             o
             for o in self._lens_companion_orbits(system)
@@ -3006,7 +3277,7 @@ class Orbit(Component):
         }
 
     def _lens_taylor_orbits(self, system):
-        """Taylor orbits a lens companion's motion is read from (C24's
+        """Taylor orbits a lens companion's motion is read from (C5.1's
         uniform_rotation mode)."""
         return {
             o
@@ -3016,7 +3287,7 @@ class Orbit(Component):
 
     def _lens_xallarap_orbits(self, system):
         """Orbits the event's SOURCES move on (each source entry's
-        ``orbit:``, C25)."""
+        ``orbit:``, C5.2)."""
         return self._lens_orbit_refs(
             system,
             "mulensevent",
@@ -3031,8 +3302,13 @@ class Orbit(Component):
         True where astrometry constrains the orbit and nothing radial does.
         `(bigomega, omega_*) -> (bigomega + 180, omega_* + 180)` with the
         matching shift of `tc` is a reflection through the sky plane, so it
-        produces identical astrometry of every kind; only an RV says which
-        node is ascending.
+        produces identical astrometry of every kind.  An RV says which node
+        is ascending, and so does a TRANSIT: the transit model blocks light
+        only where the planet is in front of the star (`Z > 0`, transit.py),
+        and the occultation and thermal terms gate on the same sign, so the
+        reflected orbit (planet behind the star at the observed transit)
+        does not fit the light curve.  EXOFASTv2 counts RVs or transits the
+        same way (Eastman et al. 2019, Section 6).
 
         PER ORBIT, which is what the shared `amplitude_constrained_orbits`
         predicate makes cheap: it already answers "which orbits does an RV
@@ -3066,9 +3342,21 @@ class Orbit(Component):
         if rv is not None:
             for s_idx in set(rv.star_ndx):
                 radial.update(o for o, _ in self.star_membership(s_idx))
+        # Every transit light curve models every planet (`_transit_only`
+        # makes the same assumption), so with transit data in the system an
+        # orbit holding a planet has its node identified by the light curve.
+        # A planet the light curve never sees in transit or occultation
+        # (b > 1 + p at every observed epoch) is reflection-invariant again;
+        # that is a property of the posterior, not of the topology, so it is
+        # counted here like EXOFASTv2 counts it, and its Omega posterior
+        # stays two-labelled rather than folded.
+        if in_topology(system, "transit") is not None:
+            radial.update(
+                i for i in range(self.n_elements) if self._companion_planets(i)
+            )
         # An orbit driving a lens's keplerian geometry is NOT node
         # degenerate: the sky rotation sense of the binary axis in the
-        # magnification is exactly what the reflection flips (C24; Skowron
+        # magnification is exactly what the reflection flips (C5.1; Skowron
         # Section 5.2's gamma_perp -> -gamma_perp is Omega -> -Omega,
         # i -> 180 - i), so the light curve identifies the node even with
         # no radial data.
@@ -3219,12 +3507,11 @@ class Orbit(Component):
             # construction: there is nothing to fold, and its latents do not
             # exist to flip.
             if self.bigomega.element_is_sampled(i):
-                logger.info(
-                    "[%s.%s] ascending-node fold not needed: bigomega is "
+                logger.debug(
+                    "%s ascending-node fold not needed: bigomega is "
                     "sampled directly on a half-turn window, which holds one "
                     "label.",
-                    self.prefix,
-                    self.names[i] if i < len(self.names) else i,
+                    self.log_tag(i),
                 )
                 continue
             # The conjunction that moves is the SAMPLED one: `tc` itself on
@@ -3243,11 +3530,10 @@ class Orbit(Component):
                 params["tc" if name == tc_name else name] = (param, key)
             if skip is not None:
                 logger.warning(
-                    "[%s.%s] the ascending-node fold needs %s to be sampled; "
+                    "%s the ascending-node fold needs %s to be sampled; "
                     "leaving this orbit's draws unfolded, so its Rhat and any "
                     "mode count are computed on the unfolded coordinate.",
-                    self.prefix,
-                    self.names[i] if i < len(self.names) else i,
+                    self.log_tag(i),
                     skip,
                 )
                 continue
@@ -3261,9 +3547,9 @@ class Orbit(Component):
                 }
             except ValueError as exc:  # an element that is not sampled
                 logger.warning(
-                    "[%s.%s] ascending-node fold skipped: %s",
-                    self.prefix,
-                    self.names[i] if i < len(self.names) else i,
+                    "%s ascending-node fold skipped, so its Rhat and any "
+                    "mode count are computed on the unfolded coordinate: %s",
+                    self.log_tag(i),
                     exc,
                 )
                 continue
@@ -3358,17 +3644,25 @@ class Orbit(Component):
                 posterior[key] = posterior[key].copy(data=raw)
 
             if verbose:
-                logger.info(
-                    "[%s.%s] ascending-node fold: %.1f%% of draws mapped to "
+                logger.debug(
+                    "%s ascending-node fold: %.1f%% of draws mapped to "
                     "the degenerate (bigomega-180, omega+180) partner.",
-                    self.prefix,
-                    self.names[i] if i < len(self.names) else i,
+                    self.log_tag(i),
                     100.0 * float(flip.mean()),
                 )
         return moved
 
     def _sampled_tc_name(self, index):
-        """The parameter holding orbit `index`'s SAMPLED conjunction."""
+        """The parameter holding orbit `index`'s SAMPLED conjunction.
+
+        Never a `fittt` orbit: `_resolve_fittt` keeps the transit time off
+        every node-degenerate orbit, the only callers' domain."""
+        if self.fittt[index]:
+            raise RuntimeError(
+                f"{self.log_tag(index)} samples the transit time, not a "
+                f"conjunction; _resolve_fittt should have kept it off this "
+                f"node-degenerate orbit."
+            )
         return "tc_sampled" if self.tc_epoch[index] != 0 else "tc"
 
     @staticmethod
@@ -3425,8 +3719,8 @@ class Orbit(Component):
                         f"{n} '{ctype}' instance(s)."
                     )
                 if bad:
-                    logger.info(
-                        f"[{self.prefix}.{self.names[i]}] implicit body "
+                    logger.debug(
+                        f"{self.log_tag(i)} implicit body "
                         f"'{ctype}.{idx}' is not in the system; orbit "
                         f"mass/scale parameters (m_total, a, K) are "
                         f"disabled."
@@ -3478,10 +3772,12 @@ class Orbit(Component):
                         mask[o_idx] = 1.0
             if len(set(transit_flags)) > 1:
                 logger.warning(
-                    "orbit: transit files disagree on light_travel_time; "
-                    "tc_target and the observed ts/tp treat every orbit touched by an active "
-                    "file as fully retarded, an approximation where they "
-                    "mix on the same orbit's data."
+                    "%s transit files disagree on light_travel_time, so "
+                    "tc_target and the observed ts/tp treat every orbit an "
+                    "active file touches as fully retarded, an approximation "
+                    "where they mix on one orbit's data.  Set the same "
+                    "light_travel_time on every transit file.",
+                    self.log_tag(),
                 )
 
         rv_cfg = cfg.get("rvinstrument", []) or []
@@ -3503,10 +3799,12 @@ class Orbit(Component):
                     mask[int(o_idx)] = 1.0
             if len(set(rv_flags)) > 1:
                 logger.warning(
-                    "orbit: rvinstrument files disagree on "
-                    "light_travel_time; tc_target and the observed ts/tp "
-                    "treat every orbit of the observed star as retarded, "
-                    "an approximation where they mix on one orbit's data."
+                    "%s rvinstrument files disagree on light_travel_time, so "
+                    "tc_target and the observed ts/tp treat every orbit of "
+                    "the observed star as retarded, an approximation where "
+                    "they mix on one orbit's data.  Set the same "
+                    "light_travel_time on every rvinstrument file.",
+                    self.log_tag(),
                 )
         for entry in rv_cfg:
             o_name = entry.get("rm")
@@ -3838,8 +4136,8 @@ class Orbit(Component):
         p_ratio = geom["p"][take]
         ar = geom["ar"][take]
 
-        # MINUS the derivative -- see the docstring, and vcve_log_jacobian's,
-        # for why the sign is the whole content of this term.
+        # MINUS the derivative -- see the docstring for why the sign is the
+        # whole content of this term.
         pm.Potential(
             f"{self.prefix}.chord_jacobian",
             -pt.sum(
@@ -3882,155 +4180,41 @@ class Orbit(Component):
         return [i for i, m in enumerate(self.ecc_modes) if m == "vcve"]
 
     def _add_vcve_terms(self, system):
-        """The terms a V_c/V_e orbit owes: Jacobian, root existence, shield.
+        """The prior term a V_c/V_e orbit owes: uniform in e and omega.
 
-        THE JACOBIAN keeps the prior uniform in eccentricity.  A uniform step
-        in V_c/V_e "imposes a non-physical prior that strongly biases e toward
-        high eccentricities" (Eastman 2024, section 3), so the likelihood
-        carries `log|de/d(V_c/V_e)|` -- MINUS what
-        `physics.vcve_branch_log_jacobian` returns; see the sign comment below,
-        which is the difference between removing that bias and doubling it.
-        Applied per orbit and per BRANCH: the lower root substitutes its own
-        entry of the Jacobian vector, so each root carries its own weight, and
-        that is exactly right, because the Jacobian differs between the two
-        roots.
+        The orbit samples V_c/V_e and the angle ``vcvephi`` around its
+        ellipse in the (e cos omega, e sin omega) plane, both uniform over
+        their support (physics.py, "V_c/V_e and the angle around its
+        ellipse").  That pair maps smoothly and one-to-one onto the
+        eccentricity disk, so a single Jacobian term,
+        ``physics.vcvephi_log_prior``, turns it into the prior uniform in e
+        and in omega -- the one Eastman (2024) section 3 asks for.
 
-        THE EXISTENCE WEIGHT (review 1.8.14) is a soft lower bound at 0 on
-        each branch's unclipped root.  The mixture sums the branches' weights,
-        so a branch with no physical orbit behind it must weigh ~0 -- not the
-        0.5/|dv/de| it kept on its clipped e = 0, which with the Jacobian and
-        the shield below was a prior 1.4% physical, 35.7% at e = 0 and 62.9%
-        on the forbidden side of the fold (NUTS chains froze on both).  With
-        it, the implied prior over the whole (V_c/V_e, omega) plane is flat in
-        e and uniform in omega to the quadrature's resolution
-        (tests/test_vcve.py, "the implied prior over the whole plane").
-
-        THE SHIELD is the soft half of the pair that keeps an imaginary
-        eccentricity from being a wall.  `_vcve_quadratic` floors the
-        discriminant at the strictly positive `VCVE_DISCRIMINANT_FLOOR` (the
-        hard half: a floor of exactly 0.0 left the value finite but the
-        gradient NaN across the whole region, review 1.8.10), which leaves
-        that whole region flat -- so the penalty here is applied to the
-        UNFLOORED discriminant, where it has a gradient pointing back into the
-        region where a real eccentricity exists.  Same argument, and the same
-        `soft_lower_bound` helper, as the eccentricity bound above.  It is
-        still load-bearing next to the existence weight: with sin(omega) < 0
-        the forbidden side's (mirror) roots are POSITIVE, so only this term
-        says no orbit is there.  Being a log-sigmoid it is -log 2 at d = 0, so
-        it takes mass off the real side of the fold and leaks the same amount
-        onto the forbidden side (1.3% of the prior, measured); the mirror
-        continuation in `_vcve_quadratic` is what makes the two cancel, so
-        omega stays uniform.
-
-        The chord half's own independent Jacobian (`|d(chord)/d(cos i)|`) lands
-        with the chord half; the paper's eq 6 is the joint determinant of the
-        two, and JDE's design applies them independently so either half can be
-        switched on alone.
+        Nothing else is needed, and the absence is the point.  Sampling
+        (V_c/V_e, omega) instead had two roots of a quadratic to marginalize
+        over, a forbidden region with no real root, and FOLDS where the roots
+        meet, at which ``|de/d(V_c/V_e)|`` diverges: an integrable spike in
+        the density that NUTS cannot step across (examples/hd80606
+        transit-only: every draw at max tree depth, step size 1e-4).  On the
+        ellipse those folds are ordinary points.
         """
         idx = self._vcve_indices()
         if not idx:
             return
-        # ECC_MODE_TABLE puts all three in every `vcve` orbit's manifest and
-        # stage 6 builds every manifest entry, so a miss is a bookkeeping bug.
-        # It used to RETURN, dropping the Jacobian (e biased high -- the
-        # paper's own finding), the root mixture and both shields with no
-        # error (review 2.8.6).
-        self._require_built(("vcve", "ecc", "omega"), idx, "fitvcve")
+        # ECC_MODE_TABLE puts all four in every `vcve` orbit's manifest and
+        # stage 6 builds every manifest entry, so a miss is a bookkeeping bug
+        # (review 2.8.6: an early return here once dropped the Jacobian).
+        self._require_built(
+            ("vcve", "vcvephi", "ecc", "omega"), idx, "fitvcve"
+        )
 
         take = np.asarray(idx, dtype="int32")
-        omega = self.omega.value[take]
-        vcve = self.vcve.value[take]
-        # The unclipped root vector `_add_eccentricity_bound` built and the
-        # collision bound reads (build_likelihood runs that first).  One node
-        # for every V_c/V_e orbit; a missing entry is a bookkeeping bug.
-        unclipped = self._vcve_unclipped_nodes
-        missing = [i for i in idx if i not in (unclipped or {})]
-        if missing:
-            raise RuntimeError(
-                f"[orbit] {self.prefix}: no unclipped V_c/V_e root node for "
-                f"orbit(s) {[self.names[i] for i in missing]}; "
-                "_add_eccentricity_bound must build it before _add_vcve_terms."
-            )
-        e_unclipped = unclipped[idx[0]]
-
-        # MINUS the derivative, and the sign is the term.  V_c/V_e is the
-        # sampled coordinate, so the eccentricity it derives inherits the
-        # density p(e) ~ |d(V_c/V_e)/de|, which diverges as e -> 1 -- the bias
-        # the paper reports.  Flattening it means adding log|de/d(V_c/V_e)|,
-        # i.e. subtracting what vcve_branch_log_jacobian returns.  Adding it
-        # would double the bias, and no check of the derivative's MAGNITUDE can
-        # tell the two apart, so the direction is pinned by measuring the
-        # implied prior on e for flatness (tests/test_vcve.py).
-        #
-        # Built from (vcve, omega) per branch, NOT from the clipped `ecc` node
-        # (review 1.8.14): on a root the inversion shielded, |e + sin w| of
-        # the clipped value is not the map's derivative, and the two places
-        # that happens -- a negative root clipped to 0, and the forbidden side
-        # of the fold -- carried ~98% of the prior's mass.  `jac` is the
-        # UPPER branch's vector; the lower branch substitutes its own entry
-        # below, exactly as it substitutes its `ecc`.
-        jac = physics.vcve_branch_log_jacobian(vcve, omega, upper=True)
-        pm.Potential(f"{self.prefix}.vcve_jacobian", -pt.sum(jac))
-        # The root-EXISTENCE weight (review 1.8.14): a branch whose root is
-        # negative has no orbit behind it -- `calc_ecc_from_vcve*` clip it to
-        # e = 0, where it used to keep its full weight 0.5/|dv/de| and pile
-        # 36% of the prior onto e = 0 (divergent at omega = 0, 180 deg).  The
-        # soft bound on the UNCLIPPED root is that weight with a gradient,
-        # and reading the same node the collision bound reads is what makes
-        # the mixture substitute it per branch.  scale = 0.88 for the
-        # collision bound's own reason: 500 nats per unit e, so the two ends
-        # of the eccentricity range are equally sharp.  Where no real root
-        # exists the root is the mirror one (physics._vcve_quadratic), so this
-        # also kills the mirror of a negative root -- which is what keeps the
-        # real-root shield's leak and its deficit equal, i.e. omega uniform.
         pm.Potential(
-            f"{self.prefix}.vcve_root_exists",
-            pt.sum(soft_lower_bound(e_unclipped[take], 0.0, scale=0.88)),
-        )
-        # Declare the OTHER root, so the likelihood is marginalized over both
-        # instead of one being chosen (System.register_branch_alternative).  One
-        # declaration per V_c/V_e orbit: two orbits are four combinations, which
-        # is why the mixture warns past two.  Substituting the clipped `ecc`
-        # node, the unclipped one the collision and existence bounds read, and
-        # the Jacobian vector is what makes all three a per-branch weight
-        # rather than a term evaluated only at the primary root.
-        for j, i in enumerate(idx):
-            replacements = {
-                self.ecc.value: pt.set_subtensor(
-                    self.ecc.value[i],
-                    physics.calc_ecc_from_vcve_lo(
-                        self.vcve.value[i], self.omega.value[i]
-                    ),
-                ),
-                e_unclipped: pt.set_subtensor(
-                    e_unclipped[i],
-                    physics.ecc_from_vcve_unclipped(
-                        self.vcve.value[i],
-                        self.omega.value[i],
-                        upper=False,
-                    ),
-                ),
-                jac: pt.set_subtensor(
-                    jac[j],
-                    physics.vcve_branch_log_jacobian(
-                        self.vcve.value[i], self.omega.value[i], upper=False
-                    ),
-                ),
-            }
-            system.register_branch_alternative(
-                f"{self.prefix}.{self.names[i]}: lower V_c/V_e root",
-                replacements,
-            )
-        # scale = 1.0 because the discriminant 1 - (V_c/V_e)^2 cos^2 omega is
-        # dimensionless and at most 1 by construction, so the default 1%
-        # softness is a 0.01-wide transition: ~440 nats per unit, the same
-        # order of steepness as the collision bound's 500 (see
-        # _add_eccentricity_bound), and 4.4 nats one transition width past the
-        # fold.
-        pm.Potential(
-            f"{self.prefix}.vcve_real_root",
-            soft_lower_bound(
-                physics.vcve_discriminant(vcve, omega), 0.0, scale=1.0
+            f"{self.prefix}.vcve_jacobian",
+            pt.sum(
+                physics.vcvephi_log_prior(
+                    self.vcve.value[take], self.vcvephi.value[take]
+                )
             ),
         )
 
@@ -4040,8 +4224,8 @@ class Orbit(Component):
         # component-added priors").
         names = [self.names[i] for i in idx]
         self.vcve.add_prior_contribution(
-            latex=r"$\propto |\partial e / \partial (V_c/V_e)|$",
-            text="uniform in e (Jacobian applied)",
+            latex=r"uniform in $e$ and $\omega_*$ (Jacobian applied)",
+            text="uniform in e and omega (Jacobian applied)",
             elements=idx,
             supersedes_bounds=True,
             support_phrase="whose V_c/V_e support is",
@@ -4051,11 +4235,11 @@ class Orbit(Component):
             collector.add(
                 "The eccentricity and argument of periastron of "
                 f"{join_names(names)} were parametrized by "
-                r"$V_c/V_e$ and the direction of $\omega_*$ "
-                r"\citep{Eastman:2024}, with the likelihood marginalized over "
-                r"both roots of the $V_c/V_e$ inversion and multiplied by "
-                r"$|\partial e / \partial (V_c/V_e)|$ so that the prior on the "
-                r"eccentricity remains uniform.",
+                r"$V_c/V_e$ \citep{Eastman:2024} and the angle around the "
+                r"ellipse that each value of $V_c/V_e$ traces in the "
+                r"$(e\cos\omega_*, e\sin\omega_*)$ plane, a smooth "
+                r"one-to-one map onto the eccentricity disk, with the Jacobian "
+                r"applied so that the prior is uniform in $e$ and $\omega_*$.",
                 section="orbits",
                 key="orbit.vcve",
             )
@@ -4130,7 +4314,7 @@ class Orbit(Component):
     def _unclipped_ecc(self):
         """The unclipped eccentricity of every orbit.
 
-        What a soft bound must see: `calc_ecc` (and `calc_ecc_from_vcve`) clip
+        What a soft bound must see: `calc_ecc` (and `calc_ecc_from_vcvephi`) clip
         at MAX_ECC, and a flat penalty has no gradient for NUTS to follow.
         Per orbit, because the coordinate the eccentricity is built from is per
         orbit: `secosw^2 + sesinw^2` on a sqrt(e)cos/sin orbit, the unclipped
@@ -4139,8 +4323,8 @@ class Orbit(Component):
         each of them samples.
 
         Never None (review 2.8.6).  Both modes of ECC_MODE_TABLE name
-        secosw/sesinw AND vcve/omega -- sampled, derived or reported -- so all
-        four are built by stage 7 on every orbit, an all-circular system
+        secosw/sesinw AND vcve/vcvephi -- sampled, derived or reported -- so
+        all four are built by stage 7 on every orbit, an all-circular system
         included (a circular orbit PINS the sqrt(e) pair; it is still built).
         This used to return None with a DEBUG line when a node was missing,
         and `_add_eccentricity_bound` then added no collision bound at all.
@@ -4162,10 +4346,11 @@ class Orbit(Component):
             hk = physics.ecc_from_sqrte(self.secosw.value, self.sesinw.value)
             if not vc_idx:
                 return hk
-        self._require_built(("vcve", "omega"), vc_idx, "fitvcve")
-        vc = physics.ecc_from_vcve_unclipped(self.vcve.value, self.omega.value)
+        self._require_built(("vcve", "vcvephi"), vc_idx, "fitvcve")
+        vc = physics.ecc_from_vcvephi_unclipped(
+            self.vcve.value, self.vcvephi.value
+        )
         if not hk_idx:
-            self._vcve_unclipped_nodes = {i: vc for i in vc_idx}
             return vc
         # The elements this REPLACES are exactly the ones whose secosw/sesinw
         # are reported, i.e. whose `hk` entries are phase-1 placeholders at this
@@ -4177,9 +4362,7 @@ class Orbit(Component):
         # multiplies it by zero and 0*NaN poisons the whole vector's gradient
         # (see Parameter._patch_elements).
         idx = np.asarray(vc_idx, dtype="int32")
-        mixed = pt.set_subtensor(hk[idx], vc[idx])
-        self._vcve_unclipped_nodes = {i: mixed for i in vc_idx}
-        return mixed
+        return pt.set_subtensor(hk[idx], vc[idx])
 
     def _require_built(self, params, orbits, needed_by):
         """Raise unless every one of `params` is a Parameter at stage 7.

@@ -71,9 +71,9 @@ def _system(data, radius_rj=1.0, rv=False, extra=None):
 
 
 def test_the_threshold_is_the_jovian_segment_less_three_sigma():
-    """The edge is R(T3) (1.003 RJ) less three Jovian fractional scatters."""
+    """The edge is R(T3) (1.011 RJ) less three Jovian fractional scatters."""
     assert physics.CHEN_DEGENERATE_RPEARTH / RJUP_TO_REARTH == pytest.approx(
-        0.781, abs=1e-3
+        0.787, abs=1e-3
     )
 
 
@@ -94,7 +94,7 @@ def test_a_transit_only_jupiter_warns_at_build(data, caplog):
     ]
     assert len(hits) == 1
     msg = hits[0]
-    assert "[planet.b]" in msg
+    assert "[planet b]" in msg
     assert "unlikely to mix" in msg
     assert "sigma: 0" in msg and "mu/sigma" in msg
     # The pin it recommends is on the SAMPLED coordinate (log_q here): a pin

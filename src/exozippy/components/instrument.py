@@ -67,6 +67,7 @@ design is in instrument.md, "Exposure smearing").  A child opts in with
 REFUSES the keys rather than ignoring them.
 """
 
+import contextlib
 import copy
 import logging
 
@@ -537,14 +538,14 @@ class Instrument(TimeSystem, Component):
     # model builder averages its model over each exposure through ``smear``
     # sets ``supports_exposure = True`` and names its quadrature rule, a key
     # of ``exposure.RULES`` ("midpoint" or "gauss").  A child that does not
-    # smear REFUSES the ``exptime_s:``/``ninterp:`` keys, naming itself, so a
-    # stated exposure is never silently ignored.  ``OWN_EXPOSURE_KEYS`` lists
-    # the keys a non-smearing child reads ITSELF and the base must therefore
-    # leave alone (rvinstrument's raw-redshift ``ninterp:``, #565, until its
-    # exposure average is folded into ``smear``).
+    # smear REFUSES the exposure keys, naming itself, so a stated exposure
+    # is never silently ignored.  ``reads_exposure_rows`` marks a child
+    # whose reader also accepts the PER-ROW description (the
+    # ``EXPOSURE_ROLES`` columns and the ``exposure_meter:`` file;
+    # ``exposure_node_table``); today rvinstrument.
     supports_exposure = False
     EXPOSURE_RULE = None
-    OWN_EXPOSURE_KEYS = ()
+    reads_exposure_rows = False
 
     def __init__(self, component_config, config_manager):
         super().__init__(component_config, config_manager)
@@ -589,6 +590,13 @@ class Instrument(TimeSystem, Component):
         self._load_gp_config()
         self._load_likelihood_config()
         self._load_exposure_config()
+        # Per-exposure shared (common-mode) noise: file -> (rows into the
+        # concatenated arrays, each row's exposure index, each exposure's
+        # shared variance), filled by a child that reads an ``err_shared``
+        # column (rvinstrument) and scored by the dispatcher
+        # (``add_observation_likelihood``, ``shared_noise_logp``).  Empty --
+        # and the likelihood unchanged -- otherwise.
+        self._shared_noise = {}
 
     # ------------------------------------------------------------------
     # Per-instrument plot styling (config, not Parameters -- no sampling)
@@ -832,7 +840,9 @@ class Instrument(TimeSystem, Component):
                 f"[{label}] mask excludes every one of the {n} data points."
             )
         if n_masked:
-            logger.info(f"[{label}] mask excluded {n_masked}/{n} data points.")
+            logger.debug(
+                f"{self.log_tag(i)} mask excluded {n_masked}/{n} data points."
+            )
             df = df.loc[~exclude].reset_index(drop=True)
         return df
 
@@ -1190,6 +1200,12 @@ class Instrument(TimeSystem, Component):
         # Element index -> indices into the concatenated observation arrays,
         # sorted by time.  Filled by _prepare_gp.
         self._gp_obs_index = {}
+        # Per GP element: (white-noise level in the hint's units, n_obs).
+        # Recorded here because the only place that knows a file's white
+        # noise is the loader; a component that needs a NUMERICAL bound on a
+        # GP amplitude (MulensInstrument._gp_numerical_upper) reads it back
+        # at register_parameters, long after `err` has gone out of scope.
+        self._gp_white_level = {}
         self._gp_time = None
         # Linear values of the log-sampled hyperparameters, as Deterministics
         # (built once in add_observation_likelihood).
@@ -1286,6 +1302,8 @@ class Instrument(TimeSystem, Component):
             self._gp_obs_index[i] = sel[np.argsort(time[sel], kind="stable")]
 
             amp = float(np.median(err[sel])) * user_factor
+            if np.isfinite(amp) and amp > 0.0:
+                self._gp_white_level[i] = (amp, int(sel.size))
             if not np.isfinite(amp) or amp <= 0.0:
                 # Degenerate (zero/absent) errors: fall back to the
                 # defaults.yaml start rather than hinting a zero amplitude,
@@ -1553,7 +1571,9 @@ class Instrument(TimeSystem, Component):
             )
         if system is not None:
             self._add_observation_prose(system)
-        if not (self.has_gp or self.has_robust_likelihood):
+        if not (
+            self.has_gp or self.has_robust_likelihood or self._shared_noise
+        ):
             return pm.Normal(name, mu=mu, sigma=sigma, observed=observed)
 
         if self.has_gp and self._gp_time is None:
@@ -1573,6 +1593,8 @@ class Instrument(TimeSystem, Component):
             special[idx] = True
         for idx in self._robust_obs_index.values():
             special[idx] = True
+        for idx, _, _ in self._shared_noise.values():
+            special[idx] = True
 
         plain = np.flatnonzero(~special)
         if plain.size:
@@ -1584,6 +1606,14 @@ class Instrument(TimeSystem, Component):
             )
 
         self._add_robust_likelihoods(name, mu, sigma, observed)
+        for i in sorted(self._shared_noise):
+            idx, group, s2 = self._shared_noise[i]
+            pm.Potential(
+                f"{name}.shared.{self.names[i]}",
+                self.shared_noise_logp(
+                    observed[idx] - mu[idx], sigma[idx], group, s2
+                ),
+            )
 
         if not self.has_gp:
             return
@@ -1606,10 +1636,9 @@ class Instrument(TimeSystem, Component):
             # the same observations the likelihood conditioned on, in the same
             # sorted order.
             self._gp_observed_node[i] = observed[idx]
-            logger.info(
-                "[%s] %s: %s GP on %d observations.",
-                self.prefix,
-                self.names[i],
+            logger.debug(
+                "%s %s GP on %d observations.",
+                self.log_tag(i),
                 "+".join(self.gp_terms[i]),
                 idx.size,
             )
@@ -1974,10 +2003,9 @@ class Instrument(TimeSystem, Component):
                     sigma=sigma[idx],
                     observed=observed[idx],
                 )
-            logger.info(
-                "[%s] %s: %s likelihood on %d observations.",
-                self.prefix,
-                self.names[i],
+            logger.debug(
+                "%s %s likelihood on %d observations.",
+                self.log_tag(i),
                 kind,
                 idx.size,
             )
@@ -2166,7 +2194,54 @@ class Instrument(TimeSystem, Component):
     INERT_EXPTIME_S = 60.0
 
     #: The per-file keys the base parses.
-    EXPOSURE_KEYS = ("exptime_s", "ninterp")
+    EXPOSURE_KEYS = (
+        "exptime_s",
+        "ninterp",
+        "exposure_meter",
+        "check_exposure",
+    )
+
+    #: Spellings of ``check_exposure`` that are NOT it: each raises naming
+    #: the one spelling (config.md, the one-spelling rule).
+    CHECK_EXPOSURE_VARIANTS = (
+        "check_ninterp",
+        "ninterp_check",
+        "exposure_check",
+        "checkexposure",
+        "check_exposures",
+    )
+
+    #: The optional column role that describes each exposure PER ROW, in
+    #: SECONDS of the file's own time scale: ``exptime_s`` the duration of a
+    #: uniform-flux exposure (the FITS EXPTIME).  Read by a child with
+    #: ``reads_exposure_rows`` when ``columns:`` names it (#565, folded into
+    #: the base).  The photon-time moment roles ``t_rms``/``t_skew3`` were
+    #: REMOVED (``REMOVED_EXPOSURE_ROLES``).
+    EXPOSURE_ROLES = ("exptime_s",)
+
+    #: Optional per-row column roles that are NOT exposure durations, split
+    #: off with the exposure columns (``_read_data_with_exposure``; never
+    #: detrend columns) into ``self.row_columns[i]``.  ``channel``: the
+    #: exposure-meter channel whose record describes the row's photons --
+    #: one row per spectral order (or any wavelength channel) of an
+    #: exposure, all rows of the exposure sharing its time tag; the
+    #: ``exposure_meter:`` file's fifth column names the same channels
+    #: (``_read_exposure_meter``; rvinstrument.md, "Per-order rows").  A
+    #: child may extend the tuple with roles of its own.
+    ROW_ROLES = ("channel",)
+
+    #: Column roles that no longer exist; naming one RAISES.  The 2-node
+    #: moment description (#565) was removed: no pipeline publishes the
+    #: moments, the exposure-meter record is strictly better, and it was
+    #: the one description that could not take more nodes
+    #: (docs/raw_redshift_data.md).
+    REMOVED_EXPOSURE_ROLES = ("t_rms", "t_skew3")
+
+    #: An exposure_meter: group's midpoint matches a data-file tag when the
+    #: two differ by less than this (days, in the file's own units after
+    #: time_offset): 0.0864 s.  Write the midpoint exactly as in the data
+    #: file.
+    METER_MATCH_TOL_D = 1e-6
 
     def _load_exposure_config(self):
         """Read the per-file ``exptime_s:`` / ``ninterp:`` keys (at
@@ -2192,21 +2267,45 @@ class Instrument(TimeSystem, Component):
           falls back to the instantaneous model -- user input, not an
           internal invariant, so the rope-not-gates rule applies.
 
-        A child without ``supports_exposure`` RAISES on either key (except
-        the ones it lists in ``OWN_EXPOSURE_KEYS``), naming itself.
+        A child without ``supports_exposure`` RAISES on any exposure key,
+        naming itself; one without ``reads_exposure_rows`` on the per-row
+        ``exposure_meter:``.  The retired ``exptime`` COLUMN role (seconds
+        already, but a second spelling of ``exptime_s``) raises too.
         """
         for i, c in enumerate(self.config):
             if "exptime" in c:
                 raise ValueError(
                     self._retired_exptime_message(i, c["exptime"])
                 )
+            wrong = [k for k in self.CHECK_EXPOSURE_VARIANTS if k in c]
+            if wrong:
+                raise ValueError(
+                    f"[{self.prefix}[{self.names[i]}]] {wrong[0]!r} is not a "
+                    f"key; the switch that skips checking a user-stated "
+                    f"ninterp is spelled "
+                    f"'check_exposure: false'."
+                )
+            spec = self.column_specs[i] or {}
+            removed = [r for r in self.REMOVED_EXPOSURE_ROLES if r in spec]
+            if removed:
+                raise ValueError(
+                    f"[{self.prefix}[{self.names[i]}]] columns: the "
+                    f"{'/'.join(removed)} role(s) were removed (the photon "
+                    f"arrival-time moment description, #565). Describe each "
+                    f"exposure with an exposure_meter: record (the "
+                    f"photon-weighted average, docs/raw_redshift_data.md) "
+                    f"or an exptime_s column (a uniform exposure)."
+                )
+            if "exptime" in spec:
+                raise ValueError(
+                    f"[{self.prefix}[{self.names[i]}]] columns: the "
+                    f"'exptime' role is now 'exptime_s' (the same seconds, "
+                    f"one spelling with the per-file exptime_s: key); "
+                    f"rename it."
+                )
         if not self.supports_exposure:
             for i, c in enumerate(self.config):
-                stated = [
-                    k
-                    for k in self.EXPOSURE_KEYS
-                    if k in c and k not in self.OWN_EXPOSURE_KEYS
-                ]
+                stated = [k for k in self.EXPOSURE_KEYS if k in c]
                 if stated:
                     raise NotImplementedError(
                         f"[{self.prefix}[{self.names[i]}]] exposure smearing "
@@ -2225,8 +2324,49 @@ class Instrument(TimeSystem, Component):
         self.exptime_s = [self.INERT_EXPTIME_S] * n
         self.ninterp = [1] * n
         self.exptime_stated = [False] * n
+        self.ninterp_stated = ["ninterp" in c for c in self.config]
+        self.exposure_meters = [c.get("exposure_meter") for c in self.config]
+        self._exposure_read_roles = {}
+        #: Per file, the ``ROW_ROLES`` columns it names (role -> (N,) in the
+        #: returned row order), filled by ``_read_data_with_exposure``.
+        self.row_columns = {}
+        # The automatic node count (review 8.5.11; instrument.md, "Choosing
+        # ninterp"): a file that describes its exposure (an accepted
+        # exptime_s:, or a per-row description) and states no ninterp has
+        # its n chosen at the build start (Instrument.check_exposure) and
+        # may be raised after the seed polish.  ``_ninterp_chosen`` marks a
+        # count that is settled (chosen, or restored from a trace), so a
+        # rebuild never chooses again.
+        self.exposure_described = [False] * n
+        self.ninterp_auto = [False] * n
+        self._ninterp_chosen = [False] * n
+        self._exposure_checked = False
+        #: The last check's per-file record, ``{file: (label, n, dchi2)}``.
+        self.exposure_report = {}
+        # Whether the user switched off the checks of a ninterp THEY
+        # stated (check_exposure: false).
+        self.exposure_checks_on = [True] * n
         for i, c in enumerate(self.config):
             where = f"{self.prefix}[{self.names[i]}]"
+            meter = self.exposure_meters[i]
+            if meter is not None and not self.reads_exposure_rows:
+                raise NotImplementedError(
+                    f"[{where}] exposure_meter: (a per-row exposure "
+                    f"description) is not read by the {self.prefix} "
+                    f"component; give the per-file exptime_s: instead."
+                )
+            if meter is not None and (not isinstance(meter, str) or not meter):
+                raise ValueError(
+                    f"[{where}] exposure_meter: is the path of the "
+                    f"exposure-meter file (columns: t_mid, t, dt, counts); "
+                    f"got {meter!r}."
+                )
+            # A per-row description (an exposure column or a meter) is what
+            # ninterp > 1 may smear over in place of a per-file exptime_s.
+            spec = self.column_specs[i] or {}
+            has_rows = meter is not None or any(
+                r in spec for r in self.EXPOSURE_ROLES
+            )
             try:
                 exptime = float(c.get("exptime_s", self.INERT_EXPTIME_S))
                 ninterp = int(c.get("ninterp", 1))
@@ -2241,22 +2381,39 @@ class Instrument(TimeSystem, Component):
             if (
                 ninterp < 1
                 or exptime <= 0
-                or (ninterp > 1 and "exptime_s" not in c)
+                or (ninterp > 1 and "exptime_s" not in c and not has_rows)
             ):
                 logger.warning(
-                    f"{self.prefix} {self.names[i]}: invalid exposure "
-                    f"smearing config (exptime_s="
-                    f"{c.get('exptime_s', '<unset>')} s, "
-                    f"ninterp={c.get('ninterp', '<unset>')}): needs "
-                    f"ninterp >= 1 and, when ninterp > 1, an explicit "
-                    f"exptime_s > 0. Ignoring -- defaulting to ninterp=1 "
-                    f"(no smearing)."
+                    f"{self.log_tag(i)} exposure smearing config ignored "
+                    f"(exptime_s: {c.get('exptime_s', '<unset>')}, "
+                    f"ninterp: {c.get('ninterp', '<unset>')}): the model is "
+                    f"instantaneous, with no smearing.  Set ninterp >= 1 "
+                    f"and, when ninterp > 1, an explicit exptime_s > 0."
                 )
                 exptime, ninterp = self.INERT_EXPTIME_S, 1
             else:
                 self.exptime_stated[i] = "exptime_s" in c
+                self.exposure_described[i] = self.exptime_stated[i] or has_rows
+                self.ninterp_auto[i] = (
+                    self.exposure_described[i] and not self.ninterp_stated[i]
+                )
             self.exptime_s[i] = exptime
             self.ninterp[i] = ninterp
+            if "check_exposure" in c:
+                flag = c["check_exposure"]
+                if not isinstance(flag, bool):
+                    raise ValueError(
+                        f"[{where}] check_exposure: must be true or false; "
+                        f"got {flag!r}."
+                    )
+                if not self.ninterp_stated[i]:
+                    raise ValueError(
+                        f"[{where}] check_exposure: switches off the checks "
+                        f"of a user-stated ninterp; this file states none, "
+                        f"so its count is chosen automatically and the key "
+                        f"does nothing. Remove it, or state ninterp:."
+                    )
+                self.exposure_checks_on[i] = flag
 
     def _retired_exptime_message(self, i, value):
         """The migration message for the retired per-file ``exptime:``."""
@@ -2288,7 +2445,7 @@ class Instrument(TimeSystem, Component):
                     "Exposure time of every point in this file, in SECONDS "
                     "(e.g. 1800 for a 30-minute cadence). The model is "
                     "averaged over each exposure on ninterp sub-exposure "
-                    "nodes. Read only with ninterp > 1."
+                    "nodes (chosen automatically when ninterp is unset)."
                 ),
             },
             {
@@ -2297,12 +2454,50 @@ class Instrument(TimeSystem, Component):
                 "accepts": None,
                 "required": False,
                 "doc": (
-                    "Sub-exposure nodes per point for exposure smearing "
-                    "(default 1: the model at the timestamp). Needs "
-                    "exptime_s when > 1."
+                    "Sub-exposure nodes per point for exposure smearing. "
+                    "Unset with an exposure (exptime_s, an exposure column "
+                    "or an exposure_meter): the smallest count whose "
+                    "smearing error costs Delta chi2 < 0.1 against the "
+                    "file's error bars, chosen at the start and raised "
+                    "after the polish if needed. Set: kept, and warned "
+                    "about when too coarse or 2x finer than needed. Needs "
+                    "exptime_s (or a per-row description) when > 1."
+                ),
+            },
+            {
+                "key": "check_exposure",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "true (default) or false; only with a stated ninterp. "
+                    "false skips checking that ninterp (too coarse / too "
+                    "fine) entirely: no compile and no warning."
                 ),
             },
         ]
+
+    @staticmethod
+    def _exposure_meter_config_schema():
+        """The ``exposure_meter`` config-schema entry; a child with
+        ``reads_exposure_rows`` appends it."""
+        return {
+            "key": "exposure_meter",
+            "kind": "option",
+            "accepts": None,
+            "required": False,
+            "doc": (
+                "Path of an exposure-meter file, one row per meter bin: "
+                "t_mid (the exposure's midpoint exactly as the data file "
+                "writes it), t (bin center, the data file's time system), "
+                "dt (bin width, s), counts, and optionally a fifth, the "
+                "channel (matched to the data file's channel column; a bin "
+                "without one is the exposure's white-light record). The "
+                "model is averaged over each exposure's photons (Tronsgaard "
+                "et al. 2019): a row's own channel record, else the "
+                "white-light one, else the exposure columns."
+            ),
+        }
 
     @staticmethod
     def _blocks_inst_map(blocks):
@@ -2314,11 +2509,16 @@ class Instrument(TimeSystem, Component):
             inst_map[np.asarray(rows, dtype=int)] = int(inst_idx)
         return inst_map
 
-    def _exposure_partition(self, inst_map):
+    def _exposure_partition(self, inst_map, ninterp=None):
         """The sub-exposure node groups of rows with per-row instrument
         index ``inst_map``: ``exposure.partition`` on each row's own file's
         exposure time (in days) and node count, with this child's
-        ``EXPOSURE_RULE``.  A list of ``(rows, offsets, weights)``."""
+        ``EXPOSURE_RULE``.  A list of ``(rows, offsets, weights)``.
+
+        ``ninterp`` (per FILE, optional) replaces the files' node counts --
+        the hook that lets a file be evaluated at two node counts and the
+        results compared (``smear``/``smear_file``/``exposure_nodes`` all
+        take it), without touching the configured ``self.ninterp``."""
         if not self.supports_exposure:
             raise TypeError(
                 f"{type(self).__name__} does not declare supports_exposure; "
@@ -2329,7 +2529,9 @@ class Instrument(TimeSystem, Component):
             np.asarray(self.exptime_s, dtype=float)
             / exposure_rules.SECONDS_PER_DAY
         )
-        ninterp = np.asarray(self.ninterp, dtype=int)
+        ninterp = np.asarray(
+            self.ninterp if ninterp is None else ninterp, dtype=int
+        )
         return exposure_rules.partition(
             exptime_days[inst_map], ninterp[inst_map], self.EXPOSURE_RULE
         )
@@ -2350,7 +2552,7 @@ class Instrument(TimeSystem, Component):
                 grid = time[rows][:, None] + offsets
             self._exposure_groups.append((rows, grid, weights))
 
-    def smear(self, fn, t, blocks):
+    def smear(self, fn, t, blocks, ninterp=None):
         """The exposure-averaged model on times ``t``, in ROW order.
 
         ``fn(t_sub, rows)`` builds the instantaneous model on one node
@@ -2371,7 +2573,9 @@ class Instrument(TimeSystem, Component):
         ``ninterp == 1`` everywhere there is exactly one group of width 1 and
         the result is ``fn``'s own output at the timestamps.
         """
-        groups = self._exposure_partition(self._blocks_inst_map(blocks))
+        groups = self._exposure_partition(
+            self._blocks_inst_map(blocks), ninterp
+        )
         inverse_order = np.argsort(np.concatenate([g[0] for g in groups]))
         per_member = None
         for rows, offsets, weights in groups:
@@ -2396,13 +2600,780 @@ class Instrument(TimeSystem, Component):
                 )
             w_g = pt.constant(weights)  # (k_g,)
             for m, x in enumerate(out):
-                # Weighted mean over this group's own nodes (weights sum to
-                # 1); with k_g == 1 an identity (single column, weight 1).
-                w_b = w_g[(None, slice(None)) + (None,) * (x.ndim - 2)]
-                per_member[m].append(pt.sum(x * w_b, axis=1))
+                per_member[m].append(self._node_mean(x, w_g))
         return tuple(
             pt.concatenate(parts)[inverse_order] for parts in per_member
         )
+
+    @staticmethod
+    def _node_mean(x, w):
+        """The weighted mean of ``x`` (``(n, k, ...)``) over its node axis
+        1 with weights ``w`` (``(k,)`` tensor, summing to 1); with k == 1 an
+        identity (single column, weight 1).  The one averaging step of
+        ``smear`` and ``smear_file``."""
+        w_b = w[(None, slice(None)) + (None,) * (x.ndim - 2)]
+        return pt.sum(x * w_b, axis=1)
+
+    def exposure_nodes(self, i, ninterp=None):
+        """File ``i``'s sub-exposure node offsets in DAYS and their weights,
+        ``(offsets (k,), weights (k,))`` from this child's ``EXPOSURE_RULE``
+        and the file's ``exptime_s`` / ``ninterp``.  One node at offset 0
+        for an unsmeared file."""
+        if not self.supports_exposure:
+            raise TypeError(
+                f"{type(self).__name__} does not declare supports_exposure; "
+                f"it has no exposure description."
+            )
+        k = int(self.ninterp[i] if ninterp is None else ninterp)
+        if k == 1:
+            return np.zeros(1), np.ones(1)
+        frac, weights = exposure_rules.RULES[self.EXPOSURE_RULE](k)
+        return frac * (
+            self.exptime_s[i] / exposure_rules.SECONDS_PER_DAY
+        ), weights
+
+    def smear_file(self, fn, t, i, ninterp=None):
+        """``smear`` for a time vector that belongs to ONE file, ``i``, of
+        any (even symbolic) length: every row shares the file's nodes, so
+        the sub-exposure times are ``t[:, None] + offsets[None, :]``,
+        ``(N, k)``, with no row partition.  ``fn(t_sub)`` returns a tuple
+        of ``(N, k, ...)`` tensors; each comes back node-averaged,
+        ``(N, ...)``.  The child that keeps one dataset per file
+        (astrometry) uses this; the concatenating children use ``smear``.
+        """
+        offsets, weights = self.exposure_nodes(i, ninterp)
+        t_sub = pt.as_tensor_variable(t)[:, None] + pt.constant(
+            offsets[None, :]
+        )
+        out = fn(t_sub)
+        if not isinstance(out, tuple):
+            raise TypeError(
+                f"{type(self).__name__}.smear_file: the model function must "
+                f"return a tuple of tensors, got {type(out).__name__}."
+            )
+        w = pt.constant(weights)
+        return tuple(self._node_mean(x, w) for x in out)
+
+    # -- choosing ninterp (review 8.5.11; instrument.md, "Choosing ninterp")
+    def _exposure_check_terms(self, system):
+        """The likelihood's model at the data, for the node-count check:
+        a list of ``(files, mu, sigma)`` -- ``files`` the (numpy) file
+        index of each entry, ``mu`` the detrend-free model in the
+        likelihood's residual space (1-D tensor, same length), ``sigma`` its
+        error bar there (err_scale / jitter included).  Built with the
+        CURRENT node counts (``_ninterp_override`` sets them), by the same
+        builder the likelihood calls, and with no side effect on the model
+        (no ``pm.*`` node, nothing stashed).  Every smearing child
+        implements it: the check is one numeric comparison in the base and
+        must never fall back to a guess for a child that forgot."""
+        raise NotImplementedError(
+            f"{type(self).__name__} declares supports_exposure but does not "
+            f"implement _exposure_check_terms, which the automatic ninterp "
+            f"check needs (instrument.md, 'Choosing ninterp')."
+        )
+
+    def _refresh_exposure_state(self):
+        """Recompute whatever a child precomputed from ``self.ninterp``
+        (node observer positions, node tables, the recorded groups), after
+        the node counts change.  The base precomputes nothing."""
+
+    @contextlib.contextmanager
+    def _ninterp_override(self, ninterp):
+        """Build with per-file node counts ``ninterp`` for the duration:
+        ``self.ninterp`` is replaced (every count treated as settled, so a
+        per-row description takes it too) and the child's precomputed node
+        state refreshed, then both are restored."""
+        saved = (list(self.ninterp), list(self._ninterp_chosen))
+        self.ninterp = [int(k) for k in ninterp]
+        self._ninterp_chosen = [True] * len(self.ninterp)
+        self._refresh_exposure_state()
+        try:
+            yield
+        finally:
+            self.ninterp, self._ninterp_chosen = saved
+            self._refresh_exposure_state()
+
+    def exposure_dchi2(self, system, model, point, trials):
+        """Each trial's per-file smearing error as a Delta chi2.
+
+        ``trials`` -- a list of ``{file: n}``; every other file is held at
+        one node in that trial (and contributes 0).  For each trial the
+        model at the data is built at those counts and at
+        ``exposure.REFERENCE_FACTOR`` times them (the finer reference),
+        both through the child's own builder (``_exposure_check_terms``),
+        compiled together against the model's value variables and
+        evaluated at ``point`` (raw, as ``System.get_raw_start``):
+        ``dchi2[f] = sum over file f's entries of ((mu_n - mu_ref) /
+        sigma)^2``, sigma at ``point``'s own err_scale / jitter.  Returns
+        one ``{file: dchi2}`` per trial.  One compile per call.
+        """
+        n_files = len(self.names)
+        pairs = []
+        for trial in trials:
+            vec = np.ones(n_files, dtype=int)
+            ref = np.ones(n_files, dtype=int)
+            for f, k in trial.items():
+                vec[f] = int(k)
+                ref[f] = exposure_rules.REFERENCE_FACTOR * int(k)
+            with self._ninterp_override(vec):
+                terms_n = self._exposure_check_terms(system)
+            with self._ninterp_override(ref):
+                terms_r = self._exposure_check_terms(system)
+            pairs.append((terms_n, terms_r))
+        totals = self._pairs_dchi2(model, point, pairs)
+        return [
+            {f: float(total[f]) for f in trial}
+            for trial, total in zip(trials, totals)
+        ]
+
+    def _pairs_dchi2(self, model, point, pairs):
+        """Per-file ``sum ((mu_a - mu_b) / sigma)^2`` for each pair of
+        ``_exposure_check_terms`` outputs, compiled together (one compile)
+        against the model's value variables and evaluated at ``point``.
+        Returns one ``(n_files,)`` array per pair."""
+        n_files = len(self.names)
+        outputs, layout = [], []
+        for terms_a, terms_b in pairs:
+            if len(terms_a) != len(terms_b):
+                raise RuntimeError(
+                    f"{type(self).__name__}._exposure_check_terms returned "
+                    f"{len(terms_a)} entries for one exposure description "
+                    f"and {len(terms_b)} for another."
+                )
+            entries = []
+            for (files, mu_a, sigma), (_, mu_b, _) in zip(terms_a, terms_b):
+                entries.append(np.asarray(files, dtype=int))
+                outputs.append(pt.sqr((mu_a - mu_b) / sigma))
+            layout.append(entries)
+        outputs = model.replace_rvs_by_values(outputs)
+        fn = model.compile_fn(
+            outputs,
+            inputs=model.value_vars,
+            point_fn=True,
+            on_unused_input="ignore",
+        )
+        values = iter(fn(point))
+        result = []
+        for entries in layout:
+            total = np.zeros(n_files)
+            for files in entries:
+                z = np.asarray(next(values), dtype=float).reshape(-1)
+                if files.shape != z.shape:
+                    raise RuntimeError(
+                        f"{type(self).__name__}._exposure_check_terms: "
+                        f"{z.size} model entries but {files.size} file "
+                        f"indices."
+                    )
+                total += np.bincount(files, weights=z, minlength=n_files)
+            result.append(total)
+        return result
+
+    def check_exposure(self, system, model, point, where):
+        """Check (and, where allowed, set) every exposure file's node count
+        at ``point``; ``where`` is "start", "polished" or "median".
+
+        - An AUTOMATIC file (``exptime_s`` or a per-row description, no
+          ``ninterp``) gets the smallest n meeting
+          ``exposure.AUTO_DCHI2`` at the START (capped at
+          ``AUTO_NINTERP_CAP``, with a warning naming the file); after the
+          POLISH it is RAISED to the smallest passing n when its count no
+          longer passes (never lowered); at the MEDIAN only warned about.
+        - A USER ``ninterp`` is never changed: it is warned about when too
+          coarse (its Delta chi2, the threshold, the n that would pass) and
+          when too fine (at least ``FINE_WARN_FACTOR`` times the smallest
+          passing n; the runtime factor n_user / n_needed).
+
+        Returns True when a count changed after the start, i.e. the model
+        must be rebuilt to use it.
+        """
+        if not self.supports_exposure:
+            return False
+        described = [
+            i for i in range(len(self.names)) if self.exposure_described[i]
+        ]
+        if not described:
+            return False
+        # check_exposure: false -- a ninterp the USER stated is not checked
+        # at all: no compile, no warning; said once, at the start.  The key
+        # is accepted only on a stated ninterp, so an automatic count is
+        # always chosen.
+        if where == "start":
+            for i in described:
+                if not self.exposure_checks_on[i]:
+                    logger.debug(
+                        f"{self.log_tag(i)} check_exposure: "
+                        f"false -- ninterp: {self.ninterp[i]} is not checked "
+                        f"against the smearing tolerance."
+                    )
+        files = [i for i in described if self.exposure_checks_on[i]]
+        cap = exposure_rules.AUTO_NINTERP_CAP
+        thr = exposure_rules.AUTO_DCHI2
+        at = {
+            "start": "the start",
+            "polished": "the polished start",
+            "median": "the posterior median",
+        }[where]
+
+        def evaluate(trial):
+            return self.exposure_dchi2(system, model, point, [trial])[0]
+
+        choose = [
+            i
+            for i in files
+            if self.ninterp_auto[i] and not self._ninterp_chosen[i]
+        ]
+        if where != "start" and choose:
+            raise RuntimeError(
+                f"[{self.prefix}] automatic ninterp of "
+                f"{[self.names[i] for i in choose]} checked at {at} before "
+                f"it was chosen at the build start."
+            )
+        settled = [i for i in files if i not in choose]
+        now = (
+            evaluate({i: self.ninterp[i] for i in settled}) if settled else {}
+        )
+        lo, hi = {}, {}
+        for i in choose:
+            lo[i] = 0
+        for i in settled:
+            n_i = int(self.ninterp[i])
+            ok = np.isfinite(now[i]) and now[i] < thr
+            if self.ninterp_auto[i]:
+                # A count restored from a trace is the sampled model's: the
+                # build start never revises it.
+                if not ok and where != "start":
+                    lo[i] = n_i
+            elif not ok:
+                lo[i] = n_i
+            elif n_i >= exposure_rules.FINE_WARN_FACTOR:
+                lo[i], hi[i] = 0, n_i
+        found = (
+            exposure_rules.smallest_ninterp(evaluate, lo, hi, cap)
+            if lo
+            else {}
+        )
+
+        changed = False
+        report = {}
+        for i in files:
+            label = self.log_tag(i)
+            n_i = int(self.ninterp[i])
+            if i in found:
+                n_new, d_new, capped, n_need = found[i]
+            else:
+                n_new, d_new, capped, n_need = n_i, now[i], False, n_i
+            need_text = (
+                f"it would need ~{n_need} (ESTIMATED by extrapolating the "
+                f"convergence of the largest counts evaluated; never built)"
+                if n_need is not None
+                else "its error does not converge with n, so no count can "
+                "be estimated"
+            )
+            if self.ninterp_auto[i]:
+                old = n_i
+                if where == "start" or (where == "polished" and i in found):
+                    self.ninterp[i] = int(min(n_new, cap) if capped else n_new)
+                    self._ninterp_chosen[i] = True
+                if capped:
+                    logger.warning(
+                        f"{label} automatic ninterp: even {n_new} sub-exposure "
+                        f"nodes leave a smearing error of Delta chi2 = "
+                        f"{d_new:.3g} at {at} (threshold {thr}); "
+                        f"{need_text}. Using the cap, {cap}. Set ninterp: "
+                        f"to choose a count yourself."
+                    )
+                elif where == "start":
+                    logger.debug(
+                        f"{label} exptime_s {self.exptime_s[i]:g} s: "
+                        f"automatic ninterp = {n_new} "
+                        + ("" if i in choose else "(restored from the trace; ")
+                        + ("(" if i in choose else "")
+                        + f"smearing error Delta chi2 = {d_new:.3g} at {at})."
+                    )
+                elif where == "polished" and i in found:
+                    logger.debug(
+                        f"{label} automatic ninterp raised from {old} to "
+                        f"{n_new} at {at} (Delta chi2 {now[i]:.3g} with "
+                        f"{old}, {d_new:.3g} with {n_new}; threshold {thr}); "
+                        f"the model is rebuilt before sampling."
+                    )
+                elif where == "median" and i in found:
+                    logger.warning(
+                        f"{label} automatic ninterp = {old} leaves a smearing "
+                        f"error of Delta chi2 = {now[i]:.3g} at {at} "
+                        f"(threshold {thr}); {n_new} would meet it. Set "
+                        f"ninterp: {n_new} and refit."
+                    )
+                changed |= where == "polished" and self.ninterp[i] != old
+                report[i] = (label, int(self.ninterp[i]), d_new)
+                continue
+            # A user's ninterp: warned about, never changed.
+            report[i] = (label, n_i, now[i])
+            if i not in found:
+                continue
+            if n_new > n_i or capped:
+                need = (
+                    f"no count up to {max(cap, n_i)} meets it: {need_text}"
+                    if capped
+                    else f"ninterp: {n_new} would meet it"
+                )
+                logger.warning(
+                    f"{label} ninterp: {n_i} is too coarse at {at}: its "
+                    f"smearing error is Delta chi2 = {now[i]:.3g} (threshold "
+                    f"{thr}); {need}. Your value is kept."
+                )
+            elif n_i >= exposure_rules.FINE_WARN_FACTOR * n_new:
+                logger.warning(
+                    f"{label} ninterp: {n_i} is finer than needed at {at}: "
+                    f"ninterp: {n_new} already meets the threshold (Delta "
+                    f"chi2 = {d_new:.3g} < {thr}) at ~{n_i / n_new:.1f}x "
+                    f"less smearing cost. Your value is kept."
+                )
+        self.exposure_report = report
+        if where == "start" or changed:
+            self._refresh_exposure_state()
+        return changed
+
+    def prepare_likelihood(self, model, system):
+        """Stage 6b (``System.build_model``, after every parameter exists
+        and before any likelihood): the node-count check at the build
+        start, once per System -- a rebuild keeps the counts it has."""
+        super().prepare_likelihood(model, system)
+        if not self.supports_exposure or self._exposure_checked:
+            return
+        self._exposure_checked = True
+        if any(self.exposure_described):
+            self.check_exposure(
+                system, model, system.get_raw_start(model), "start"
+            )
+
+    def checks_at_point(self):
+        return bool(self.supports_exposure and any(self.exposure_described))
+
+    def check_at_point(self, model, system, point, where):
+        """``Component.check_at_point``: the node-count check after the
+        polish (may raise an automatic count; True = rebuild) and at the
+        posterior median (warn only)."""
+        changed = super().check_at_point(model, system, point, where)
+        if self.supports_exposure and any(self.exposure_described):
+            changed |= self.check_exposure(system, model, point, where)
+        return changed
+
+    def build_choices(self):
+        """``Component.build_choices``: the settled automatic node counts,
+        ``{"ninterp": {file name: n}}``, stamped on the trace so a reuse
+        builds the model it sampled."""
+        out = super().build_choices()
+        if self.supports_exposure:
+            chosen = {
+                str(self.names[i]): int(self.ninterp[i])
+                for i in range(len(self.names))
+                if self.ninterp_auto[i] and self._ninterp_chosen[i]
+            }
+            if chosen:
+                out["ninterp"] = chosen
+        return out
+
+    def restore_build_choices(self, choices):
+        """Apply ``build_choices`` read back from a trace, BEFORE the build:
+        those counts are settled and the start check keeps them."""
+        super().restore_build_choices(choices)
+        counts = dict(choices.get("ninterp", {}))
+        if not counts:
+            return
+        names = [str(n) for n in self.names]
+        for name, n in counts.items():
+            if name not in names:
+                raise ValueError(
+                    f"[{self.prefix}] the trace records an automatic ninterp "
+                    f"for file {name!r}, which this config does not have."
+                )
+            i = names.index(name)
+            if not self.ninterp_auto[i]:
+                raise ValueError(
+                    f"[{self.prefix}[{name}]] the trace records an automatic "
+                    f"ninterp, but this config states ninterp: or no "
+                    f"exposure for the file."
+                )
+            self.ninterp[i] = int(n)
+            self._ninterp_chosen[i] = True
+        self._refresh_exposure_state()
+
+    # -- the per-row exposure description (reads_exposure_rows) ---------
+    def _read_data_with_exposure(self, i, roles, detrend=False, **kw):
+        """``_read_data`` plus file ``i``'s per-row exposure columns
+        (``EXPOSURE_ROLES`` named in its ``columns:``): ``(df, moments,
+        disk_rows)``, the exposure columns split off ``df`` (they are not
+        detrend columns) into ``moments`` (role -> (N,) seconds) and
+        ``disk_rows`` the on-disk row of each returned row (the
+        ``exposure_meter:`` key, and error messages).  ``roles`` and ``kw``
+        are ``_read_data``'s."""
+        spec = self.column_specs[i] or {}
+        extra = tuple(
+            r for r in self.EXPOSURE_ROLES + self.ROW_ROLES if r in spec
+        )
+        read_roles = tuple(roles) + extra
+        df, disk_rows = self._read_data(
+            i, roles=read_roles, detrend=detrend, row_index=True, **kw
+        )
+        # The meter matches its bins against the time column (and the
+        # channel column) as written, selected with these same roles
+        # (_read_exposure_meter).
+        self._exposure_read_roles[i] = (read_roles, detrend)
+        moments, row_columns = {}, {}
+        for k, role in enumerate(extra):
+            vals = df.pop(len(roles) + k).values.astype(float)
+            if role in self.EXPOSURE_ROLES:
+                moments[role] = vals
+            else:
+                row_columns[role] = vals
+        for role, vals in row_columns.items():
+            if not np.all(np.isfinite(vals)):
+                raise ValueError(
+                    f"[{self.prefix}.{self.names[i]}] {role} column: must be "
+                    f"finite; data rows "
+                    f"{sorted(int(r) for r in disk_rows[~np.isfinite(vals)])}"
+                    f" are not."
+                )
+        self.row_columns[i] = row_columns
+        df.columns = range(df.shape[1])
+        return df, moments, disk_rows
+
+    def exposure_node_table(
+        self,
+        i,
+        t,
+        moments,
+        disk_rows,
+        observer_time=None,
+        ninterp=None,
+        quiet=False,
+    ):
+        """File ``i``'s sub-exposure quadrature as a RAGGED node table,
+        ``(row, t_node, w)``: one entry per node -- the file-local row
+        (index into ``t``) it averages into, its time (``t``'s time system)
+        and its weight (each row's summing to 1).  instrument.md,
+        "Exposure smearing"; rvinstrument.md, "The exposure average".
+
+        Per row, the most complete description it has wins:
+
+        1. its ``exposure_meter:`` bins -> the n-node Gauss rule of the
+           meter's photon distribution, each bin a uniform box
+           (``exposure.weighted_exposure_rule``; exact to degree 2n - 1).
+           A row with a ``channel`` reads its exposure's bins FOR THAT
+           CHANNEL where the meter has them, else the exposure's
+           achromatic bins (``_read_exposure_meter``);
+        2. its ``exptime_s`` COLUMN -> n-node Gauss-Legendre over
+           ``[t - exptime/2, t + exptime/2]``, uniform flux;
+        3. the file's ``exptime_s:`` KEY -> ``exposure_nodes(i)`` (this
+           child's rule, the file's ``ninterp``);
+        4. nothing -> one node at the tag.
+
+        n for rules 1 and 2 is the file's ``ninterp:`` when stated, else
+        ``exposure.DEFAULT_ROW_NODES`` (3): a per-row description is written
+        to be used, and three Gauss nodes converge a smooth hour-long
+        exposure.  ``ninterp`` (optional) replaces the node count for this
+        call only, as for ``smear``.  ``observer_time`` is ``_read_data``'s,
+        so the meter's times convert exactly as the data's did.  ``quiet``
+        drops the two data warnings (bare rows, a meter's mean-time offset)
+        on a REBUILD of a table load already warned about.
+        """
+        where = f"[{self.prefix}.{self.names[i]}]"
+        t = np.asarray(t, dtype=float)
+        stated = (
+            ninterp is not None
+            or self.ninterp_stated[i]
+            or self._ninterp_chosen[i]
+        )
+        n = int(ninterp if ninterp is not None else self.ninterp[i])
+        n_rows = n if stated else exposure_rules.DEFAULT_ROW_NODES
+        N = t.size
+        for role, vals in moments.items():
+            ok = np.isfinite(vals) & (vals > 0.0)
+            if not ok.all():
+                raise ValueError(
+                    f"{where} {role} column: must be positive (s); data "
+                    f"rows {sorted(int(r) for r in disk_rows[~ok])} are not "
+                    f"({vals[~ok][:5].tolist()})."
+                )
+        meter = self._read_exposure_meter(i, disk_rows, observer_time)
+        x_u, w_u = exposure_rules.gauss_legendre_rule(n_rows)
+        x_f, w_f = self.exposure_nodes(i, ninterp)
+        rows, ts, ws = [], [], []
+        bare, worst = [], 0.0
+        for j in range(N):
+            if j in meter:
+                t_k, w_k = exposure_rules.weighted_exposure_rule(
+                    *meter[j], n_rows
+                )
+                # The meter's photon-weighted mean time IS the flux-weighted
+                # midpoint the file's time column claims to be.
+                worst = max(worst, abs(float(np.sum(w_k * t_k)) - t[j]))
+            elif "exptime_s" in moments:
+                t_k = t[j] + x_u * (
+                    moments["exptime_s"][j] / exposure_rules.SECONDS_PER_DAY
+                )
+                w_k = w_u
+            elif x_f.size > 1:
+                t_k = t[j] + x_f
+                w_k = w_f
+            else:
+                t_k, w_k = np.array([t[j]]), np.array([1.0])
+                if meter:
+                    bare.append(int(disk_rows[j]))
+            rows.append(np.full(t_k.size, j, dtype=int))
+            ts.append(t_k)
+            ws.append(w_k)
+        if bare and not quiet:
+            logger.warning(
+                "%s exposure_meter has no bins for %d data row(s) (%s) and "
+                "they have no exposure columns, so those exposures are "
+                "modeled at their midpoints.  Add their bins to the meter "
+                "file, or an exptime_s column.",
+                self.log_tag(i),
+                len(bare),
+                ", ".join(str(r) for r in bare[:10])
+                + (", ..." if len(bare) > 10 else ""),
+            )
+        if worst * exposure_rules.SECONDS_PER_DAY > 1.0 and not quiet:
+            logger.debug(
+                "%s exposure_meter: an exposure's photon-weighted mean time "
+                "differs from its time-column tag by up to %.1f s; the model "
+                "uses the meter (the tag only places the plotted point).",
+                self.log_tag(i),
+                worst * exposure_rules.SECONDS_PER_DAY,
+            )
+        return np.concatenate(rows), np.concatenate(ts), np.concatenate(ws)
+
+    @staticmethod
+    def _parse_exposure_meter(path, where):
+        """The ``exposure_meter:`` file's bins: ``(t_mid, t, dt, counts,
+        channel, chromatic)``, one entry per bin.  A line is four fields
+        (``t_mid t dt counts``: an ACHROMATIC bin, the white-light record)
+        or five (the same plus ``channel``: that channel's record);
+        ``chromatic`` marks the five-field bins, and ``channel`` is 0 on
+        the others (never read there).  ``#`` starts a comment.  Any other
+        field count, a non-numeric field or a non-finite channel RAISES
+        naming the line."""
+        try:
+            with open(path) as fh:
+                lines = fh.read().splitlines()
+        except OSError as e:
+            raise ValueError(f"{where} could not be read: {e}") from e
+        rows, chans, chromatic = [], [], []
+        for k, line in enumerate(lines, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) not in (4, 5):
+                raise ValueError(
+                    f"{where} line {k}: {len(fields)} fields; a bin is four "
+                    f"(t_mid, t, dt[s], counts) or five (the same plus its "
+                    f"channel)."
+                )
+            try:
+                vals = [float(x) for x in fields]
+            except ValueError as e:
+                raise ValueError(
+                    f"{where} line {k} is not numeric: {e}"
+                ) from e
+            if len(vals) == 5 and not np.isfinite(vals[4]):
+                raise ValueError(
+                    f"{where} line {k}: channel {fields[4]!r} must be a "
+                    f"finite number (write a white-light bin as four "
+                    f"fields, without a channel)."
+                )
+            rows.append(vals[:4])
+            chans.append(vals[4] if len(vals) == 5 else 0.0)
+            chromatic.append(len(vals) == 5)
+        if not rows:
+            raise ValueError(
+                f"{where} must have four columns (t_mid, t, dt[s], counts; "
+                f"optionally a fifth, channel) and at least one row."
+            )
+        t_mid, t, dt, counts = np.array(rows, dtype=float).T
+        return (
+            t_mid,
+            t,
+            dt,
+            counts,
+            np.array(chans, dtype=float),
+            np.array(chromatic, dtype=bool),
+        )
+
+    def _read_exposure_meter(self, i, disk_rows, observer_time=None):
+        """File ``i``'s ``exposure_meter:`` file as ``{row: (t, counts)}``
+        keyed by the file-local (sorted, unmasked) row, each bin expanded
+        into its 3-node Gauss-Legendre sub-points (a bin is a uniform box
+        of photons: its moments through degree 5 are then exact), times
+        converted exactly as the data's (``observer_time`` as in
+        ``_read_data``).  ``{}`` without one.  A row with no record is
+        absent (``exposure_node_table`` then takes the next description).
+
+        The file (long format; rvinstrument.md, docs/raw_redshift_data.md):
+        whitespace columns ``t_mid t dt counts [channel]``, ``#`` comments.
+        ``t_mid`` is the exposure's midpoint EXACTLY as the data file's
+        time column writes it, which is how a bin finds its exposure
+        (within ``METER_MATCH_TOL_D``; no match RAISES, and so do two
+        different tags -- or, in a file without a ``channel`` column, two
+        rows: such a file has one row per exposure; a bin of a masked
+        exposure is ignored); ``t`` the bin center in the data file's own
+        time system, ``dt`` its width (s), ``counts`` the photons (or
+        anything proportional) in it.
+
+        Per-order rows (rvinstrument.md, "Per-order rows"): the data file's
+        ``channel`` column names, per row, the meter channel whose record
+        describes its photons, and a five-field bin belongs to that
+        channel's record.  Each row of an exposure reads its own channel's
+        bins where the meter has them, else the exposure's four-field
+        (achromatic) bins, else nothing here.  A five-field bin in a file
+        without a ``channel`` column, or a meter channel no data row
+        names, RAISES (a typo would otherwise drop the record silently).
+        """
+        path = self.exposure_meters[i]
+        if path is None:
+            return {}
+        where = f"[{self.prefix}.{self.names[i]}] exposure_meter: {path!r}"
+        t_mid, t, dt, counts, chan, chromatic = self._parse_exposure_meter(
+            path, where
+        )
+        if not np.all(np.isfinite(dt) & (dt > 0.0)):
+            raise ValueError(f"{where}: dt (bin width, s) must be > 0.")
+        if not np.all(np.isfinite(counts) & (counts >= 0.0)):
+            raise ValueError(f"{where}: counts must be finite and >= 0.")
+        # The data file's tags (and channels) as written, every on-disk row
+        # (masked ones too, so a masked exposure's bins are recognized, not
+        # unmatched).
+        roles, detrend = self._exposure_read_roles[i]
+        table = self._select_columns(self._read_table(i), i, roles, detrend)
+        tags = table.iloc[:, 0].values.astype(float)
+        has_channel = "channel" in roles
+        disk_chan = (
+            table.iloc[:, roles.index("channel")].values.astype(float)
+            if has_channel
+            else None
+        )
+        if chromatic.any():
+            if not has_channel:
+                raise ValueError(
+                    f"{where}: has per-channel bins (a fifth column), but "
+                    f"the data file names no 'channel' column "
+                    f"(columns: {{..., channel: <k>}}); a row's channel is "
+                    f"what picks its record."
+                )
+            unknown = sorted(
+                set(np.unique(chan[chromatic]).tolist())
+                - set(disk_chan.tolist())
+            )
+            if unknown:
+                raise ValueError(
+                    f"{where}: channel(s) {unknown} name no row of the data "
+                    f"file's channel column; write each channel exactly as "
+                    f"the data file does."
+                )
+        local = {int(r): j for j, r in enumerate(disk_rows)}
+        out = {}
+        x3, w3 = exposure_rules.gauss_legendre_rule(3)
+        if observer_time is None:
+            t_conv = self._to_bjd_tdb(t, i)
+        else:
+            t_conv = self._to_observer_tdb(t, i, observer_time)
+        for m in np.unique(t_mid):
+            hit = np.nonzero(np.abs(tags - m) < self.METER_MATCH_TOL_D)[0]
+            # One exposure: one row, or (per-order rows) one tag.
+            n_found = np.unique(tags[hit]).size if has_channel else hit.size
+            if n_found != 1:
+                raise ValueError(
+                    f"{where}: t_mid {m!r} matches "
+                    + ("no" if n_found == 0 else f"{n_found}")
+                    + f" data-file time tags within "
+                    f"{self.METER_MATCH_TOL_D} d; write each exposure's "
+                    f"midpoint exactly as the data file does"
+                    + (
+                        "."
+                        if has_channel or n_found == 0
+                        else " (several rows of one exposure need a "
+                        "'channel' column)."
+                    )
+                )
+            rows_here = [int(r) for r in hit if int(r) in local]
+            if not rows_here:
+                continue  # a masked exposure
+            in_exp = t_mid == m
+            records = {}
+            keys = [None] + sorted(set(chan[in_exp & chromatic].tolist()))
+            for key in keys:
+                sel = in_exp & (
+                    ~chromatic if key is None else chromatic & (chan == key)
+                )
+                if not sel.any():
+                    continue
+                if not np.any(counts[sel] > 0.0):
+                    raise ValueError(
+                        f"{where}: exposure t_mid {m!r}"
+                        + ("" if key is None else f" channel {key!r}")
+                        + " has no counts."
+                    )
+                sub_t = (
+                    t_conv[sel][:, None]
+                    + x3[None, :]
+                    * dt[sel][:, None]
+                    / exposure_rules.SECONDS_PER_DAY
+                )
+                sub_c = counts[sel][:, None] * w3[None, :]
+                records[key] = (sub_t.ravel(), sub_c.ravel())
+            for r in rows_here:
+                own = float(disk_chan[r]) if has_channel else None
+                key = own if own in records else None
+                if key in records:
+                    out[local[r]] = records[key]
+        return out
+
+    @staticmethod
+    def shared_noise_logp(resid, sigma, group, s2):
+        """The Gaussian log-likelihood of ``resid`` (N,) whose covariance is
+        ``diag(sigma**2)`` plus ``s2[g]`` between every two rows of the same
+        exposure ``g`` (``group`` (N,), constant ints; ``s2`` (G,) constant
+        shared variances, >= 0): a common-mode offset per exposure, e.g. the
+        orders of one spectrum sharing a drift or calibration error
+        (rvinstrument.md, "Per-order rows").
+
+        Each exposure's covariance ``D + s2 1 1^T`` is rank-one past the
+        diagonal, so the matrix determinant lemma and Sherman-Morrison give
+        it in closed form, with segment sums over ``group`` (O(N), no
+        matrix, no branch): with ``a = sum r/d``, ``b = sum 1/d`` and
+        ``q = s2 b`` per exposure,
+
+            log L = -1/2 [sum r^2/d + sum log d + N log 2 pi]
+                    + 1/2 sum s2 a^2 / (1 + q) - 1/2 sum log(1 + q).
+
+        ``s2 = 0`` reduces each exposure to the diagonal Normal exactly.
+        """
+        d = pt.sqr(sigma)
+        n_groups = int(np.asarray(s2).size)
+        a = pt.inc_subtensor(pt.zeros(n_groups)[group], resid / d)
+        b = pt.inc_subtensor(pt.zeros(n_groups)[group], 1.0 / d)
+        q = s2 * b
+        n = int(np.asarray(group).size)
+        return (
+            -0.5
+            * (
+                pt.sum(pt.sqr(resid) / d)
+                + pt.sum(pt.log(d))
+                + n * np.log(2.0 * np.pi)
+            )
+            + 0.5 * pt.sum(s2 * pt.sqr(a) / (1.0 + q))
+            - 0.5 * pt.sum(pt.log1p(q))
+        )
+
+    @staticmethod
+    def node_mean(x, row, w, n_rows):
+        """The weighted mean over a RAGGED node table: ``x`` (M,) at the
+        nodes, ``row`` (M,) the row each averages into, ``w`` (M,) its
+        weight (each row's summing to 1) -> (n_rows,).  A segment sum by a
+        CONSTANT index (duplicates accumulate) -- the node-table form of
+        ``_node_mean``, for a model evaluated on every node at once."""
+        return pt.inc_subtensor(pt.zeros(n_rows)[row], w * x)
 
     def add_parameter(self, model, param_name, system, context_nodes=None):
         """Stage 6, plus the detrend coefficients' whitening scale.

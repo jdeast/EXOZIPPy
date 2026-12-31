@@ -11,7 +11,6 @@ ephemerides/get_ephemeris.py to generate new ones from JPL Horizons).
 import contextlib
 import logging
 import os
-import warnings
 import zlib
 from functools import lru_cache
 
@@ -58,7 +57,7 @@ def use_ephemeris(name=DEFAULT_EPHEMERIS):
     except Exception as exc:
         if name == DEFAULT_EPHEMERIS:
             raise
-        warnings.warn(
+        logger.warning(
             f"could not load solar-system ephemeris {name!r} ({exc}); "
             f"falling back to {DEFAULT_EPHEMERIS!r} "
             f"(~3.5e-8 AU on the Earth's barycentric position)"
@@ -332,8 +331,8 @@ def observer_position_at_reception(
     2e-5 theta_E on a pi_E = 0.2 microlensing event).  Below any current
     dataset, and in the direction a Gaia-era nearby-star fit would notice.
     VBMicrolensing's ComputeParallax does exactly this iteration for its
-    HJD input (``t_in_HJD``), which is the check ``tests/test_ephemeris_
-    reception_instant.py`` runs against.
+    BJD_TDB input (``t_in_BJD``, VBMicrolensing >= 5.7), which is the check
+    ``tests/test_ephemeris_reception_instant.py`` runs against.
     """
     jd = reception_instant(
         bjd_tdb,

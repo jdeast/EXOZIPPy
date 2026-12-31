@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path as Path_
 
 import numpy as np
 import pymc as pm
@@ -11,7 +12,7 @@ from exozippy.components.parameterization import (
     mode_manifest,
     pin_unselected,
 )
-from exozippy.config import user_entry
+from exozippy.config import PRECEDENCE_DERIVED_USER, user_entry
 from exozippy.constants import (
     KEPLER_CONST,
     MSUN_TO_MEARTH,
@@ -20,7 +21,8 @@ from exozippy.constants import (
 )
 from exozippy.outputs.prose import get_collector, join_names
 from exozippy.outputs.texutils import latex_escape
-from exozippy.potentials import soft_lower_bound
+from exozippy.potentials import soft_lower_bound, soft_upper_bound
+from exozippy.reporting import caption_phrase as reporting_phrase
 
 from ..orbit.bodies import (
     REMOVED_PLANET_KEYS,
@@ -32,6 +34,7 @@ from ..orbit.orbit import (
     amplitude_constrained_orbits,
     inclination_constrained_orbits,
 )
+from . import epochs as epoch_offsets
 from . import physics
 
 
@@ -124,6 +127,22 @@ def parse_mass_flags(entry, where):
     return flags
 
 
+# The radius coordinate (#624): one boolean, tri-state like the mass flags.
+# Unset -> the topology default (Planet._resolve_radius_parameterization),
+# true -> sample p = R_P/R_* and derive R_P, false -> sample R_P.
+RADIUS_FLAG = "fitp"
+
+
+def parse_radius_flag(entry, where):
+    """``True | False | None`` for one planet entry's ``fitp:`` key."""
+    raw = (entry or {}).get(RADIUS_FLAG)
+    if raw is not None and not isinstance(raw, bool):
+        raise ValueError(
+            f"[{where}] '{RADIUS_FLAG}:' must be true or false, got {raw!r}."
+        )
+    return raw
+
+
 def lens_companion_samples_log_q(entry, where):
     """Does a microlensing lens-companion planet sample log_q?
 
@@ -166,9 +185,50 @@ class Planet(Component):
         },
     }
 
+    # The two radius coordinates (#624), the same table machinery.  `radius`
+    # samples R_P (and adds the -log R_* Jacobian that makes the prior uniform
+    # in p, _add_radius_prior); `ratio` samples p = R_P/R_* -- what a transit
+    # depth measures -- and derives R_P = p R_*.  In a transit + SED +
+    # isochrone fit R_P and R_* are correlated at r ~ 0.999 in the R_P
+    # coordinate (the transit fixes their ratio, the SED fixes R_*), which
+    # forces NUTS into tiny steps; in (p, R_*) the two are nearly
+    # independent.  Same prior in both, uniform in (p, R_*): the logit
+    # transform of a sampled p is already uniform in p, so `ratio` needs no
+    # Jacobian.  p is reported in every mode, and so is R_P (force_node puts
+    # the derived radius in the trace).
+    RADIUS_MODE_TABLE = {
+        "radius": {"radius": None, "p": "default"},
+        "ratio": {
+            "radius": {"expr_key": "from_p", "force_node": True},
+            "p": None,
+        },
+    }
+    # Hard (logit) bounds on a SAMPLED p.  The upper end is generous on
+    # purpose -- a brown dwarf transiting a white dwarf has p ~ 10 -- and
+    # costs nothing: near the lower wall the logit is a log, and the startup
+    # probe measures the scale wherever the start is.  R_P's own lower/upper
+    # stay, as soft barriers on the derived radius.
+    RATIO_BOUNDS = (0.000001, 100.0)
+    # The readers of a radius that MEASURE p from data (radius_consumers
+    # labels).  Where one of them reads a planet's radius, p is the default
+    # coordinate.  Chen and a user prior on R_P are statements about R_P, so
+    # they leave the radius coordinate in place.
+    RATIO_DATA_READERS = ("transit", "rm", "dopptom")
+
+    # The fixed basis each per-epoch offset vector is built from (offsets =
+    # basis @ coeff), a config fact injected by add_parameter, not a
+    # parameter of any component (components/planet/ttv.md).
+    context_dep_names = frozenset(
+        {f"_{kind}_basis" for kind in epoch_offsets.KINDS}
+    )
+
     def __init__(self, config, config_manager):
         super().__init__(config, config_manager)
         self.label = "Planet Parameters"
+        self.radius_flags = [
+            parse_radius_flag(c, f"{self.prefix}.{nm}")
+            for c, nm in zip(self.config, self.names)
+        ]
         # The mass-coordinate booleans, validated at the config boundary (a
         # retired 'mass_parameterization:' raises here, with its migration).
         self.mass_flags = [
@@ -198,6 +258,15 @@ class Planet(Component):
         self.min_hill_separation = [
             float(c.get("min_hill_separation", 1.0)) for c in self.config
         ]
+        # Per-epoch transit offsets (review 8.5.1, components/planet/ttv.md):
+        # per planet, {kind: (on, epochs or None)} for ttv / tiv / tdeltav.
+        self.epoch_flags = [
+            epoch_offsets.parse_flags(c, f"{self.prefix}.{nm}")
+            for c, nm in zip(self.config, self.names)
+        ]
+        # {kind: EpochOffsets}, filled at stage 3 for the kinds some planet
+        # carries (_register_epoch_offsets).
+        self.epoch_offsets = {}
 
     @property
     def prefix(self):
@@ -302,6 +371,24 @@ class Planet(Component):
                 ),
             },
             {
+                "key": RADIUS_FLAG,
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Sample the radius ratio p = R_P/R_* and derive "
+                    "R_P = p R_*, instead of sampling R_P. Same prior "
+                    "either way (uniform in p and R_*), so the posterior "
+                    "is unchanged; what changes is the geometry the "
+                    "sampler sees -- a transit measures p and the SED or "
+                    "isochrones measure R_*, so R_P and R_* are nearly "
+                    "perfectly correlated in the R_P coordinate. Default: "
+                    "on when a transit, RM or Doppler-tomography data set "
+                    "reads the planet's radius and planet.radius is not "
+                    "pinned (sigma: 0); off otherwise. Needs an orbit."
+                ),
+            },
+            {
                 "key": "fitmsini",
                 "kind": "option",
                 "accepts": [True, False],
@@ -321,7 +408,66 @@ class Planet(Component):
                     "fitvcve. At most one of fitlogq/fitmsini may be true."
                 ),
             },
-        ]
+        ] + cls._epoch_offset_schema()
+
+    @staticmethod
+    def _epoch_offset_schema():
+        """The six per-epoch transit-offset keys (components/planet/ttv.md)."""
+        docs = {
+            "ttv": "a transit timing variation: an additive shift (days) of "
+            "this planet's time within the epoch's window, which moves that "
+            "epoch's transit, occultation and phase curve together",
+            "tiv": "a transit inclination variation: an additive offset in "
+            "COS i (not degrees of i) on top of whatever inclination "
+            "coordinate the orbit samples",
+            "tdeltav": "a transit depth variation: an additive offset in "
+            "DEPTH, p_n = sqrt(p^2 + ddelta_n)",
+        }
+        out = []
+        for kind in epoch_offsets.KINDS:
+            out.append(
+                {
+                    "key": kind,
+                    "kind": "option",
+                    "accepts": [True, False],
+                    "required": False,
+                    "doc": (
+                        f"Fit {docs[kind]}, one per observed transit EPOCH "
+                        f"(not per file), each written "
+                        f"planet.<name>.{kind}_<epoch> with the epoch "
+                        f"relative to the start tc ({kind}_12, {kind}_m3 for "
+                        f"-3).  Only epochs with in-transit data get one.  "
+                        f"When every observed epoch carries it, the "
+                        f"degenerate combinations are removed ("
+                        + (
+                            "zero mean and zero slope in epoch, so tc and the "
+                            "period are the best-fit linear ephemeris; needs "
+                            ">= 3 transits"
+                            if kind == "ttv"
+                            else "zero mean; needs >= 2 transits"
+                        )
+                        + f").  Default False.  Per-epoch results are "
+                        f"written to <prefix>_epochs.csv/.tex."
+                    ),
+                }
+            )
+            out.append(
+                {
+                    "key": f"{kind}_epochs",
+                    "kind": "option",
+                    "accepts": None,
+                    "required": False,
+                    "doc": (
+                        f"Restrict {kind} to these epochs (a list of "
+                        f"integers, relative to the start tc).  Needs "
+                        f"{kind}: true.  The observed epochs left out anchor "
+                        f"the planet-level value, so nothing is projected "
+                        f"out.  An epoch with no in-transit data is skipped "
+                        f"with a warning."
+                    ),
+                }
+            )
+        return out
 
     def build_maps(self):
         """Stage 2: the planet -> host star and planet -> orbit index maps.
@@ -595,15 +741,18 @@ class Planet(Component):
             len(set(self.fitbeam)) > 1
             or len(set(self.beam_constrains_mass)) > 1
         ):
+            resolved = (
+                "derived from K"
+                if any_beam_constrains_mass
+                else "free-fit"
+                if any_fitbeam
+                else "pinned at 0"
+            )
             logger.warning(
-                f"[{self.prefix}] fitbeam/beam_constrains_mass differ "
-                f"across planets (fitbeam={self.fitbeam}, "
-                f"beam_constrains_mass={self.beam_constrains_mass}); beam "
-                f"is a whole-component mode, not per-planet (see the "
-                f"comment above), so the resolved mode applies to every "
-                f"planet -- derived-from-K if any planet set "
-                f"beam_constrains_mass, else free-fit if any set "
-                f"fitbeam, else pinned at 0."
+                f"{self.log_tag()} fitbeam/beam_constrains_mass differ "
+                f"across planets, but beam is one whole-component mode, so "
+                f"every planet's beam is {resolved}.  Set the same "
+                f"fitbeam/beam_constrains_mass on every planet."
             )
         if any_beam_constrains_mass:
             self.manifest["beam"] = "default"
@@ -634,6 +783,234 @@ class Planet(Component):
             self._push_rv_mass_hints(system, k_ms_guess)
 
         self._resolve_chen(system)
+        # After _resolve_chen: the relation is one of the radius's readers,
+        # and both of these ask radius_consumers.
+        self._resolve_radius_parameterization(system, has_orbit)
+        self._apply_radius_activity(system)
+        self._register_epoch_offsets(system, has_orbit)
+
+    # The planet-local parameters that read `radius` (planet/defaults.yaml):
+    # a user prior on any of them is a likelihood term in R_P.
+    RADIUS_READERS = ("radius", "p", "density", "logg")
+
+    def radius_consumers(self, system):
+        """Per planet: the readers of its radius in this topology.
+
+        THE readership predicate for `planet.radius` (review 2.8.17), the
+        planet's counterpart of ``Star.structure_consumers``: a list, one per
+        planet, of the labels of what reads it.  An empty list means nothing
+        in the likelihood does, and ``_apply_radius_activity`` makes that
+        planet's radius INACTIVE.
+
+        What counts is a term in the likelihood, not an expression that
+        merely mentions the radius: `density` and `logg` read it for every
+        planet always, and nothing reads them back.  The complete list, each
+        entry naming the code that reads it:
+
+        * **transit** -- every transit file models every planet's disc
+          through `p` (transit.py), so any transit block marks every planet.
+        * **rm** -- an rvinstrument ``rm:`` key: the Rossiter-McLaughlin
+          kernel reads `p` (rm.py ``compute_rm_rv``).  Every planet, the
+          conservative direction, as for transit.
+        * **dopptom** -- the Doppler-tomography model reads `p`
+          (dopptom.py).  Every planet.
+        * **chen** -- the Chen & Kipping (2017) potential is a Gaussian in
+          R_P (``_add_chen_potential``), on the planets ``_resolve_chen``
+          enabled.  On by default in an RV- or astrometry-only fit, which is
+          why every RV-only example keeps its radius.
+        * **orbit chord** -- an orbit sampling the transit chord derives its
+          cos i from `p` (orbit/defaults.yaml ``from_chord``), so its one
+          planet's radius is read.  Asked of the orbit through the
+          side-effect-free ``Orbit.chord_planets``, because stage 3 follows
+          the config key order and the orbit's may not have run.
+          (A `cosi` orbit REPORTS its chord from `p`, but without
+          ``fitchord`` that mode needs a transit block, which already marked
+          every planet.)
+        * **user prior** -- a ``mu``/``sigma``/``lower``/``upper`` on the
+          radius or on a planet-local quantity derived from it
+          (``RADIUS_READERS``), with ``sigma: 0`` a pin the inactive role
+          subsumes (``Component.user_constrained_elements``).
+
+        NOT a reader: the base prior (``_add_radius_prior``, uniform in
+        R_P/R_*).  It is the prior OF the radius, and applying it to a
+        dimension nothing else reads is exactly the dead, prior-only
+        dimension this predicate exists to remove.  Microlensing reads the
+        planet's MASS (through q), never its radius.
+        """
+        from ..rm import rm_enabled
+
+        out = [[] for _ in range(self.n_elements)]
+        everyone = []
+        if in_topology(system, "transit") is not None:
+            everyone.append("transit")
+        if rm_enabled(system):
+            everyone.append("rm")
+        if in_topology(system, "dopptom") is not None:
+            everyone.append("dopptom")
+        for labels in out:
+            labels.extend(everyone)
+
+        for i, on in enumerate(self.chen):
+            if on:
+                out[i].append("chen")
+
+        orbit = system.active_components.get("orbit")
+        if orbit is not None:
+            for i, o_name in orbit.chord_planets(system).items():
+                out[i].append(f"orbit {o_name} (fitchord)")
+
+        for param in self.RADIUS_READERS:
+            for i in self.user_constrained_elements(param):
+                out[i].append(f"user prior on {param}")
+        return out
+
+    def _resolve_radius_parameterization(self, system, has_orbit):
+        """Pick the sampled radius coordinate per planet (#624), stage 3.
+
+        Default `ratio` (sample p = R_P/R_*) where a data set that measures
+        p reads the planet's radius (``RATIO_DATA_READERS``), the planet has
+        Keplerian geometry, and the user did not pin planet.radius; `radius`
+        otherwise.  ``fitp:`` overrides: true selects `ratio` (and raises
+        where it cannot hold), false keeps R_P.
+
+        Rewrites the manifest's `radius` and `p` entries IN PLACE, so their
+        positions -- the build order -- are unchanged; graph.py orders the
+        derived radius after p by its deps.
+        """
+        readers = self.radius_consumers(system)
+        modes, reasons = [], []
+        for i, (flag, nm) in enumerate(zip(self.radius_flags, self.names)):
+            pinned = self._user_pinned_radius(i)
+            if flag:
+                if not has_orbit:
+                    raise ValueError(
+                        f"[{self.prefix}.{nm}] '{RADIUS_FLAG}: true' needs "
+                        "an orbit with Keplerian geometry: p = R_P/R_* is "
+                        "declared only there.  Add the orbit, or drop the "
+                        "key."
+                    )
+                if pinned:
+                    raise ValueError(
+                        f"[{self.prefix}.{nm}] '{RADIUS_FLAG}: true' with "
+                        f"{self.prefix}.{nm}.radius pinned (sigma: 0): in "
+                        "the p coordinate the radius is DERIVED (p R_*), so "
+                        "a pin on it cannot hold.  Pin "
+                        f"{self.prefix}.{nm}.p instead, or drop "
+                        f"'{RADIUS_FLAG}: true'."
+                    )
+                if not readers[i]:
+                    raise ValueError(
+                        f"[{self.prefix}.{nm}] '{RADIUS_FLAG}: true', but "
+                        "nothing in this topology reads the planet's radius "
+                        "(no transit, RM or Doppler-tomography data, no Chen "
+                        "relation, no prior on it), so it is not a parameter "
+                        f"of this fit.  Drop '{RADIUS_FLAG}: true'."
+                    )
+                modes.append("ratio")
+                reasons.append(f"{RADIUS_FLAG}: true")
+                continue
+            if flag is False:
+                modes.append("radius")
+                reasons.append(f"{RADIUS_FLAG}: false")
+                continue
+            measured = sorted(set(readers[i]) & set(self.RATIO_DATA_READERS))
+            if has_orbit and measured and not pinned:
+                modes.append("ratio")
+                reasons.append(f"{'/'.join(measured)} data measure p")
+            else:
+                modes.append("radius")
+                reasons.append(
+                    "planet.radius is pinned (sigma: 0)"
+                    if pinned
+                    else "no data set measures p"
+                )
+        self.radius_parameterizations = modes
+        if not has_orbit:
+            return
+        entries = mode_manifest(
+            modes,
+            self.RADIUS_MODE_TABLE,
+            n_elements=self.n_elements,
+            where=f"{self.prefix}.{RADIUS_FLAG}",
+        )
+        self.manifest["radius"] = entries["radius"]
+        self.manifest["p"] = self._ratio_bounds_override(entries["p"])
+        if "ratio" in modes:
+            detail = ", ".join(
+                f"'{nm}' -> {'R_P/R_*' if m == 'ratio' else 'R_P'} ({r})"
+                for nm, m, r in zip(self.names, modes, reasons)
+            )
+            logger.debug(
+                f"{self.log_tag()} radius coordinate per planet: {detail} "
+                f"(override per planet with '{RADIUS_FLAG}:')."
+            )
+
+    def _user_pinned_radius(self, index):
+        """Did the user pin planet `index`'s radius (sigma: 0)?
+
+        `_user_pinned_mass`'s rule for the radius coordinate: in the p
+        coordinate the radius is derived, where a pin cannot hold, so a pin
+        keeps the default on R_P.  Both surviving spellings (indexed and the
+        broadcast) are read.
+        """
+        up = self.config_manager.user_params
+        for key in (f"{self.prefix}.{index}.radius", f"{self.prefix}.radius"):
+            entry = user_entry(up, key)
+            if entry is not None and entry.get("sigma") == 0:
+                return True
+        return False
+
+    def _ratio_bounds_override(self, entry):
+        """Give the SAMPLED p elements their hard bounds, ``RATIO_BOUNDS``.
+
+        `_msini_bounds_override`'s pattern: p carries no lower/upper in
+        defaults.yaml, because a derived element with a numeric bound gets a
+        soft barrier and p is derived on every planet that samples R_P.  The
+        bounds go per element through the manifest "overrides" channel (NaN
+        leaves an element alone), so a user's own p bound still layers on
+        top.
+        """
+        sampled = np.array(
+            [m == "ratio" for m in self.radius_parameterizations], dtype=bool
+        )
+        if not sampled.any():
+            return entry
+        lower = np.where(sampled, self.RATIO_BOUNDS[0], np.nan)
+        upper = np.where(sampled, self.RATIO_BOUNDS[1], np.nan)
+        return merge_overrides(
+            entry, {"lower": lower.tolist(), "upper": upper.tolist()}
+        )
+
+    def _apply_radius_activity(self, system):
+        """Make `radius` INACTIVE on the planets nothing reads it for.
+
+        A microlensing planet (review 2.8.17) is the case: the lens reads its
+        mass through q, nothing reads its radius, and a free radius was one
+        sampled dimension refilling its prior plus R_P, rho_P and log g_P
+        table rows that were pure prior.  The treatment is
+        ``Star._apply_structure_activity``'s, and for the same reason the
+        radius stays DECLARED (wholly inactive) rather than dropped:
+        `density`, `logg` and -- with an orbit -- `p` name it in their deps,
+        and everything that derives from it (those three, then the transit
+        durations and probabilities through `p`) inherits the role through
+        ``Component._inherit_inactivity``.  Inactive means no raw
+        coordinate, no prior or potential, no table row, no trace report.
+        """
+        active = [bool(c) for c in self.radius_consumers(system)]
+        if all(active):
+            return
+        self.manifest["radius"] = merge_options(
+            self.manifest["radius"], mask=active
+        )
+        names = ", ".join(n for n, on in zip(self.names, active) if not on)
+        logger.debug(
+            f"{self.log_tag()} nothing in this topology reads the radius of "
+            f"{names}, so it is not a parameter of this fit: held at its "
+            f"resolved value, sampled by nothing and not reported (nor is "
+            f"anything derived from it).  A transit, RM or Doppler-tomography "
+            f"data set, the Chen & Kipping relation, 'fitchord: true' on its "
+            f"orbit or a params prior on the radius makes it free."
+        )
 
     # The keys that state a planet's mass, in any of its coordinates.  A user
     # value on one of them and RVInstrument's semi-amplitude estimate are two
@@ -703,8 +1080,8 @@ class Planet(Component):
                 )
                 continue
             if self.mass_parameterizations[i] == "log_q":
-                logger.info(
-                    f"[{self.prefix}.{nm}] the RV semi-amplitude estimate "
+                logger.debug(
+                    f"{self.log_tag(i)} the RV semi-amplitude estimate "
                     f"({k_ms:.4g} m/s) is not used as a start: this planet "
                     "samples log_q, whose default start would share the "
                     "correction with the orbit's cos i.  Seed planet.mass "
@@ -864,8 +1241,8 @@ class Planet(Component):
             for nm, m, r in zip(self.names, modes, reasons)
         )
         if any(m != "linear" for m in modes):
-            logger.info(
-                f"[{self.prefix}] mass coordinate per planet: {detail} "
+            logger.debug(
+                f"{self.log_tag()} mass coordinate per planet: {detail} "
                 "(override per planet with 'fitlogq:' / 'fitmsini:'; both "
                 "false samples the signed linear mass)."
             )
@@ -994,8 +1371,9 @@ class Planet(Component):
 
         for i in np.nonzero(self._mass_pin_on_log_q)[0]:
             name = self.names[i]
-            logger.info(
-                f"'{self.prefix}.{name}.mass' sigma: 0 -- planet '{name}' "
+            logger.debug(
+                f"{self.log_tag(i)} '{self.prefix}.{name}.mass' sigma: 0 -- "
+                f"planet '{name}' "
                 f"samples log_q = log10(m_p/m_host) and its host's logmass "
                 f"is pinned too, so the pin is applied to "
                 f"'{self.prefix}.{name}.log_q' (solved from the two masses). "
@@ -1193,8 +1571,8 @@ class Planet(Component):
                         if radius_side
                         else "radius from mass"
                     )
-                    logger.info(
-                        f"planet '{nm}': applying the Chen & Kipping (2017) "
+                    logger.debug(
+                        f"[{self.prefix} {nm}] applying the Chen & Kipping (2017) "
                         f"mass-radius relation to constrain the {constrained} "
                         f"(override with 'chen: false' on the planet)."
                     )
@@ -1254,6 +1632,7 @@ class Planet(Component):
         self._add_radius_prior(system)
         self._add_msini_jacobian(system, orbits)
         self._add_duration_prose(system, orbits)
+        self._add_epoch_offset_barriers(system, orbits)
         # The eccentricity barrier used to live here, on
         # orbits.ecc.value[self.orbit_map] -- i.e. on the node calc_ecc
         # clips at 0.9999, which gave it zero gradient over 21.5% of the
@@ -1271,8 +1650,9 @@ class Planet(Component):
 
         `Parameter.element_is_sampled` is the authoritative per-element
         answer (stage 6 wrote the mask): a user's `sigma: 0` pin and a hard
-        link (sigma 0 by construction) are excluded, and so would be a
-        derived element, though `planet.radius` has no expression today.
+        link (sigma 0 by construction) are excluded, and so is a planet that
+        samples p (`fitp`), whose radius is derived and whose logit p is
+        already uniform in p.
         """
         return [
             i
@@ -1325,6 +1705,7 @@ class Planet(Component):
         The property test (the implied prior on (p, R_*) is flat, and is off
         by exactly +log R_* without the term) is `tests/test_radius_prior.py`.
         """
+        self._add_ratio_prose(system)
         idx = self._radius_prior_indices()
         if not idx:
             return
@@ -1356,6 +1737,34 @@ class Planet(Component):
                 section="planetary",
                 key=f"{self.prefix}.radius_prior",
             )
+
+    def _add_ratio_prose(self, system):
+        """The modeling-draft sentence for the planets that sample p (#624).
+
+        No potential: a sampled p's logit transform is already uniform in
+        p, which is the base prior (`physics.radius_base_prior_logp`), so the
+        prior is the same one the radius coordinate reaches with its
+        Jacobian.
+        """
+        names = [
+            nm
+            for i, (nm, m) in enumerate(
+                zip(self.names, self.radius_parameterizations)
+            )
+            if m == "ratio" and self.p.element_is_sampled(i)
+        ]
+        collector = get_collector(system)
+        if not names or collector is None:
+            return
+        noun = "planet" if len(names) == 1 else "planets"
+        collector.add(
+            f"For {noun} "
+            + join_names(latex_escape(n) for n in names)
+            + r" we sampled $R_P/R_*$ directly with a uniform prior and "
+            r"derived $R_P$, as in EXOFASTv2 \citep{Eastman:2019}.",
+            section="planetary",
+            key=f"{self.prefix}.radius_ratio",
+        )
 
     def _msini_indices(self):
         """Indices of the planets sampling m sin i (empty for most systems)."""
@@ -1617,10 +2026,10 @@ class Planet(Component):
                     self.allow_orbit_crossing[i]
                     or self.allow_orbit_crossing[j]
                 ):
-                    logger.info(
-                        "[%s] orbit-crossing barrier skipped for the "
+                    logger.debug(
+                        "%s orbit-crossing barrier skipped for the "
                         "%s/%s pair (allow_orbit_crossing).",
-                        self.prefix,
+                        self.log_tag(),
                         self.names[i],
                         self.names[j],
                     )
@@ -1808,17 +2217,15 @@ class Planet(Component):
         for p, rpearth in self.chen_only_mass_planets(system).items():
             nm = self.names[p]
             logger.warning(
-                f"[{self.prefix}.{nm}] the mass is constrained ONLY by the "
-                f"Chen & Kipping (2017) mass-radius relation (no RV, "
-                f"astrometry or prior measures it), and the radius start "
-                f"({rpearth / RJUP_TO_REARTH:.2f} RJ) reaches the relation's "
-                f"degenerate Jovian regime (>= "
-                f"{physics.CHEN_DEGENERATE_RPEARTH / RJUP_TO_REARTH:.2f} RJ), "
-                f"where nearly every mass from Saturn to the hydrogen-burning "
-                f"limit predicts the same radius and the regime breaks are "
-                f"kinks.  The mass, and everything derived from it, is "
-                f"unlikely to mix under NUTS.  {self._chen_pin_advice(p)} "
-                f"or give the mass a prior (mu/sigma)."
+                f"{self.log_tag(p)} the mass is constrained only by the "
+                f"Chen & Kipping (2017) relation, and the radius start "
+                f"({rpearth / RJUP_TO_REARTH:.2f} RJ) is in its degenerate "
+                f"Jovian regime (>= "
+                f"{physics.CHEN_DEGENERATE_RPEARTH / RJUP_TO_REARTH:.2f} RJ, "
+                f"where nearly every mass predicts the same radius), so the "
+                f"mass and everything derived from it is unlikely to mix "
+                f"under NUTS.  {self._chen_pin_advice(p)} or give the mass a "
+                f"prior (mu/sigma)."
             )
 
     def _chen_pin_advice(self, index):
@@ -1885,6 +2292,484 @@ class Planet(Component):
                     p.table_note = self.CHEN_TABLE_NOTE
                 elif self.CHEN_TABLE_NOTE not in p.table_note:
                     p.table_note = p.table_note + "; " + self.CHEN_TABLE_NOTE
+
+    # ------------------------------------------------------------------
+    # Per-epoch transit offsets: TTV, TIV, TdeltaV (review 8.5.1).  The
+    # rulings and their reasons are components/planet/ttv.md; the
+    # bookkeeping is epochs.py.
+    # ------------------------------------------------------------------
+    def _register_epoch_offsets(self, system, has_orbit):
+        """Stage 3: which epochs carry which offset, and their manifest.
+
+        Per planet and kind: the epochs with in-transit data (every
+        component's ``epoch_offset_data``, against the START ephemeris and
+        the planet's start duration -- structural, built once), restricted
+        to ``<kind>_epochs`` when given.  Each kind that some planet carries
+        becomes two manifest entries: the SAMPLED ``<kind>_coeff`` and the
+        DERIVED per-epoch ``<kind>`` (``basis @ coeff``), both owned per
+        planet, the per-epoch one labelled by epoch
+        (``Parameter.element_suffixes``).
+        """
+        self.epoch_offsets = {}
+        if not any(
+            on for flags in self.epoch_flags for on, _ in flags.values()
+        ):
+            return
+        asked = [
+            nm
+            for nm, flags in zip(self.names, self.epoch_flags)
+            if any(on for on, _ in flags.values())
+        ]
+        if not has_orbit or "orbit" not in system.active_components:
+            raise ValueError(
+                f"[{self.prefix}] planet(s) {asked} set ttv/tiv/tdeltav, "
+                f"which offset a TRANSIT per epoch; that needs a Keplerian "
+                f"orbit block naming the planet and transit data."
+            )
+        datasets = []
+        for comp in system.active_components.values():
+            datasets.extend(comp.epoch_offset_data(system))
+        orbit = system.active_components["orbit"]
+        seed = orbit.seeded_timing()
+        orbit_of = np.asarray(self.orbit_map, dtype=int)
+        tc0 = np.asarray(seed.tc, dtype=float)[orbit_of]
+        period0 = np.asarray(seed.period, dtype=float)[orbit_of]
+
+        observed = []
+        for j in range(self.n_elements):
+            if not any(on for on, _ in self.epoch_flags[j].values()):
+                observed.append([])
+                continue
+            _, _, T, tau = orbit.transit_shape_from_seed(system, j, seed)
+            observed.append(
+                epoch_offsets.observed_epochs(
+                    datasets, tc0[j], period0[j], 0.5 * (T + tau)
+                )
+            )
+
+        for kind in epoch_offsets.KINDS:
+            sets = []
+            for j, nm in enumerate(self.names):
+                on, wanted = self.epoch_flags[j][kind]
+                if not on:
+                    sets.append(None)
+                    continue
+                where = f"{self.prefix}.{nm}"
+                es, missing = epoch_offsets.build_epoch_set(
+                    kind, wanted, observed[j], where
+                )
+                if missing:
+                    logger.warning(
+                        "[%s] %s_epochs lists epoch(s) %s with no in-transit "
+                        "data, which get no %s; the epochs with in-transit "
+                        "data (relative to tc %.6f) are %s.",
+                        where,
+                        kind,
+                        missing,
+                        kind,
+                        tc0[j],
+                        observed[j],
+                    )
+                if es is None:
+                    logger.warning(
+                        "[%s] %s: true, but no transit of this planet falls "
+                        "on the data at the start ephemeris (tc %.6f, P "
+                        "%.6f d), so it has no %s parameter.",
+                        where,
+                        kind,
+                        tc0[j],
+                        period0[j],
+                        kind,
+                    )
+                sets.append(es)
+            if all(es is None for es in sets):
+                continue
+            eo = epoch_offsets.EpochOffsets(kind, sets, tc0, period0)
+            self.epoch_offsets[kind] = eo
+            coeff_entry = {
+                "shape": (eo.n_coeffs,),
+                "element_owners": eo.coeff_owners(self.names),
+            }
+            if kind == "ttv":
+                half = [
+                    0.5 * period0[j]
+                    for j, es in enumerate(sets)
+                    if es is not None
+                    for _ in range(es.basis.shape[1])
+                ]
+                coeff_entry["overrides"] = {
+                    "lower": [-h for h in half],
+                    "upper": half,
+                }
+            self.manifest[f"{kind}_coeff"] = coeff_entry
+            self.manifest[kind] = {
+                "expr_key": "default",
+                "force_node": True,
+                "shape": (eo.n_offsets,),
+                "element_owners": eo.owners(self.names),
+                "element_suffixes": eo.labels(),
+            }
+            for j, es in enumerate(sets):
+                if es is None:
+                    continue
+                logger.info(
+                    "[%s.%s] %s on %d epoch(s) %s (relative to tc); %s",
+                    self.prefix,
+                    self.names[j],
+                    kind,
+                    len(es.epochs),
+                    es.epochs,
+                    (
+                        "every observed transit carries one, so "
+                        + (
+                            "their mean and slope are removed (tc and P are "
+                            "the best-fit linear ephemeris)"
+                            if kind == "ttv"
+                            else "their mean is removed"
+                        )
+                        if es.projected
+                        else f"the other observed epochs {sorted(set(es.observed) - set(es.epochs))} anchor it"
+                    ),
+                )
+            self._push_epoch_offset_starts(kind, eo)
+
+    def _push_epoch_offset_starts(self, kind, eo):
+        """The user's per-epoch starts, projected onto the coefficients.
+
+        A user writes epochs (``planet.b.ttv_12: {initval: 0.003}``, and a
+        restart file does too, ``restart_as``), but the sampled coordinate
+        is ``<kind>_coeff``, which no relation ties to the epochs.  So the
+        planet reads those starts (read-only, the three spellings having been
+        folded to ``planet.<j>.<kind>_<label>`` by construction) and pushes
+        ``basis.T @ v`` as a start hint on each coefficient at
+        PRECEDENCE_DERIVED_USER -- a start computed from the user's own
+        numbers.  A start set satisfying the constraints comes back exactly;
+        one that does not is projected, and ``check_user_starts`` reports the
+        difference on the derived epoch, as for any derived parameter.
+
+        A PIN (``sigma: 0``) on an epoch is refused: the element is derived,
+        so the pin could only be a silent no-op.  An epoch whose offset is
+        known is left out of ``<kind>_epochs`` instead.
+        """
+        user = self.config_manager.user_params
+        starts = eo.coeff_offsets()
+        for j, es in enumerate(eo.sets):
+            if es is None:
+                continue
+            values, units = {}, set()
+            for e, lab in zip(es.epochs, es.labels):
+                entry = user_entry(user, f"{self.prefix}.{j}.{kind}_{lab}")
+                if entry is None:
+                    continue
+                where = f"{self.prefix}.{self.names[j]}.{kind}_{lab}"
+                if entry.get("sigma") == 0:
+                    raise ValueError(
+                        f"[{where}] sigma: 0 cannot pin a per-epoch offset: "
+                        f"it is derived from the sampled {kind}_coeff, so "
+                        f"the pin would do nothing.  To hold epoch {e} at "
+                        f"no offset, leave it out of {kind}_epochs (it then "
+                        f"anchors the planet-level value)."
+                    )
+                if entry.get("initval") is None:
+                    continue
+                values[e] = float(np.atleast_1d(entry["initval"])[0])
+                units.add(entry.get("unit"))
+            if not values:
+                continue
+            if len(units) > 1:
+                raise ValueError(
+                    f"[{self.prefix}.{self.names[j]}] the {kind} starts are "
+                    f"written in different units {sorted(map(str, units))}; "
+                    f"one planet's epochs are projected together, so write "
+                    f"them in one unit."
+                )
+            (unit,) = units
+            coeffs = epoch_offsets.project_user_starts(es, values)
+            for m, val in enumerate(coeffs):
+                kwargs = {} if unit is None else {"unit": unit}
+                self.config_manager.add_hint(
+                    f"{self.prefix}.{starts[j] + m}.{kind}_coeff",
+                    float(val),
+                    rank=PRECEDENCE_DERIVED_USER,
+                    **kwargs,
+                )
+
+    def epoch_offset_lookups(self, kind):
+        """The structural epoch map of one kind for a data component's
+        model (``EpochOffsets.lookups``), or None when no planet carries
+        it.  Read by ``Transit._epoch_offsets``."""
+        eo = self.epoch_offsets.get(kind)
+        return None if eo is None else eo.lookups()
+
+    def epoch_offset_free_epoch(self, p_idx):
+        """An epoch of planet ``p_idx`` that carries no offset of any kind
+        (0 when it carries none): where a phased panel draws the
+        planet-level model."""
+        free = [
+            eo.free_epoch(p_idx)
+            for eo in self.epoch_offsets.values()
+            if eo.sets[p_idx] is not None
+        ]
+        return max(free) if free else 0
+
+    def add_parameter(self, model, param_name, system, context_nodes=None):
+        """Inject the fixed basis of a per-epoch offset vector
+        (``_<kind>_basis``, ``EpochOffsets.block_basis``) when that vector is
+        built; every other parameter goes straight to the base."""
+        if param_name in self.epoch_offsets:
+            context_nodes = dict(context_nodes or {})
+            context_nodes.setdefault(
+                f"_{param_name}_basis",
+                pt.as_tensor_variable(
+                    self.epoch_offsets[param_name].block_basis()
+                ),
+            )
+        return super().add_parameter(model, param_name, system, context_nodes)
+
+    def _add_epoch_offset_barriers(self, system, orbits):
+        """Stage 7: keep every varied epoch physical, with a gradient.
+
+        TdeltaV: ``p^2 + ddelta_n >= 0``; TIV: ``-1 <= cos i + dcosi_n <= 1``.
+        The transit model floors both radicands STRICTLY positive
+        (``epochs.RADICAND_FLOOR``) so it stays finite there, and these soft
+        barriers (potentials.py) push a chain back out of the unphysical
+        side -- a floor alone is flat in the radicand.  One term per
+        parameterized epoch.  Plus the modeling-draft sentence for what is
+        fitted, declared here beside the terms it describes.
+        """
+        sentences = []
+        for kind, eo in self.epoch_offsets.items():
+            offsets = getattr(self, kind).value
+            starts = eo.offsets()
+            idx_p, idx_e = [], []
+            for j, es in enumerate(eo.sets):
+                if es is None:
+                    continue
+                for i in range(len(es.epochs)):
+                    idx_p.append(j)
+                    idx_e.append(starts[j] + i)
+            idx_p = np.asarray(idx_p, dtype=int)
+            idx_e = np.asarray(idx_e, dtype=int)
+            if kind == "tdeltav":
+                rad = pt.sqr(self.p.value[idx_p]) + offsets[idx_e]
+                pm.Potential(
+                    f"{self.prefix}.tdeltav_barrier",
+                    pt.sum(
+                        soft_lower_bound(
+                            rad,
+                            0.0,
+                            scale=epoch_offsets.DEPTH_BARRIER_SCALE,
+                        )
+                    ),
+                )
+            elif kind == "tiv":
+                cosi = orbits.cosi.value[self.orbit_map][idx_p]
+                cos_n = cosi + offsets[idx_e]
+                pm.Potential(
+                    f"{self.prefix}.tiv_barrier",
+                    pt.sum(
+                        soft_upper_bound(
+                            cos_n, 1.0, scale=epoch_offsets.COSI_BARRIER_SCALE
+                        )
+                        + soft_lower_bound(
+                            cos_n, -1.0, scale=epoch_offsets.COSI_BARRIER_SCALE
+                        )
+                    ),
+                )
+            names = [
+                latex_escape(self.names[j])
+                for j, es in enumerate(eo.sets)
+                if es is not None
+            ]
+            projected = [es.projected for es in eo.sets if es is not None]
+            what = {
+                "ttv": "a transit timing variation (an additive shift of "
+                "the planet's time within the half period around each "
+                "transit, so the occultation and phase curve of that epoch "
+                "move with it)",
+                "tiv": r"a transit inclination variation (an additive "
+                r"offset in $\cos i$)",
+                "tdeltav": r"a transit depth variation (additive in depth, "
+                r"$p_n = \sqrt{p^2 + \Delta\delta_n}$)",
+            }[kind]
+            text = (
+                f"We fitted {what} for each observed transit epoch of "
+                + join_names(names)
+                + ", sampled as coefficients of a fixed orthonormal basis"
+            )
+            if any(projected):
+                text += (
+                    "; where every observed epoch carries one, the basis "
+                    "excludes "
+                    + (
+                        "a common shift and a shift linear in epoch, so the "
+                        "fitted conjunction time and period are the best-fit "
+                        "linear ephemeris"
+                        if kind == "ttv"
+                        else "a common offset, so the planet-level value is "
+                        "the mean over the transits"
+                    )
+                )
+            sentences.append((kind, text + "."))
+        for kind, text in sentences:
+            get_collector(system).add(
+                text,
+                section="planetary",
+                key=f"{self.prefix}.{kind}",
+                rank=24,
+            )
+
+    def write_reports(self, system, prefix):
+        """``<prefix>_epochs.csv`` and ``<prefix>_epochs.tex``: one row per
+        planet and observed epoch with an offset, never the main table
+        (JDE 2026-12-04).
+
+        Columns: the planet, the epoch (relative to tc), the params-file
+        label, the transit time that epoch implies -- ``tc + E P + TTV``,
+        per draw, so it carries the ephemeris' uncertainty -- and each
+        offset's median and credible interval at the run's width
+        (``exozippy.reporting``).  Values are in the parameters' own user
+        units: ``Parameter.posterior`` already holds user-unit draws
+        (``System.distribute_posterior``).
+
+        The orbit's reported ``tc`` may have been moved by whole periods to
+        its optimal epoch (``Parameter.optimal_epoch_shift``) while the
+        epochs here count from the USER's tc, so the transit time is
+        ``tc_reported + (E - shift) P + TTV``.
+        """
+        if not self.epoch_offsets:
+            return None
+        import csv
+
+        from exozippy.components.parameter import Parameter
+        from exozippy.outputs.texutils import latex_escape as esc
+
+        orbits = system.active_components["orbit"]
+        tc_post = self._draws(orbits.tc)
+        p_post = self._draws(orbits.period)
+        rows = {}
+        for kind, eo in self.epoch_offsets.items():
+            param = getattr(self, kind)
+            draws = self._draws(param)
+            starts = eo.offsets()
+            for j, es in enumerate(eo.sets):
+                if es is None:
+                    continue
+                for i, e in enumerate(es.epochs):
+                    val = draws[starts[j] + i]
+                    key = (j, e)
+                    rows.setdefault(key, {})[kind] = (
+                        Parameter._summarize_array(val)
+                    )
+                    if kind == "ttv":
+                        o = int(self.orbit_map[j])
+                        shift = (
+                            0
+                            if orbits.tc.optimal_epoch_shift is None
+                            else int(orbits.tc.optimal_epoch_shift[o])
+                        )
+                        t_e = tc_post[o] + (e - shift) * p_post[o] + val
+                        rows[key]["time"] = Parameter._summarize_array(t_e)
+        header = [
+            "planet",
+            "epoch",
+            "label",
+            "quantity",
+            "median",
+            "err_minus",
+            "err_plus",
+        ]
+        out_csv = Path_(str(prefix) + "_epochs.csv")
+        with open(out_csv, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            for j, e in sorted(rows):
+                for q, item in rows[(j, e)].items():
+                    summ = item
+                    w.writerow(
+                        [
+                            self.names[j],
+                            e,
+                            epoch_offsets.epoch_label(e),
+                            "transit_time" if q == "time" else q,
+                            repr(summ.median),
+                            repr(summ.err_minus),
+                            repr(summ.err_plus),
+                        ]
+                    )
+        kinds = [k for k in epoch_offsets.KINDS if k in self.epoch_offsets]
+        cols = (["time"] if "ttv" in kinds else []) + kinds
+        heads = {
+            "time": r"$T_C$ (BJD$_{\rm TDB}$)",
+            "ttv": r"TTV (d)",
+            "tiv": r"$\Delta\cos i$",
+            "tdeltav": r"$\Delta\delta$",
+        }
+
+        def cell(item):
+            if item is None:
+                return "--"
+            m, lo, hi = item.format()
+            return f"${m}^{{+{hi}}}_{{-{lo}}}$"
+
+        lines = [
+            r"\begin{deluxetable}{ll" + "c" * len(cols) + "}",
+            r"\tablecaption{Per-epoch transit offsets for "
+            + esc(prefix.stem)
+            + r"}",
+            r"\tablehead{\colhead{Planet} & \colhead{Epoch} & "
+            + " & ".join(rf"\colhead{{{heads[c]}}}" for c in cols)
+            + "}",
+            r"\startdata",
+        ]
+        for j, e in sorted(rows):
+            vals = [cell(rows[(j, e)].get(c)) for c in cols]
+            lines.append(
+                f"{esc(self.names[j])} & {e} & " + " & ".join(vals) + r" \\"
+            )
+        lines += [
+            r"\enddata",
+            r"\tablecomments{Epochs are counted from the conjunction time "
+            r"$T_C$ of the main table; $T_C$ here is that epoch's transit "
+            r"time, $T_C + E\,P + {\rm TTV}$.  Each value is the "
+            + esc(reporting_phrase())
+            + r".}",
+            r"\end{deluxetable}",
+        ]
+        Path_(str(prefix) + "_epochs.tex").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+        logger.info(
+            "[%s] per-epoch transit offsets written to %s and %s_epochs.tex",
+            self.prefix,
+            out_csv,
+            prefix,
+        )
+        return None
+
+    @staticmethod
+    def _draws(param):
+        """``param``'s posterior as ``(n_elements, n_draws)`` user-unit
+        draws (``Parameter.posterior``'s own layout, samples last).  A
+        parameter with no posterior, or one whose draws do not have one row
+        per element, is a bookkeeping error at wrap-up and raises, naming
+        it."""
+        post = param.posterior
+        if post is None:
+            raise ValueError(
+                f"{param.label} has no posterior at wrap-up; the per-epoch "
+                f"table cannot be written."
+            )
+        arr = np.asarray(getattr(post, "values", post), dtype=float)
+        n = param._n_elements()
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        if arr.ndim != 2 or arr.shape[0] != n:
+            raise ValueError(
+                f"{param.label}: posterior shape {arr.shape} is not "
+                f"({n} elements, draws)."
+            )
+        return arr
 
     def plot(self, system, points, filename_prefix="debug"):
         pass

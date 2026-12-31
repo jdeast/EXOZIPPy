@@ -14,8 +14,6 @@ from exozippy.constants import C_MPS
 from exozippy.outputs.prose import get_collector
 from exozippy.outputs.texutils import latex_escape
 
-from .redshift import DEFAULT_EXPOSURE_NODES
-
 #: ``data_format:`` values.  ``rv`` (the default, and what an absent key
 #: means) is today's file: barycentric-corrected velocities, modeled as
 #: gamma + the reflex.  ``raw_redshift`` is the measured c z before any
@@ -24,31 +22,31 @@ from .redshift import DEFAULT_EXPOSURE_NODES
 DATA_FORMAT_RV = "rv"
 RAW_REDSHIFT = "raw_redshift"
 DATA_FORMATS = (DATA_FORMAT_RV, RAW_REDSHIFT)
-#: Keys that exist only on a raw_redshift file.
-RAW_ONLY_KEYS = ("observer_location", "epoch", "exposure_meter", "ninterp")
-#: The optional column roles that resolve each exposure in time
-#: (rvinstrument.md, "The exposure average"), all in SECONDS of the file's
-#: own time scale: ``exptime`` the duration of a uniform-flux exposure (the
-#: FITS EXPTIME), ``t_rms`` the flux-weighted RMS of the photon arrival
-#: times about the flux-weighted midpoint, ``t_skew3`` (s^3) their third
-#: central moment (needs ``t_rms``).  Read only when ``columns:`` names
-#: them, in this order after time/rv/err.
-EXPOSURE_ROLES = ("exptime", "t_rms", "t_skew3")
-#: An exposure_meter: group's midpoint matches a data-file tag when the
-#: two differ by less than this (days, in the file's own units after
-#: time_offset): 0.0864 s.  Write the midpoint exactly as in the data file.
-METER_MATCH_TOL_D = 1e-6
+#: Keys that exist only on a raw_redshift file.  The exposure keys
+#: (``exptime_s``, ``ninterp``, ``exposure_meter``, the exposure columns)
+#: are the Instrument base's and describe a corrected file's exposures too.
+RAW_ONLY_KEYS = ("observer_location", "epoch")
 
 
 class RVInstrument(Instrument):
     prose_noun = "radial velocity"
     # The fitted trend is ADDED to the model (Instrument.DETREND_SPACE).
     DETREND_SPACE = "additive"
-    # The raw-redshift exposure average reads its own ninterp: (Gauss nodes,
-    # rvinstrument.md "The exposure average"), so the base's refusal of the
-    # exposure keys on a non-smearing child leaves that one alone; a
-    # corrected file's ninterp: is refused by RAW_ONLY_KEYS.
-    OWN_EXPOSURE_KEYS = ("ninterp",)
+    # Exposure averaging (instrument.md, "Exposure smearing";
+    # rvinstrument.md, "The exposure average"): the base's description --
+    # per-file exptime_s/ninterp, per-row exposure columns, an
+    # exposure_meter: file -- as a ragged node table
+    # (Instrument.exposure_node_table), averaged with Instrument.node_mean.
+    # A raw file averages its predicted redshift (the photon-weighted
+    # barycentric correction); a corrected file its reflex.  Gauss rules.
+    supports_exposure = True
+    EXPOSURE_RULE = "gauss"
+    reads_exposure_rows = True
+    # Per-order rows (rvinstrument.md, "Per-order rows"): the base's
+    # ``channel`` (which exposure-meter record a row's photons follow) and
+    # ``err_shared``, the per-exposure common-mode error shared by every
+    # row of one exposure (``_prepare_shared_noise``).
+    ROW_ROLES = ("channel", "err_shared")
 
     def __init__(self, config, config_manager):
         super().__init__(config, config_manager)
@@ -85,6 +83,45 @@ class RVInstrument(Instrument):
                     f"[{self.prefix}] unknown rm_model {m!r}; expected one of "
                     f"{sorted(_valid_rm)}."
                 )
+        # RM line broadening (components/rm.py): `resolution: <R>` gives the
+        # instrumental Gaussian width beta_IP = c / (R 2 sqrt(ln 2)) (Hirano
+        # 1/e half-width), folded with thermal (teff) and star.vmicro (xi)
+        # into beta.
+        from ..rm import RM_BETA_MIGRATION
+
+        self.rm_resolution = []
+        for i, c in enumerate(self.config):
+            label = f"[{self.prefix}] {c.get('name', i)}"
+            raw = c.get("resolution")
+            if raw is None:
+                if c.get("rm"):
+                    raise ValueError(
+                        f"{label}: rm: needs `resolution: <R>` (spectrograph "
+                        f"resolving power). {RM_BETA_MIGRATION}"
+                    )
+                self.rm_resolution.append(None)
+                continue
+            # Same gate as dopptom's resolution: R sets beta_IP = c/(R 2
+            # sqrt(ln 2)), so a non-numeric, non-finite or implausible value
+            # (a bool, a string, `.inf`, a typo like 44) must fail here, by
+            # name. Strings are never parsed: numeric inputs are scalars.
+            if isinstance(raw, (bool, str)):
+                R = np.nan
+            else:
+                try:
+                    R = float(raw)
+                except (TypeError, ValueError):
+                    R = np.nan
+            if not np.isfinite(R) or not (1e2 <= R <= 1e7):
+                raise ValueError(
+                    f"{label}: `resolution:` must be a finite spectrograph "
+                    f"resolving power in 1e2..1e7; got {raw!r}."
+                )
+            self.rm_resolution.append(R)
+        # The hirano2011 kernel's quadrature per file, {inst_idx: (n_sigma,
+        # n_gl, r_max)}: sized ONCE, at build time, from the start
+        # (rm.rm_quadrature_at_start); every later evaluation reuses it.
+        self._rm_quadrature = {}
         # Light-travel time, per file, on by default: the star's own
         # retardation across its orbits on every reflex column (_rv_model,
         # _emission_time; JDE 2026-11-04: "we should do it right and
@@ -180,23 +217,6 @@ class RVInstrument(Instrument):
                 f"{where}: epoch: is the BJD_TDB reference epoch of "
                 f"star.ra/dec/pm_ra/pm_dec (e.g. 2457389.0 for Gaia DR3's "
                 f"J2016.0); got {ep!r}."
-            )
-        n = c.get("ninterp", None)
-        if n is not None and (
-            isinstance(n, bool)
-            or not isinstance(n, (int, np.integer))
-            or n < 1
-        ):
-            raise ValueError(
-                f"{where}: ninterp: is the number of Gauss nodes per "
-                f"exposure (a positive integer; default "
-                f"{DEFAULT_EXPOSURE_NODES}); got {n!r}."
-            )
-        meter = c.get("exposure_meter")
-        if meter is not None and (not isinstance(meter, str) or not meter):
-            raise ValueError(
-                f"{where}: exposure_meter: is the path of the exposure-meter "
-                f"file (columns: t_mid, t, dt, counts); got {meter!r}."
             )
         # Resolve the location now, so a typo fails at construction.
         from exozippy.ephemeris import _resolve_observer
@@ -324,45 +344,24 @@ class RVInstrument(Instrument):
                     "astrometry, whose epoch it must then equal."
                 ),
             },
-            {
-                "key": "exposure_meter",
-                "kind": "option",
-                "accepts": None,
-                "required": False,
-                "doc": (
-                    "raw_redshift only: path of an exposure-meter file, "
-                    "one row per meter bin: t_mid (the exposure's midpoint "
-                    "exactly as the data file writes it), t (bin center, "
-                    "the data file's time system), dt (bin width, s), "
-                    "counts. The model averages each spectrum's predicted "
-                    "redshift over its photons (Tronsgaard et al. 2019); "
-                    "overrides the exposure columns for that exposure."
-                ),
-            },
-            {
-                "key": "ninterp",
-                "kind": "option",
-                "accepts": None,
-                "required": False,
-                "doc": (
-                    "raw_redshift only: Gauss nodes per exposure for the "
-                    "photon-weighted average (default "
-                    f"{DEFAULT_EXPOSURE_NODES}, converged to < 0.001 mm/s "
-                    "for 1-hour exposures); read only with an exptime "
-                    "column or an exposure_meter."
-                ),
-            },
+            *cls._exposure_config_schema(),
+            cls._exposure_meter_config_schema(),
             cls._mask_config_schema(),
             cls._columns_config_schema(
                 ("time", "rv", "err"),
                 note=(
-                    "A raw_redshift file may also name exposure columns, "
-                    "in seconds of its own time scale: 'exptime' (a "
-                    "uniform-flux exposure's duration), 't_rms' (the "
-                    "flux-weighted RMS of the photon arrival times about "
-                    "the midpoint) and 't_skew3' (their third central "
-                    "moment, s^3; needs t_rms); the predicted redshift is "
-                    "averaged over the exposure they describe."
+                    "A file may also name an exposure column, "
+                    "in seconds of its own time scale: 'exptime_s' (a "
+                    "uniform-flux exposure's duration); the model is "
+                    "averaged over the exposure it describes (a raw file's "
+                    "predicted redshift, a corrected file's reflex "
+                    "velocity). The removed 't_rms'/'t_skew3' roles raise. "
+                    "Per-order rows (several rows per exposure, one time "
+                    "tag): 'channel' names the exposure_meter: channel "
+                    "whose record each row's photons follow, and "
+                    "'err_shared' the exposure's common-mode error (same "
+                    "unit as err; the rows of one exposure covary by "
+                    "err_shared^2)."
                 ),
             ),
             *cls._time_config_schema(),
@@ -371,6 +370,53 @@ class RVInstrument(Instrument):
             cls._gp_config_schema(),
             cls._likelihood_config_schema(),
             cls._out_frac_prior_config_schema(),
+            {
+                "key": "rm",
+                "kind": "ref",
+                "accepts": ["orbit"],
+                "required": False,
+                "doc": (
+                    "Name of the orbit whose in-transit Rossiter-McLaughlin "
+                    "distortion is added to this file's RV model (off by "
+                    "default)."
+                ),
+            },
+            {
+                "key": "rm_band",
+                "kind": "ref",
+                "accepts": ["band"],
+                "required": False,
+                "doc": "Band whose limb darkening the RM model uses.",
+            },
+            {
+                "key": "rm_model",
+                "kind": "option",
+                "accepts": ["hirano2010", "hirano2011"],
+                "required": False,
+                "doc": (
+                    "RM model: 'hirano2011' (default, the disk integral) or 'hirano2010' (the fast closed-form series)."
+                ),
+            },
+            {
+                "key": "resolution",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Spectrograph resolving power R. Required with rm:. "
+                    "the RM Gaussian width is beta = sqrt(beta_IP^2 + beta_thermal(teff)^2 + vmicro^2), "
+                    "beta_IP = c / (R 2 sqrt(ln 2)) (1/e half-width, Hirano+2011 Eq. 14)."
+                ),
+            },
+            {
+                "key": "light_travel_time",
+                "kind": "option",
+                "accepts": [True, False],
+                "required": False,
+                "doc": (
+                    "Per file, on by default: include the star's light-travel time across its orbits in this file's model (components/ltt.py). false turns it off."
+                ),
+            },
         ]
 
     def load_data(self, system):
@@ -379,6 +425,10 @@ class RVInstrument(Instrument):
         self.jittervar_lower = [0.0] * self.n_elements
         self._raw_files = [None] * self.n_elements
         seed_blocks = []
+        corr_nodes = {}
+        # Each file's exposure description, kept so the node tables can be
+        # rebuilt for another node count (_refresh_exposure_state).
+        self._exposure_inputs = [None] * self.n_elements
 
         blocks = self._concat_blocks()
         for i in range(self.n_elements):
@@ -407,8 +457,23 @@ class RVInstrument(Instrument):
             # Shared reader: columns:, mask:, time_* conversion, then one
             # sort per file before anything is derived from it, keeping the
             # RVs, errors and detrend columns aligned by construction.
-            df = self._read_data(i, roles=("time", "rv", "err"), detrend=True)
+            df, moments, disk_rows = self._read_data_with_exposure(
+                i, ("time", "rv", "err"), detrend=True
+            )
             factor = self.units[i].to(u.solRad / u.d)
+            # The file's exposures (the base's description), kept only when
+            # some exposure has more than one node: its reflex is then the
+            # exposure average (_smear_corrected).
+            self._exposure_inputs[i] = (
+                df.iloc[:, 0].values.astype(float),
+                moments,
+                disk_rows,
+            )
+            node = self.exposure_node_table(
+                i, df.iloc[:, 0].values.astype(float), moments, disk_rows
+            )
+            if node[0].size > len(df):
+                corr_nodes[i] = node
 
             m_s_factor = self.units[i].to(u.m / u.s)
             self.gamma_init[i] = np.mean(df.iloc[:, 1].values) * m_s_factor
@@ -435,6 +500,7 @@ class RVInstrument(Instrument):
             user_factor=(u.solRad / u.d).to(u.m / u.s),
             hint_unit="m/s",
         )
+        self._prepare_shared_noise()
         # The velocities every SEED reads (the K estimate, the Lomb-Scargle
         # search, the conjunction-epoch information): the data themselves
         # for a corrected file -- the very same array, so nothing moves --
@@ -447,6 +513,7 @@ class RVInstrument(Instrument):
         )
         if any(self.raw):
             self._concat_raw_observers()
+        self._concat_corrected_nodes(corr_nodes)
 
         self.k_init = self._estimate_k_init()
 
@@ -457,6 +524,60 @@ class RVInstrument(Instrument):
         self.ls_signal = None
         self._seed_from_lombscargle(system)
 
+    def _prepare_shared_noise(self):
+        """Index each file's ``err_shared`` column for the likelihood
+        (rvinstrument.md, "Per-order rows"; ``Instrument.shared_noise_logp``).
+
+        The rows of one exposure are the rows with the same time tag (the
+        orders of one spectrum).  ``err_shared`` (the file's ``unit:``) is
+        the exposure's common-mode error: every two of its rows covary by
+        ``err_shared**2``, and each row's own variance is ``err**2`` plus
+        the jitter plus ``err_shared**2``.  It is user input, so a value
+        that is negative, or differs between the rows of one exposure,
+        RAISES naming the rows; and a file with ``gp:`` or ``likelihood:``
+        raises too (each of those is its own likelihood for the file's
+        rows, and neither composes with this one).
+        """
+        self._shared_noise = {}
+        for i in range(self.n_elements):
+            if "err_shared" not in self.row_columns[i]:
+                continue
+            where = f"[{self.prefix}.{self.names[i]}] err_shared"
+            if self.gp_terms[i] or self.likelihood_kinds[i]:
+                raise ValueError(
+                    f"{where}: a per-exposure shared error cannot be "
+                    f"combined with 'gp:' or 'likelihood:' on one file (each "
+                    f"is its own likelihood for the file's rows). Choose one."
+                )
+            s = self.row_columns[i]["err_shared"]
+            lo, hi = self.row_ranges[i]
+            t = self.time[lo:hi]
+            if np.any(s < 0.0):
+                raise ValueError(
+                    f"{where}: must be >= 0; file rows "
+                    f"{np.flatnonzero(s < 0.0)[:10].tolist()} are not."
+                )
+            _, group = np.unique(t, return_inverse=True)
+            n_groups = int(group.max()) + 1
+            s_max = np.full(n_groups, -np.inf)
+            s_min = np.full(n_groups, np.inf)
+            np.maximum.at(s_max, group, s)
+            np.minimum.at(s_min, group, s)
+            bad = np.flatnonzero(s_max != s_min)
+            if bad.size:
+                rows = np.flatnonzero(group == bad[0])
+                raise ValueError(
+                    f"{where}: the rows of one exposure (one time tag) "
+                    f"share one value; file rows {rows.tolist()} (sorted "
+                    f"order) carry {sorted(set(s[rows].tolist()))}."
+                )
+            factor = float(self.units[i].to(u.solRad / u.d))
+            self._shared_noise[i] = (
+                np.arange(lo, hi),
+                group.astype(int),
+                (s_max * factor) ** 2,
+            )
+
     # ------------------------------------------------------------------
     # data_format: raw_redshift (rvinstrument.md, "Raw redshifts")
     # ------------------------------------------------------------------
@@ -465,7 +586,7 @@ class RVInstrument(Instrument):
 
         ``df`` -- the shared reader's frame, its time column the OBSERVER's
         coordinate time JD_TDB at reception (``_to_observer_tdb``), any
-        ``exptime`` column split off (it is not a detrend column);
+        exposure column split off (``_read_data_with_exposure``);
         ``t_bary`` -- each spectrum's BJD_TDB at the START star (what the
         plots, the GP's ordering and every seed read as ``self.time``; the
         likelihood forms its own from the fitted star);
@@ -477,7 +598,7 @@ class RVInstrument(Instrument):
         The observer's barycentric state and the solar-system potential
         at each sub-exposure node are parameter-independent and computed
         here, once (``redshift.observer_terms``); the nodes and their
-        photon weights come from ``_exposure_nodes``.
+        photon weights come from the base's ``exposure_node_table``.
         """
 
         from .redshift import (
@@ -487,25 +608,13 @@ class RVInstrument(Instrument):
         )
 
         loc = self.observers[i]
-        spec = self.column_specs[i] or {}
-        extra = tuple(r for r in EXPOSURE_ROLES if r in spec)
-        if "t_skew3" in extra and "t_rms" not in extra:
-            raise ValueError(
-                f"[{self.prefix}.{self.names[i]}] columns: t_skew3 (the "
-                f"third central moment of the photon arrival times) needs "
-                f"t_rms (their RMS) as well."
-            )
-        roles = ("time", "rv", "err") + extra
-        df, disk_rows = self._read_data(
-            i, roles=roles, detrend=True, observer_time=loc, row_index=True
+        df, moments, disk_rows = self._read_data_with_exposure(
+            i, ("time", "rv", "err"), detrend=True, observer_time=loc
         )
-        moments = {}
-        for k, role in enumerate(extra):
-            moments[role] = df.pop(3 + k).values.astype(float)
-        df.columns = range(df.shape[1])
         t_tdb = df.iloc[:, 0].values.astype(float)
-        node_row, t_node, w_node = self._exposure_nodes(
-            i, t_tdb, moments, disk_rows
+        self._exposure_inputs[i] = (t_tdb, moments, disk_rows)
+        node_row, t_node, w_node = self.exposure_node_table(
+            i, t_tdb, moments, disk_rows, observer_time=loc
         )
         eph = self.time_specs[i]["ephemeris"]
         averaged = t_node.size > t_tdb.size
@@ -539,183 +648,9 @@ class RVInstrument(Instrument):
             "node_t_tdb": t_node,
             "node_w": w_node,
             "node_obs": obs_node,
+            "obs": obs,
         }
         return df, np.asarray(t_bary, dtype=float), v_seed
-
-    def _exposure_nodes(self, i, t_tdb, moments, disk_rows):
-        """Raw file ``i``'s sub-exposure quadrature: ``(row, t, w)``, one
-        entry per node -- the file-local row (index into ``t_tdb``) it
-        belongs to, its observer JD_TDB and its photon weight (each row's
-        summing to 1).  rvinstrument.md, "The exposure average".
-
-        Per exposure, the most complete description it has wins:
-
-        1. its ``exposure_meter:`` bins -> the ``ninterp``-node Gauss rule
-           of the meter's photon distribution, each bin a uniform box
-           (``redshift.weighted_exposure_rule``; exact to degree
-           2 ninterp - 1);
-        2. its ``t_rms`` (and ``t_skew3``) columns -> the 2-node rule with
-           exactly those moments about the tag (``redshift.moment_rule``;
-           exact to degree 3, so its error is the photon distribution's
-           unknown 4th moment: < 0.5 mm/s for a 1-hour exposure);
-        3. its ``exptime`` column -> ``ninterp``-node Gauss-Legendre over
-           ``[t - exptime/2, t + exptime/2]``, uniform flux;
-        4. nothing -> one node at the tag (the model at the flux-weighted
-           midpoint: up to 1.3 m/s (exposure / 1 h)^2 off, Tronsgaard et
-           al. 2019).
-        """
-        from .redshift import (
-            moment_rule,
-            uniform_exposure_rule,
-            weighted_exposure_rule,
-        )
-
-        c = self.config[i]
-        where = f"[{self.prefix}.{self.names[i]}]"
-        n = int(c.get("ninterp", DEFAULT_EXPOSURE_NODES))
-        N = t_tdb.size
-        for role, vals in moments.items():
-            ok = np.isfinite(vals)
-            if role != "t_skew3":
-                ok &= vals > 0.0
-            if not ok.all():
-                raise ValueError(
-                    f"{where} {role} column: must be "
-                    + ("finite" if role == "t_skew3" else "positive (s)")
-                    + f"; data rows {sorted(int(r) for r in disk_rows[~ok])} "
-                    f"are not ({vals[~ok][:5].tolist()})."
-                )
-        meter = self._read_exposure_meter(i, disk_rows)
-        if "ninterp" in c and not meter and "exptime" not in moments:
-            logger.warning(
-                "%s ninterp: %d is unread: it sets the nodes of an exptime "
-                "column or an exposure_meter:, and the file has neither.",
-                where,
-                n,
-            )
-        x_u, w_u = uniform_exposure_rule(n)
-        rows, ts, ws = [], [], []
-        bare, worst = [], 0.0
-        for j in range(N):
-            if j in meter:
-                t_k, w_k = weighted_exposure_rule(*meter[j], n)
-                # The meter's photon-weighted mean time IS the flux-weighted
-                # midpoint the file's time column claims to be.
-                worst = max(worst, abs(float(np.sum(w_k * t_k)) - t_tdb[j]))
-            elif "t_rms" in moments:
-                skew = moments["t_skew3"][j] if "t_skew3" in moments else 0.0
-                x, w_k = moment_rule(moments["t_rms"][j], skew)
-                t_k = t_tdb[j] + x / 86400.0
-            elif "exptime" in moments:
-                t_k = t_tdb[j] + x_u * (moments["exptime"][j] / 86400.0)
-                w_k = w_u
-            else:
-                t_k, w_k = np.array([t_tdb[j]]), np.array([1.0])
-                if meter:
-                    bare.append(int(disk_rows[j]))
-            rows.append(np.full(t_k.size, j, dtype=int))
-            ts.append(t_k)
-            ws.append(w_k)
-        if bare:
-            logger.warning(
-                "%s exposure_meter: no bins for data rows %s and no "
-                "exposure columns: those spectra are modeled at their "
-                "midpoints (up to ~1.3 m/s (exposure/1 h)^2 off; "
-                "Tronsgaard et al. 2019).",
-                where,
-                bare,
-            )
-        if worst * 86400.0 > 1.0:
-            logger.warning(
-                "%s exposure_meter: a spectrum's photon-weighted mean time "
-                "differs from its time-column tag by up to %.1f s; the model "
-                "uses the meter (the tag only places the plotted point).",
-                where,
-                worst * 86400.0,
-            )
-        return np.concatenate(rows), np.concatenate(ts), np.concatenate(ws)
-
-    def _read_exposure_meter(self, i, disk_rows):
-        """Raw file ``i``'s ``exposure_meter:`` file as ``{row: (t, counts)}``
-        keyed by the file-local (sorted, unmasked) row, each bin expanded
-        into its 3-node Gauss-Legendre sub-points (a bin is a uniform box
-        of photons: its moments through degree 5 are then exact), times
-        converted exactly as the data's (``_to_observer_tdb``).  ``{}``
-        without one.
-
-        The file (long format; rvinstrument.md, docs/raw_redshift_data.md):
-        whitespace columns ``t_mid t dt counts``, ``#`` comments.
-        ``t_mid`` is the exposure's midpoint EXACTLY as the data file's
-        time column writes it, which is how a bin finds its exposure
-        (within ``METER_MATCH_TOL_D``; no match, or more than one, raises
-        -- a bin of a masked exposure is ignored); ``t`` the bin center in
-        the data file's own time system, ``dt`` its width (s), ``counts``
-        the photons (or anything proportional) in it.
-        """
-        from .redshift import uniform_exposure_rule
-
-        path = self.config[i].get("exposure_meter")
-        if path is None:
-            return {}
-        where = f"[{self.prefix}.{self.names[i]}] exposure_meter: {path!r}"
-        try:
-            tab = np.loadtxt(path, comments="#", ndmin=2)
-        except (OSError, ValueError) as e:
-            raise ValueError(
-                f"{where} could not be read as four numeric columns "
-                f"(t_mid, t, dt, counts): {e}"
-            ) from e
-        if tab.shape[1] != 4 or tab.shape[0] == 0:
-            raise ValueError(
-                f"{where} must have four columns (t_mid, t, dt[s], counts) "
-                f"and at least one row; got shape {tab.shape}."
-            )
-        t_mid, t, dt, counts = tab.T
-        if not np.all(np.isfinite(dt) & (dt > 0.0)):
-            raise ValueError(f"{where}: dt (bin width, s) must be > 0.")
-        if not np.all(np.isfinite(counts) & (counts >= 0.0)):
-            raise ValueError(f"{where}: counts must be finite and >= 0.")
-        # The data file's tags as written, every on-disk row (masked ones
-        # too, so a masked exposure's bins are recognized, not unmatched).
-        spec = self.column_specs[i] or {}
-        roles = ("time", "rv", "err") + tuple(
-            r for r in EXPOSURE_ROLES if r in spec
-        )
-        tags = (
-            self._select_columns(self._read_table(i), i, roles, detrend=True)
-            .iloc[:, 0]
-            .values.astype(float)
-        )
-        local = {int(r): j for j, r in enumerate(disk_rows)}
-        out_t, out_c, out_row = [], [], []
-        x3, w3 = uniform_exposure_rule(3)
-        t_obs = self._to_observer_tdb(t, i, self.observers[i])
-        for m in np.unique(t_mid):
-            hit = np.nonzero(np.abs(tags - m) < METER_MATCH_TOL_D)[0]
-            if hit.size != 1:
-                raise ValueError(
-                    f"{where}: t_mid {m!r} matches "
-                    + ("no" if hit.size == 0 else f"{hit.size}")
-                    + f" data-file time tags within {METER_MATCH_TOL_D} d; "
-                    f"write each exposure's midpoint exactly as the data "
-                    f"file does."
-                )
-            r = int(hit[0])
-            if r not in local:
-                continue  # a masked exposure
-            sel = t_mid == m
-            if not np.any(counts[sel] > 0.0):
-                raise ValueError(
-                    f"{where}: exposure t_mid {m!r} has no counts."
-                )
-            sub_t = (
-                t_obs[sel][:, None] + x3[None, :] * dt[sel][:, None] / 86400.0
-            )
-            sub_c = counts[sel][:, None] * w3[None, :]
-            out_row.append(local[r])
-            out_t.append(sub_t.ravel())
-            out_c.append(sub_c.ravel())
-        return {r: (tt, cc) for r, tt, cc in zip(out_row, out_t, out_c)}
 
     def _seed_star(self, i):
         """The start star for file ``i``'s seeds, internal units:
@@ -758,7 +693,7 @@ class RVInstrument(Instrument):
         )
 
     def _concat_raw_observers(self):
-        """The raw files' sub-exposure nodes (``_exposure_nodes``),
+        """The raw files' sub-exposure nodes (``Instrument.exposure_node_table``),
         concatenated in row order, and the rows they sit on
         (``self._raw_rows``, a concrete index array: the likelihood writes
         the raw model into exactly those rows).
@@ -808,6 +743,55 @@ class RVInstrument(Instrument):
         self._raw_nodes["averaged"] = bool(
             self._raw_nodes["t_tdb"].size > self._raw_rows.size
         )
+
+    def _concat_corrected_nodes(self, corr_nodes):
+        """The averaged CORRECTED files' node tables, concatenated
+        (``self._corr_nodes``; None when no corrected file averages):
+        ``t`` (M,) BJD_TDB node times, ``row`` (M,) the position in
+        ``rows`` each averages into, ``w`` (M,) its weight, ``rows`` the
+        data rows averaged (every row of those files), ``blocks`` the
+        per-file node blocks (``_rv_model``'s)."""
+        if not corr_nodes:
+            self._corr_nodes = None
+            return
+        idx = sorted(corr_nodes)
+        rows = np.concatenate([np.arange(*self.row_ranges[i]) for i in idx])
+        row_off = np.cumsum(
+            [0] + [self.rows(i).stop - self.rows(i).start for i in idx]
+        )
+        node_off = np.cumsum([0] + [corr_nodes[i][1].size for i in idx])
+        self._corr_nodes = {
+            "t": np.concatenate([corr_nodes[i][1] for i in idx]),
+            "row": np.concatenate(
+                [corr_nodes[i][0] + row_off[k] for k, i in enumerate(idx)]
+            ).astype(int),
+            "w": np.concatenate([corr_nodes[i][2] for i in idx]),
+            "rows": rows.astype(int),
+            "blocks": [
+                (i, np.arange(node_off[k], node_off[k + 1]))
+                for k, i in enumerate(idx)
+            ],
+        }
+
+    def _smear_corrected(self, system, model, offset):
+        """``model`` with every averaged corrected file's rows replaced by
+        ``gamma + <reflex>``: the star's velocity (every orbit, the RM
+        anomaly of an rm: file included) evaluated at each sub-exposure
+        node by the one builder (``_rv_model``) and averaged over the
+        exposure (``Instrument.node_mean``) -- the measured velocity of an
+        exposure is the photon-weighted mean of the instantaneous one, and
+        the star's flux is constant, so the weights are the exposure's own
+        (uniform, its moments, or its meter)."""
+        nodes = self._corr_nodes
+        v, _ = self._rv_model(
+            system,
+            pt.as_tensor_variable(nodes["t"]),
+            nodes["blocks"],
+            offset=None,
+        )
+        rows = nodes["rows"]
+        v_avg = self.node_mean(v, nodes["row"], nodes["w"], rows.size)
+        return pt.set_subtensor(model[rows], offset[rows] + v_avg)
 
     def _reference_epoch(self, system):
         """The BJD_TDB epoch star.ra/dec/pm_ra/pm_dec refer to.
@@ -1103,11 +1087,11 @@ class RVInstrument(Instrument):
         if not self._ltt_unsupported_warned:
             self._ltt_unsupported_warned = True
             logger.warning(
-                "[%s] light-travel-time correction of the RV reflex "
-                "disabled for the Keplerian orbits -- the orbit component "
-                "does not define %s (its bodies did not resolve). Set "
+                "%s light-travel-time correction of the RV reflex disabled "
+                "for the Keplerian orbits: the orbit component does not "
+                "define %s (its bodies did not resolve).  Set "
                 "light_travel_time: false on the RV files to silence this.",
-                self.prefix,
+                self.log_tag(),
                 ", ".join(ltt.REQUIRED_ORBIT_PARAMS + ("sini",)),
             )
         return False
@@ -1494,7 +1478,7 @@ class RVInstrument(Instrument):
                 )
             )
         if np.isfinite(signal.amplitude) and signal.amplitude > 0.0:
-            logger.info(
+            logger.debug(
                 "[%s] RV semi-amplitude estimate moved from %.4g to %.4g m/s (the "
                 "Lomb-Scargle sinusoid's semi-amplitude replaces "
                 "sqrt(2) x scatter).",
@@ -1555,16 +1539,17 @@ class RVInstrument(Instrument):
         if np.isfinite(median_err) and median_err > 0.0:
             logger.warning(
                 "[%s] the RVs carry no scatter about their per-instrument "
-                "means; seeding K from the median error bar (%.3g m/s) "
-                "instead.",
+                "means, so K starts at the median error bar (%.3g m/s).  "
+                "Check the RV files' velocity column.",
                 self.prefix,
                 median_err,
             )
             return median_err
 
         logger.warning(
-            "[%s] the RVs carry neither scatter nor usable error bars; "
-            "seeding K at 1 m/s.",
+            "[%s] the RVs carry neither scatter nor usable error bars, so K "
+            "starts at 1 m/s.  Check the RV files' velocity and error "
+            "columns.",
             self.prefix,
         )
         return 1.0
@@ -1766,7 +1751,11 @@ class RVInstrument(Instrument):
         # is a 201 x 64 quadrature PER ROW; on a 40-of-73-row example it was
         # 83% wasted work).
         if any(self.rm_orbit):
-            from ..rm import compute_rm_rv, resolve_rm_indices
+            from ..rm import (
+                compute_rm_rv,
+                resolve_rm_indices,
+                rm_quadrature_at_start,
+            )
 
             rv_ms_per_internal = float((u.solRad / u.d).to(u.m / u.s))
             omap_list = list(omap)
@@ -1798,6 +1787,15 @@ class RVInstrument(Instrument):
                         f"); the RM anomaly can only be modeled on an orbit "
                         f"the star is a body of."
                     )
+                quadrature = None
+                if self.rm_model[inst_idx] == "hirano2011":
+                    # The first evaluation is the build's, inside the model
+                    # context; the charts' come later and reuse it.
+                    if inst_idx not in self._rm_quadrature:
+                        self._rm_quadrature[inst_idx] = rm_quadrature_at_start(
+                            system, oidx, self.rm_resolution[inst_idx]
+                        )
+                    quadrature = self._rm_quadrature[inst_idx][:2]
                 rm_ms = compute_rm_rv(
                     system,
                     t[rows],
@@ -1806,6 +1804,8 @@ class RVInstrument(Instrument):
                     bidx,
                     model=self.rm_model[inst_idx],
                     light_travel_time_active=self.light_travel_time[inst_idx],
+                    resolution=self.rm_resolution[inst_idx],
+                    quadrature=quadrature,
                 )  # (len(rows),) m/s
                 rm_internal = rm_ms / rv_ms_per_internal
                 rv_model = pt.inc_subtensor(rv_model[rows], rm_internal)
@@ -1823,6 +1823,111 @@ class RVInstrument(Instrument):
             blocks.append((i, np.arange(sl.start, sl.stop)))
         return blocks
 
+    def _rv_model_at_data(self, system, time):
+        """The likelihood's detrend-free model on the data's own times:
+        ``(rv_model, rv_matrix, bary)``, internal units.  ``bary`` is the
+        gap between it and the plotted corrected-mode curve (gamma + the
+        instantaneous reflex at each tag) where they depart -- a raw file's
+        in-graph barycentric correction, or an exposure-averaged corrected
+        file -- else None (``_plotted_rv``)."""
+        if any(self.raw):
+            # Some file is raw: its rows are the in-graph barycentric
+            # correction of the fitted star (_raw_rv_model).
+            rv_model, rv_matrix, kep, offset = self._raw_rv_model(
+                system, time, self._data_blocks()
+            )
+            if self._corr_nodes is not None:
+                rv_model = self._smear_corrected(system, rv_model, offset)
+            return rv_model, rv_matrix, rv_model - (offset + kep)
+        if self._corr_nodes is not None:
+            kep, rv_matrix = self._rv_model(
+                system, time, self._data_blocks(), offset=None
+            )
+            offset = self.gamma.value[self.inst_map_tensor]
+            rv_model = self._smear_corrected(system, offset + kep, offset)
+            return rv_model, rv_matrix, rv_model - (offset + kep)
+        rv_model, rv_matrix = self._rv_model(
+            system,
+            time,
+            self._data_blocks(),
+            offset=self.gamma.value[self.inst_map_tensor],
+        )
+        return rv_model, rv_matrix, None
+
+    def _exposure_check_terms(self, system):
+        """``Instrument._exposure_check_terms``: the likelihood's
+        detrend-free model at the data (``_rv_model_at_data``) and its
+        sigma, internal units.  ``_raw_rv_model`` stashes its node-time
+        BJD for the plots; the check's own build must not replace the
+        likelihood's, so it is put back."""
+        saved = self.__dict__.get("_raw_t_bary_node")
+        try:
+            rv_model, _, _ = self._rv_model_at_data(
+                system, pt.as_tensor_variable(self.time)
+            )
+        finally:
+            self._raw_t_bary_node = saved
+        sigma = self.total_sigma(pt.as_tensor_variable(self.err))
+        return [(self.inst_map, rv_model, sigma)]
+
+    def _refresh_exposure_state(self):
+        """Every node table follows the node counts: the averaged corrected
+        files' (``_corr_nodes``) and the raw files' nodes with the
+        observer's barycentric terms at each (``_raw_nodes``).  The seeds
+        read at load (a raw file's start-star correction) are not redone:
+        they are seeds."""
+        from .redshift import observer_terms
+
+        corr_nodes = {}
+        for i in range(self.n_elements):
+            t, moments, disk_rows = self._exposure_inputs[i]
+            if self.raw[i]:
+                loc = self.observers[i]
+                node_row, t_node, w_node = self.exposure_node_table(
+                    i, t, moments, disk_rows, observer_time=loc, quiet=True
+                )
+                rec = self._raw_files[i]
+                rec["node_row"] = node_row
+                rec["node_t_tdb"] = t_node
+                rec["node_w"] = w_node
+                rec["node_obs"] = (
+                    observer_terms(
+                        t_node, loc, self.time_specs[i]["ephemeris"]
+                    )
+                    if t_node.size > t.size
+                    else rec["obs"]
+                )
+            else:
+                node = self.exposure_node_table(
+                    i, t, moments, disk_rows, quiet=True
+                )
+                if node[0].size > t.size:
+                    corr_nodes[i] = node
+        if any(self.raw):
+            self._concat_raw_observers()
+        self._concat_corrected_nodes(corr_nodes)
+
+    def posterior_warnings(self, system):
+        """An RM file whose posterior vsini / beta passed the ratio its
+        kernel was sized for at build time (rm.rm_posterior_ratio_warning)."""
+        from ..rm import resolve_rm_indices, rm_posterior_ratio_warning
+
+        out = []
+        for inst_idx, (_, _, r_max) in sorted(self._rm_quadrature.items()):
+            oidx, _, _ = resolve_rm_indices(
+                system, self.rm_orbit[inst_idx], self.rm_band[inst_idx]
+            )
+            msg = rm_posterior_ratio_warning(
+                system,
+                oidx,
+                self.rm_resolution[inst_idx],
+                r_max,
+                f"{self.prefix}.{self.names[inst_idx]}",
+            )
+            if msg is not None:
+                out.append(msg)
+        return out
+
     def build_likelihood(self, model, system):
         time = pm.Data("rv_time", self.time)
         rv = pm.Data("rv_data", self.rv)
@@ -1839,23 +1944,16 @@ class RVInstrument(Instrument):
         # Retained as plain attributes (not Deterministics -- (N_obs,) per
         # draw per chain); compile_plotters compiles the matrix as the
         # plotted model AT the observations.
-        if any(self.raw):
-            # Some file is raw: its rows are the in-graph barycentric
-            # correction of the fitted star (_raw_rv_model).  The gap
-            # between that and the corrected-mode model (gamma + reflex)
-            # is kept for the plots, which draw the data as reflex +
-            # likelihood residual (_plotted_rv).
-            rv_model, rv_matrix, kep, offset = self._raw_rv_model(
-                system, time, self._data_blocks()
-            )
-            self._rv_bary_data_node = rv_model - (offset + kep)
-        else:
-            rv_model, rv_matrix = self._rv_model(
-                system,
-                time,
-                self._data_blocks(),
-                offset=self.gamma.value[self.inst_map_tensor],
-            )
+        # Whether the likelihood's model departs from the plotted
+        # corrected-mode curve (gamma + the instantaneous reflex at each
+        # tag) at some row: a raw file's in-graph barycentric correction,
+        # or an exposure-averaged corrected file.  The gap is kept for the
+        # plots, which draw such data as reflex + likelihood residual
+        # (_plotted_rv).
+        self._model_departs = any(self.raw) or self._corr_nodes is not None
+        rv_model, rv_matrix, bary = self._rv_model_at_data(system, time)
+        if bary is not None:
+            self._rv_bary_data_node = bary
         self._rv_model_data_node = rv_model
         self._rv_matrix_data_node = rv_matrix
 
@@ -1914,6 +2012,23 @@ class RVInstrument(Instrument):
         get_collector(system).add_software("exoplanet-core")
         if any(self.raw):
             self._add_raw_prose(system)
+        if self._corr_nodes is not None:
+            names = sorted(
+                {
+                    self.display_label(int(i))
+                    for i, _ in self._corr_nodes["blocks"]
+                }
+            )
+            get_collector(system).add(
+                "The barycentric-corrected velocities of "
+                + latex_escape(", ".join(names))
+                + " were modeled as the average of the stellar velocity "
+                "over each exposure rather than its value at the exposure "
+                "midpoint.",
+                section="orbits",
+                key=f"{self.prefix}.corrected_exposure_average",
+                rank=24,
+            )
 
     def _add_raw_prose(self, system):
         """The raw-redshift sentence (outputs.md: declared where the model
@@ -1981,6 +2096,7 @@ class RVInstrument(Instrument):
             self.rm_band[i],
             self.rm_model[i],
             bool(self.light_travel_time[i]),
+            self.rm_resolution[i],
         )
 
     def _plot_layout(self):
@@ -2057,7 +2173,7 @@ class RVInstrument(Instrument):
                 outputs=[rv_full_node, rv_matrix_node],
                 on_unused_input="ignore",
             )
-            if any(self.raw):
+            if self._model_departs:
                 self._rv_bary_fn = pytensor.function(
                     inputs=param_symbols,
                     outputs=self._rv_bary_data_node,
@@ -2100,8 +2216,11 @@ class RVInstrument(Instrument):
         likelihood's own residual: ``data - (model - (gamma + reflex))``
         (``_rv_bary_data_node``, compiled from the likelihood's graph).
         Without a point (the data-only preview) a raw file is drawn as
-        measured."""
-        if point is None or not any(self.raw):
+        measured.  An exposure-averaged CORRECTED file is drawn the same
+        way: its likelihood model is the exposure mean, the plotted curve
+        the instantaneous reflex at the tag, and the datum carries the
+        likelihood's own residual from the mean (``_smear_corrected``)."""
+        if point is None or not self._model_departs:
             return self.rv
         bary = self._rv_bary_fn(*self._point_to_plot_params(point, system))
         return self.rv - np.asarray(bary, dtype=float)
@@ -2575,8 +2694,9 @@ class RVInstrument(Instrument):
             + self.detrend_dep_labels()
             + self.gp_dep_labels()
         )
-        if point is not None and any(self.raw):
-            # The raw data move with the star too (_plotted_rv).
+        if point is not None and self._model_departs:
+            # Raw or exposure-averaged data move with the model too
+            # (_plotted_rv).
             numpy_deps = numpy_deps + self._model_trace_param_deps(
                 self._rv_bary_data_node, system
             )

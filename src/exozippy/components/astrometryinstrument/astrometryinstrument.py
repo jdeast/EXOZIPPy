@@ -41,9 +41,9 @@ Supports three data modes (set per instrument via 'mode' in the config):
          the two components' errors (|corr| < 1).  Being a DIFFERENCE in
          one image it is immune to that image's frame registration, which
          a pair of abs datasets is not.  Modeled as theta_E times the
-         light curve's own trajectory at the observer (C9; the primary
-         offset from the lens center of mass for a binary lens, C12),
-         minus the source's own centroid shift (C30) -- the source is
+         light curve's own trajectory at the observer (C3.2; the primary
+         offset from the lens center of mass for a binary lens, C4.1),
+         minus the source's own centroid shift (C6.1) -- the source is
          measured through its images, the lens is not lensed.  Requires a
          mulensevent and its light curve; the primary source only.
 
@@ -179,11 +179,11 @@ on by default for Hipparcos data fit with another absolute dataset, and
 abscissae of the FAST and NDAC consortia are correlated and are treated as
 independent unless getdata merged them (--hip-merge-consortia).
 
-Astrometric microlensing (conventions.md C30; review 8.10.1 stage 1).  A
+Astrometric microlensing (conventions.md C6.1-C6.3; review 8.10.1 stage 1).  A
 gaia/abs dataset of a microlensing source carries, inside the
 five-parameter model, the point-lens centroid shift of the two images,
 delta_theta = -theta_E * dtheta/(u^2 + 2) (mas; dtheta the lens-minus-
-source separation of C9, so the shift points AWAY from the lens, peaks at
+source separation of C3.2, so the shift points AWAY from the lens, peaks at
 0.354 theta_E at u = sqrt(2) and decays only as theta_E/u -- support for
 years around the event, which is why it lives here and not in an event-
 window add-on).  theta_E enters as a linear amplitude on the trajectory
@@ -706,6 +706,13 @@ class AstrometryInstrument(Instrument):
     # out_scale is one scale in the data's own unit, and these files carry
     # two observables in different units.  _load_likelihood_config raises.
     supports_robust_likelihood = False
+    # Exposure smearing (instrument.md, "Exposure smearing"): a dataset with
+    # ninterp > 1 is modeled as the exposure-mean POSITION -- (dE, dN)
+    # averaged together on one set of nodes, every observable formed from
+    # the averaged vector afterwards (_exposure_model).  Gauss-Legendre:
+    # the track is smooth over an exposure, and no parity constrains it.
+    supports_exposure = True
+    EXPOSURE_RULE = "gauss"
 
     def __init__(self, config, config_manager):
         super().__init__(config, config_manager)
@@ -776,6 +783,18 @@ class AstrometryInstrument(Instrument):
                         f"'orbit:'."
                     )
             self.rel_orbit.append(idx)
+
+        # A catalog dataset observes a SOLUTION (positions, parallax and
+        # proper motion at one epoch), not a time series of exposures:
+        # there is nothing to average, so the exposure keys are refused.
+        for i, (m, c) in enumerate(zip(self.modes, self.config)):
+            stated = [k for k in self.EXPOSURE_KEYS if k in c]
+            if m == "catalog" and stated:
+                raise ValueError(
+                    f"[{self.prefix}.{self.names[i]}] mode 'catalog' is a "
+                    f"catalog solution, not a time series of exposures; "
+                    f"{', '.join(stated)} does not apply. Remove the key."
+                )
 
         self._parse_catalog_and_split_keys()
         self._parse_data_formats()
@@ -1056,8 +1075,8 @@ class AstrometryInstrument(Instrument):
             where=f"[{self.prefix}.{self.names[i]}]",
         )
         self._gaia_epoch_meta[i] = meta
-        logger.info(
-            f"[{self.prefix}.{self.names[i]}] Gaia epoch astrometry of "
+        logger.debug(
+            f"{self.log_tag(i)} Gaia epoch astrometry of "
             f"source {meta['source_id']}: {len(df)} along-scan CCD "
             f"observations used by AGIS, from {meta['n_transits']} "
             f"field-of-view transits; w measured from (ra0, dec0) = "
@@ -1079,18 +1098,19 @@ class AstrometryInstrument(Instrument):
         warned, not raised -- the fit can still be run to look."""
         ours = d["P_E"] * d["sin_psi"] + d["P_N"] * d["cos_psi"]
         diff = float(np.max(np.abs(ours - d["plx_al_dpac"])))
-        msg = (
-            f"[{self.prefix}.{self.names[i]}] along-scan parallax factors, "
-            f"model minus DPAC: max |diff| = {diff:.1e}"
-        )
         if diff > self.PARALLAX_FACTOR_TOL:
             logger.warning(
-                msg + f" exceeds {self.PARALLAX_FACTOR_TOL:g}: the "
-                f"spacecraft ephemeris, the observer or the time "
-                f"conversion disagrees with Gaia's own."
+                f"{self.log_tag(i)} along-scan parallax factors differ from "
+                f"DPAC's by up to {diff:.1e} (tolerance "
+                f"{self.PARALLAX_FACTOR_TOL:g}): the spacecraft ephemeris, "
+                f"the observer or the time conversion disagrees with Gaia's "
+                f"own.  Check the dataset's time_* keys and observer."
             )
         else:
-            logger.info(msg + ".")
+            logger.debug(
+                f"{self.log_tag(i)} along-scan parallax factors, model minus "
+                f"DPAC: max |diff| = {diff:.1e}."
+            )
 
     @property
     def prefix(self):
@@ -1256,7 +1276,7 @@ class AstrometryInstrument(Instrument):
                 "doc": (
                     "gaia/abs/catalog only. Model the astrometric microlensing "
                     "centroid shift of this dataset's star when it is a "
-                    "microlensing source (conventions.md C30): the "
+                    "microlensing source (conventions.md C6.1, C6.3): the "
                     "point-lens shift theta_E*u/(u^2+2) away from the lens, "
                     "diluted by the blend and with the blend's own drag. "
                     "Default true whenever a mulensevent: block exists and "
@@ -1285,6 +1305,7 @@ class AstrometryInstrument(Instrument):
             {
                 "key": "psf_stars",
                 "kind": "option",
+                "refers_to": ["star"],
                 "accepts": None,
                 "required": False,
                 "doc": (
@@ -1443,6 +1464,7 @@ class AstrometryInstrument(Instrument):
                 ),
             ),
             *cls._time_config_schema(),
+            *cls._exposure_config_schema(),
             cls._plot_style_config_schema(),
             cls._label_config_schema(),
         ]
@@ -1454,6 +1476,7 @@ class AstrometryInstrument(Instrument):
         """Load per-instrument astrometry and precompute parallax factors."""
         self.datasets = []
         self.jittervar_lower = [0.0] * self.n_elements
+        self.n_obs_per_element = [0] * self.n_elements
         self.n_total_obs = 0
 
         event = getattr(system, "mulensevent", None)
@@ -1501,7 +1524,7 @@ class AstrometryInstrument(Instrument):
                 ref_ndx = int(system.mulensevent.source_bodies[0][1])
             if mode == "lensrel":
                 # The trajectory is the PRIMARY SOURCE's line of sight, so
-                # the observer is placed toward it (C4); star_ndx plays no
+                # the observer is placed toward it (C2.1); star_ndx plays no
                 # part in this mode.
                 if event is None:
                     raise ValueError(
@@ -1652,7 +1675,11 @@ class AstrometryInstrument(Instrument):
                 )
             self.jittervar_lower[i] = self._jitter_floor([min_err])
             # A catalog dataset observes its n_par solution, not its epochs.
-            self.n_total_obs += d["n_par"] if mode == "catalog" else len(t)
+            n_obs_i = d["n_par"] if mode == "catalog" else len(t)
+            self.n_total_obs += n_obs_i
+            # What register_parameters needs to decide whether this file can
+            # estimate a jitter at all (see _pin_underdetermined_jitter).
+            self.n_obs_per_element[i] = int(n_obs_i)
             self.datasets.append(d)
 
         # Reference epoch for ra/dec/pm: first explicit config wins, else the
@@ -1694,8 +1721,8 @@ class AstrometryInstrument(Instrument):
             self.epoch = (
                 float(np.mean(np.concatenate(t_all))) if t_all else 0.0
             )
-        logger.info(
-            f"[{self.prefix}] reference epoch for ra/dec/pm: {self.epoch:.4f}"
+        logger.debug(
+            f"{self.log_tag()} reference epoch for ra/dec/pm: {self.epoch:.4f}"
         )
         self.fithipframe = resolve_frame_defaults(self)
 
@@ -1761,7 +1788,7 @@ class AstrometryInstrument(Instrument):
             (t0, t1), n = kind[1], kind[2]
             epochs = np.linspace(t0, t1, n)
             logger.warning(
-                f"{where} no catalog_epochs given: the model track is "
+                f"{self.log_tag(i)} no catalog_epochs given: the model track is "
                 f"fit at {n} UNIFORM epochs over [{t0:.2f}, {t1:.2f}] "
                 f"BJD_TDB, standing in for the catalog's real epochs and "
                 f"weights.  Where the track is not linear (an orbit, the "
@@ -1780,8 +1807,8 @@ class AstrometryInstrument(Instrument):
         d["y_obs"] = np.asarray(y, dtype=float)
         d["cov"] = cov
         d["param_names"] = CATALOG_PARAM_NAMES[n_par]
-        logger.info(
-            f"{where} catalog solution ({n_par} parameters) at epoch "
+        logger.debug(
+            f"{self.log_tag(i)} catalog solution ({n_par} parameters) at epoch "
             f"{row['time']:.4f} BJD_TDB, modeled from {len(epochs)} epochs "
             f"over [{epochs[0]:.2f}, {epochs[-1]:.2f}]."
         )
@@ -1923,6 +1950,7 @@ class AstrometryInstrument(Instrument):
         active = [m in ABSOLUTE_MODES for m in self.modes]
         self.manifest = {"fluxfrac": {"mask": active, "inactive_value": 0.0}}
         self._register_noise(self.manifest, self.jittervar_lower)
+        self._pin_underdetermined_jitter(self.manifest)
         if "catalog" in self.modes:
             # A catalog solution's covariance is its own error model, and a
             # jitter in mas^2 has no meaning on a vector that mixes mas and
@@ -1966,13 +1994,12 @@ class AstrometryInstrument(Instrument):
                     # `fluxfrac_sed` Deterministic that enters no model.
                     if c.get("companion_star_ndx") is not None:
                         logger.warning(
-                            f"[{self.prefix}.{self.names[i]}] "
-                            f"companion_star_ndx is a gaia/abs key (it "
-                            f"selects the photocenter flux fraction) and "
-                            f"this dataset is mode '{self.modes[i]}'; it is "
-                            f"ignored. Relative astrometry weighs each "
-                            f"nested orbit's photocenter from the SED in "
-                            f"`band:` instead."
+                            f"{self.log_tag(i)} companion_star_ndx is "
+                            f"ignored: it is a gaia/abs key (it selects the "
+                            f"photocenter flux fraction), and this dataset "
+                            f"is mode '{self.modes[i]}'.  Remove it; relative "
+                            f"astrometry weighs each nested orbit's "
+                            f"photocenter from the SED in `band:` instead."
                         )
                     continue
                 stars = photocenter_stars(c, self.config_manager.system_config)
@@ -1995,7 +2022,7 @@ class AstrometryInstrument(Instrument):
                 self.manifest["fluxfrac"], pinned["overrides"]
             )
 
-        # Astrometric microlensing (conventions.md C30).  Resolved here,
+        # Astrometric microlensing (conventions.md C6.3).  Resolved here,
         # at stage 3, because it needs source.star_map (stage 2) and it
         # declares parameters: the blend photocenter offsets, one pair per
         # LENSED gaia/abs dataset and INACTIVE elsewhere (the fluxfrac
@@ -2021,6 +2048,81 @@ class AstrometryInstrument(Instrument):
                     "mask": list(self.fithipframe),
                     "inactive_value": 0.0,
                 }
+
+    # Below this many epochs a free jitter is not a measurement (review
+    # 7.6.5, JDE ruling 2026-11-09).  MOA-2008-BLG-379 is the worked
+    # example: TWO Keck epochs of lens-source separation, errors measured at
+    # 0.44-1.55 mas, and the posterior jitter came back 4.7 +8.2/-2.6 mas
+    # with only 4% of draws below 1 mas.  That is not a noise estimate, it
+    # is the Keck constraint being switched off: the fitted heliocentric
+    # mu_rel moved 4.4 and 3.0 paper-sigma, the 2 epochs' linear-motion
+    # chi2 went 3.9 -> 29, and theta_E rose 9.5% to +1.4 sigma from the
+    # published value, buying back the rho the source SED could not absorb
+    # for ~7 nats of normalization on 4 points.
+    _JITTER_MIN_EPOCHS = 5
+
+    def _pin_underdetermined_jitter(self, manifest):
+        """Pin `jitter_variance` at zero on files too short to estimate one.
+
+        A STRUCTURAL pin, through the manifest ``"overrides"`` channel like
+        every other one in this component -- never a write into
+        ``config_manager.user_params``, which would report this component's
+        decision back as the user's own (components.md, and the comment on
+        the SED fluxfrac pin above).  The override sits below
+        PRECEDENCE_USER, so a params file that gives this element a prior or
+        bounds lifts it (ConfigManager._user_lifts_pin, #687), as does
+        ``sigma: null``, "no prior at all".
+
+        Zero is the default VALUE because it is the only one the component
+        can justify: nothing here knows a given instrument's astrometric
+        systematics, and a quoted error bar is already supposed to carry
+        them.  A user who knows better states the number (review 7.6.5's
+        question (2); the value is theirs to choose, the default is not to
+        invent one).
+
+        Long files are untouched: Gaia epoch astrometry has hundreds of
+        epochs and estimates its jitter perfectly well.
+        """
+        entry = manifest.get("jitter_variance")
+        if entry is None:
+            return manifest
+        counts = getattr(self, "n_obs_per_element", None)
+        if not counts:
+            return manifest
+
+        short = [
+            i
+            for i in range(self.n_elements)
+            if 0 < int(counts[i]) < self._JITTER_MIN_EPOCHS
+        ]
+        if not short:
+            return manifest
+
+        entry = dict(entry or {})
+        overrides = dict(entry.get("overrides") or {})
+        sigma = list(overrides.get("sigma", [None] * self.n_elements))
+        initval = list(overrides.get("initval", [None] * self.n_elements))
+        for i in short:
+            sigma[i] = 0.0
+            # A pin must say what it pins to (components/parameter.md).
+            if initval[i] is None:
+                initval[i] = 0.0
+            logger.info(
+                f"[{self.prefix}.{self.names[i]}] {int(counts[i])} epochs is "
+                f"too few to estimate an astrometric jitter, so "
+                f"jitter_variance is PINNED at 0 (fewer than "
+                f"{self._JITTER_MIN_EPOCHS}; review 7.6.5).  The quoted "
+                f"error bars are then the whole error model.  To fit it "
+                f"anyway give `astrometryinstrument."
+                f"{self.names[i]}.jitter_variance` a prior or bounds in the "
+                f"params file, or pin it to a value you trust with "
+                f"`{{initval: <mas^2>, sigma: 0}}`."
+            )
+        overrides["sigma"] = sigma
+        overrides["initval"] = initval
+        entry["overrides"] = overrides
+        manifest["jitter_variance"] = entry
+        return manifest
 
     def _check_sed_pair(self, system, i, target, other):
         """The SED path's ``companion_star_ndx`` must name ANOTHER star of
@@ -2094,9 +2196,9 @@ class AstrometryInstrument(Instrument):
                 # geocentric frame anchor, as for a lensed abs dataset.
                 if flag is not None:
                     logger.warning(
-                        f"[{where}] microlensing is a gaia/abs key; a "
-                        f"'lensrel' dataset is the lens-source trajectory "
-                        f"by definition and the key is ignored."
+                        f"{self.log_tag(i)} microlensing: is ignored: it is "
+                        f"a gaia/abs key, and a 'lensrel' dataset is the "
+                        f"lens-source trajectory by definition.  Remove it."
                     )
                 event.check_lens_offset_supported(where)
                 self._lens_phot[i] = self._resolve_lens_photometry(system, i)
@@ -2104,10 +2206,10 @@ class AstrometryInstrument(Instrument):
             if self.modes[i] == "rel":
                 if explicit_on:
                     logger.warning(
-                        f"[{where}] microlensing is a gaia/abs key (the "
-                        f"centroid shift of the lensed star's absolute "
-                        f"position); this dataset is mode 'rel' and the "
-                        f"key is ignored."
+                        f"{self.log_tag(i)} microlensing: is ignored: it is "
+                        f"a gaia/abs key (the centroid shift of the lensed "
+                        f"star's absolute position), and this dataset is "
+                        f"mode 'rel'.  Remove it."
                     )
                 continue
             if event is None:
@@ -2290,6 +2392,17 @@ class AstrometryInstrument(Instrument):
                         )
                 self._background[i] = k
 
+    def sed_flux_bands(self, system):
+        """Every dataset's ``band:`` (``Component.sed_flux_bands``).
+
+        Conservative, as ``SED.photometric_readers`` is for astrometry: the
+        SED fluxfrac of a gaia/abs photocenter, the psf_stars split and a
+        rel dataset's nested-orbit weighting all read the SED in the
+        dataset's band, and which of them applies is settled only at
+        stage 3.  A band named here needs a BC column (synthesized if the
+        published tables lack it); none is ever silently dropped."""
+        return {c["band"] for c in self.config if c.get("band") is not None}
+
     def has_split(self, i):
         """Does dataset ``i`` weigh its PSF member by member (psf_stars
         and/or a background) instead of the one fixed blend?"""
@@ -2356,8 +2469,8 @@ class AstrometryInstrument(Instrument):
                 "shape": (len(owners),),
                 "element_owners": owners,
             }
-            logger.info(
-                f"[{self.prefix}] psf_fluxratio SAMPLED on "
+            logger.debug(
+                f"{self.log_tag()} psf_fluxratio SAMPLED on "
                 f"{sorted(set(owners))} (each psf_stars member's flux "
                 f"relative to the source's baseline flux in the dataset's "
                 f"band), uniform on the defaults.yaml bounds [0, 1000] "
@@ -2836,16 +2949,17 @@ class AstrometryInstrument(Instrument):
                 F_p = group_flux(prim_stars)
                 return F_c / (F_c + F_p)
             logger.warning(
-                f"astrometryinstrument {self.names[i]}: band filter "
-                f"'{filter_key}' is not in the SED's BC grid; "
-                f"approximating the photocenter of orbit "
-                f"{orbits.names[o2]} by its barycenter."
+                f"{self.log_tag(i)} band filter '{filter_key}' is not in the "
+                f"SED's BC grid, so the photocenter of orbit "
+                f"{orbits.names[o2]} is approximated by its barycenter.  "
+                f"Name a band whose filter the grid has in `band:`."
             )
             return None
         logger.warning(
-            f"astrometryinstrument {self.names[i]}: both sides of nested "
-            f"orbit {orbits.names[o2]} are luminous but no band/sed is "
-            f"configured; approximating its photocenter by its barycenter."
+            f"{self.log_tag(i)} both sides of nested orbit "
+            f"{orbits.names[o2]} are luminous but no band/sed is configured, "
+            f"so its photocenter is approximated by its barycenter.  Set "
+            f"`band:` on the dataset (with an sed block) to weight it by flux."
         )
         return None
 
@@ -2912,12 +3026,12 @@ class AstrometryInstrument(Instrument):
         """(dE, dN) in mas of a 'lensrel' dataset: the resolved lens minus
         its source, as one image measures them.
 
-        The lens-minus-source separation is theta_E times C9's trajectory at
+        The lens-minus-source separation is theta_E times C3.2's trajectory at
         the observer (``dev``: its Skowron deviations, as for every other
         consumer of the trajectory), with the luminous primary placed at its
-        offset from the lens center of mass (C12, ``MulensEvent.host_offset``).
+        offset from the lens center of mass (C4.1, ``MulensEvent.host_offset``).
         The source is measured through its images, so its position carries
-        the centroid shift (C30) and the difference loses it; the lens's own
+        the centroid shift (C6.1) and the difference loses it; the lens's own
         light is not lensed.  Neither is diluted by a blend: a resolved pair
         fit separates the two stars, which is the point of the mode.  The
         same trajectory, so the same t_E/pi_E/xallarap; years after the
@@ -2974,7 +3088,7 @@ class AstrometryInstrument(Instrument):
             dE = dE + dE_orb
             dN = dN + dN_orb
 
-        # Astrometric microlensing (C30), last: the shift and the blend
+        # Astrometric microlensing (C6.1, C6.3), last: the shift and the blend
         # drag are both referenced to the SOURCE's own track, which is what
         # (dE, dN) is at this point.
         i = d.get("index")
@@ -3009,7 +3123,7 @@ class AstrometryInstrument(Instrument):
 
     def _apply_lens(self, system, i, t, dev, dE, dN, P_E=None, P_N=None):
         """Add the microlensing centroid shift to the source track (dE, dN)
-        of lensed dataset ``i`` (conventions.md C30).
+        of lensed dataset ``i`` (conventions.md C6.1, C6.3).
 
         ``P_E``/``P_N`` are the parallax factors at ``t`` (the caller's,
         as for the source track); the blend split needs them for its
@@ -3106,6 +3220,116 @@ class AstrometryInstrument(Instrument):
             denom = denom + r_bg
         return dE + num_E / denom, dN + num_N / denom
 
+    def _smeared(self, i):
+        """Whether dataset ``i`` is modeled as an exposure average."""
+        return self.ninterp[i] > 1
+
+    def _needs_dev(self, i):
+        """Whether dataset ``i``'s model reads the observer's Skowron
+        deviations (a lensed source, or a lensrel pair)."""
+        lens_source = getattr(self, "_lens_source", None)
+        return self.modes[i] == "lensrel" or bool(
+            lens_source and lens_source[i] is not None
+        )
+
+    def _exposure_ephemeris(self, system, i, t):
+        """``(P_E, P_N, dev)`` at the ``(n, k)`` sub-exposure times of
+        dataset ``i``'s epochs ``t`` (numpy): the parallax factors and the
+        Skowron deviations from the observer's ephemeris AT each node, as
+        the unsmeared path computes them at each epoch (load_data,
+        _lens_ephemeris).  ``None`` for what the mode does not read (rel
+        reads neither; ``dev`` only where _needs_dev)."""
+        d = self.datasets[i]
+        offsets, _ = self.exposure_nodes(i)
+        t_sub = np.asarray(t, dtype=float)[:, None] + offsets[None, :]
+        if d["mode"] == "rel":
+            return None, None, None
+        xyz = observer_position_at_reception(
+            t_sub.ravel(),
+            d["ra_ref"],
+            d["dec_ref"],
+            observer_location=self.observers[i],
+        )
+        P_E, P_N = parallax_factors(xyz, d["ra_ref"], d["dec_ref"])
+        dev = None
+        if self._needs_dev(i):
+            dev = system.mulensevent.skowron_deviations(
+                t_sub.ravel(), xyz
+            ).reshape(t_sub.shape + (3,))
+        return P_E.reshape(t_sub.shape), P_N.reshape(t_sub.shape), dev
+
+    def _exposure_model(
+        self, system, i, t, beta=None, P_E=None, P_N=None, dev=None
+    ):
+        """(dE, dN) in mas of dataset ``i`` averaged over each exposure --
+        THE smeared expression, for the likelihood and the plots alike.
+
+        ``t`` is the epochs (numpy or a tensor of any length);
+        ``P_E``/``P_N`` (``(n, k)``) and ``dev`` (``(n, k, 3)``) the
+        ephemeris quantities at the sub-exposure nodes
+        (``_exposure_ephemeris``), as arrays or tensors.  The mode's own
+        builder (``_absolute_model``, ``_rel_model``, ``_lensrel_model``)
+        is evaluated on the flattened nodes and the POSITION is averaged:
+        dE and dN together, with one set of weights
+        (``Instrument.smear_file``).  Every observable is then formed from
+        the averaged vector by the caller -- the along-scan projection, the
+        separation and the position angle -- never averaged itself: the
+        projection is linear, so this is exact for gaia, while sep and pa
+        are not, and <pa> has no meaning across the +/-pi wrap
+        (instrument.md).  The microlensing centroid shift is part of the
+        builder, so it is averaged with the track it moves.
+        """
+        d = self.datasets[i]
+        mode = d["mode"]
+
+        def flat3(x):
+            return pt.as_tensor_variable(x).reshape((-1, 3))
+
+        def fn(t_sub):
+            t_flat = t_sub.reshape((-1,))
+            if mode == "rel":
+                dE, dN = self._rel_model(system, i, t_flat)
+            elif mode == "lensrel":
+                dE, dN = self._lensrel_model(system, i, t_flat, flat3(dev))
+            else:
+                dE, dN = self._absolute_model(
+                    system,
+                    d,
+                    t_flat,
+                    beta,
+                    P_E=pt.as_tensor_variable(P_E).reshape((-1,)),
+                    P_N=pt.as_tensor_variable(P_N).reshape((-1,)),
+                    dev=None if dev is None else flat3(dev),
+                )
+            return dE.reshape(t_sub.shape), dN.reshape(t_sub.shape)
+
+        return self.smear_file(fn, t, i)
+
+    def _exposure_linear_terms(self, system, d, t, point):
+        """The numpy pm + parallax (+ frame) terms averaged over each
+        exposure of dataset ``d`` at epochs ``t``: they are linear in time
+        and in the parallax factors, so their exposure mean is
+        ``_linear_terms`` at ``t`` with the node-averaged parallax factors
+        (the rule is symmetric, so the mean node time is the epoch)."""
+        i = d["index"]
+        P_E, P_N, _ = self._exposure_ephemeris(system, i, t)
+        _, w = self.exposure_nodes(i)
+        return self._linear_terms(
+            dict(d, P_E=P_E @ w, P_N=P_N @ w), t, point, system
+        )
+
+    def _eval_exposure(self, system, i, t, vals):
+        """Dataset ``i``'s exposure-averaged (dE, dN) at epochs ``t``, from
+        the compiled ``_exposure_model`` (``compile_plotters``)."""
+        t = np.asarray(t, dtype=np.float64)
+        k = int(self.ninterp[i])
+        P_E, P_N, dev = self._exposure_ephemeris(system, i, t)
+        if P_E is None:
+            P_E = P_N = np.zeros((len(t), k))
+        if dev is None:
+            dev = np.zeros((len(t), k, 3))
+        return self._compiled_exposure[i](t, P_E, P_N, dev, *vals)
+
     @staticmethod
     def _catalog_solution(d, dE, dN):
         """Catalog dataset ``d``'s modeled solution: its projection
@@ -3144,6 +3368,69 @@ class AstrometryInstrument(Instrument):
     # ------------------------------------------------------------------
     # Stage 7
     # ------------------------------------------------------------------
+    def _exposure_check_terms(self, system):
+        """``Instrument._exposure_check_terms``: each exposure-described
+        dataset's observables at its epochs, built from the exposure-mean
+        position (``_exposure_model``, the one smeared builder) exactly as
+        ``build_likelihood`` forms them -- gaia's along-scan abscissa, abs
+        and lensrel's (dE, dN), rel's separation and position angle -- with
+        their sigmas (jitter included).  lensrel's correlated pair is
+        checked on its two marginals: the check needs the size of the
+        smearing error, not the likelihood's conditional form."""
+        out = []
+        for i, d in enumerate(self.datasets):
+            if not self.exposure_described[i]:
+                continue
+            mode = d["mode"]
+            t = d["time"]
+            jv = self.jitter_variance.value[i]
+            if mode in ("gaia", "abs"):
+                beta = self._sed_beta_node(system, i)
+                dE, dN = self._exposure_model(
+                    system, i, t, beta, *self._exposure_ephemeris(system, i, t)
+                )
+            elif mode == "lensrel":
+                _, _, dev_sub = self._exposure_ephemeris(system, i, t)
+                dE, dN = self._exposure_model(system, i, t, dev=dev_sub)
+            elif mode == "rel":
+                dE, dN = self._exposure_model(system, i, t)
+            else:
+                raise ValueError(
+                    f"[{self.prefix}.{d['name']}] a {mode!r} dataset has no "
+                    f"exposure to check."
+                )
+            files = np.full(len(t), i, dtype=int)
+            if mode == "gaia":
+                out.append(
+                    (
+                        files,
+                        dE * d["sin_psi"] + dN * d["cos_psi"],
+                        pt.sqrt(pt.sqr(d["err"]) + jv),
+                    )
+                )
+            elif mode == "rel":
+                out.append(
+                    (
+                        files,
+                        pt.sqrt(pt.sqr(dE) + pt.sqr(dN)),
+                        pt.sqrt(pt.sqr(d["err_sep"]) + jv),
+                    )
+                )
+                # The likelihood's own wrapped residual, so two node counts
+                # never differ by the +/-pi wrap.
+                delta = pt.arctan2(dE, dN) - d["pa"]
+                out.append(
+                    (
+                        files,
+                        pt.arctan2(pt.sin(delta), pt.cos(delta)),
+                        pt.sqrt(d["err_pa"] ** 2 + jv / d["sep"] ** 2),
+                    )
+                )
+            else:
+                out.append((files, dE, pt.sqrt(pt.sqr(d["err_E"]) + jv)))
+                out.append((files, dN, pt.sqrt(pt.sqr(d["err_N"]) + jv)))
+        return out
+
     def build_likelihood(self, model, system):
         if not hasattr(system, "star"):
             raise ValueError(
@@ -3162,6 +3449,10 @@ class AstrometryInstrument(Instrument):
                 f"[{self.prefix}] relative astrometry requires an orbit component."
             )
 
+        # The (dE, dN) node each dataset's observables are formed from --
+        # exposure-averaged where the dataset smears -- retained so the
+        # plotted model can be pinned to it (tests/test_astrometry_exposure.py).
+        self._data_position_nodes = [None] * self.n_elements
         for i, d in enumerate(self.datasets):
             name = d["name"]
             mode = d["mode"]
@@ -3177,13 +3468,26 @@ class AstrometryInstrument(Instrument):
                     pm.Deterministic(
                         f"{self.prefix}.{name}.fluxfrac_sed", beta
                     )
-                dev = None
-                lens_source = getattr(self, "_lens_source", None)
-                if lens_source and lens_source[i] is not None:
-                    # The observer's geocentric deviations (C6) at THIS
-                    # dataset's epochs, in the frame t0_par anchors.
-                    dev = system.mulensevent.skowron_deviations(t, d["xyz"])
-                dE, dN = self._absolute_model(system, d, t, beta, dev=dev)
+                if self._smeared(i):
+                    dE, dN = self._exposure_model(
+                        system,
+                        i,
+                        t,
+                        beta,
+                        *self._exposure_ephemeris(system, i, t),
+                    )
+                else:
+                    dev = None
+                    lens_source = getattr(self, "_lens_source", None)
+                    if lens_source and lens_source[i] is not None:
+                        # The observer's geocentric deviations (C2.3) at
+                        # THIS dataset's epochs, in the frame t0_par
+                        # anchors.
+                        dev = system.mulensevent.skowron_deviations(
+                            t, d["xyz"]
+                        )
+                    dE, dN = self._absolute_model(system, d, t, beta, dev=dev)
+                self._data_position_nodes[i] = (dE, dN)
 
             if mode == "gaia":
                 w_model = dE * d["sin_psi"] + dN * d["cos_psi"]
@@ -3198,8 +3502,13 @@ class AstrometryInstrument(Instrument):
                 )
 
             elif mode == "lensrel":
-                dev = system.mulensevent.skowron_deviations(t, d["xyz"])
-                dE, dN = self._lensrel_model(system, i, t, dev)
+                if self._smeared(i):
+                    _, _, dev_sub = self._exposure_ephemeris(system, i, t)
+                    dE, dN = self._exposure_model(system, i, t, dev=dev_sub)
+                else:
+                    dev = system.mulensevent.skowron_deviations(t, d["xyz"])
+                    dE, dN = self._lensrel_model(system, i, t, dev)
+                self._data_position_nodes[i] = (dE, dN)
                 # The bivariate normal with the per-epoch correlation, as
                 # the East marginal times the North conditional -- exact,
                 # and it keeps two observed nodes like abs mode.  The
@@ -3260,7 +3569,13 @@ class AstrometryInstrument(Instrument):
                 )
 
             else:  # rel
-                dEj, dNj = self._rel_model(system, i, pt.as_tensor_variable(t))
+                if self._smeared(i):
+                    dEj, dNj = self._exposure_model(system, i, t)
+                else:
+                    dEj, dNj = self._rel_model(
+                        system, i, pt.as_tensor_variable(t)
+                    )
+                self._data_position_nodes[i] = (dEj, dNj)
 
                 sep_model = pt.sqrt(pt.sqr(dEj) + pt.sqr(dNj))
                 pa_model = pt.arctan2(dEj, dNj)
@@ -3478,6 +3793,45 @@ class AstrometryInstrument(Instrument):
             self._compiled_lensrel.append(
                 pytensor.function(
                     inputs=[t_input, dev_input] + param_symbols,
+                    outputs=[dE, dN],
+                    on_unused_input="ignore",
+                )
+            )
+
+        # The exposure-averaged model per SMEARED dataset (ninterp > 1),
+        # on a time grid with that grid's own node ephemeris: the
+        # likelihood's _exposure_model run on other times.  Every plotted
+        # model of such a dataset -- at its epochs and on a grid -- comes
+        # from here, never from the instantaneous builders below.
+        self._compiled_exposure = []
+        self._exposure_plot_nodes = []
+        pe_sub = pt.matrix("P_E_sub")
+        pn_sub = pt.matrix("P_N_sub")
+        dev_sub = pt.tensor3("dev_sub")
+        for i in range(self.n_elements):
+            mode = self.modes[i]
+            if not self._smeared(i) or (mode == "rel" and not has_any_orbit):
+                self._compiled_exposure.append(None)
+                self._exposure_plot_nodes.append(None)
+                continue
+            beta = (
+                self._sed_beta_node(system, i)
+                if mode in ABSOLUTE_MODES
+                else None
+            )
+            dE, dN = self._exposure_model(
+                system,
+                i,
+                t_input,
+                beta,
+                P_E=pe_sub,
+                P_N=pn_sub,
+                dev=dev_sub if self._needs_dev(i) else None,
+            )
+            self._exposure_plot_nodes.append((dE, dN))
+            self._compiled_exposure.append(
+                pytensor.function(
+                    inputs=[t_input, pe_sub, pn_sub, dev_sub] + param_symbols,
                     outputs=[dE, dN],
                     on_unused_input="ignore",
                 )
@@ -3725,7 +4079,17 @@ class AstrometryInstrument(Instrument):
                 )
                 if point is not None:
                     vals = self._point_values(system, point)
-                    if lensed_fns and lensed_fns[i] is not None:
+                    if self._smeared(i):
+                        # Exposure-averaged position at the epochs, then
+                        # projected: the likelihood's own order.
+                        dE_m, dN_m = self._eval_exposure(system, i, t, vals)
+                        deps = self._merge_deps(
+                            self._linear_term_deps(system),
+                            self._node_pair_deps(
+                                self._exposure_plot_nodes[i], system
+                            ),
+                        )
+                    elif lensed_fns and lensed_fns[i] is not None:
                         # Lensed source: the full compiled _absolute_model
                         # (linear + orbit + centroid shift) at the epochs.
                         dE_m, dN_m = self._eval_lensed(system, i, t, vals)
@@ -3777,7 +4141,14 @@ class AstrometryInstrument(Instrument):
                 # point supplies it; the raw offsets otherwise (a valid
                 # data-only preview).
                 if point is not None:
-                    dE_lin, dN_lin = self._linear_terms(d, t, point, system)
+                    if self._smeared(i):
+                        dE_lin, dN_lin = self._exposure_linear_terms(
+                            system, d, t, point
+                        )
+                    else:
+                        dE_lin, dN_lin = self._linear_terms(
+                            d, t, point, system
+                        )
                     x_data = d["dE_obs"] - dE_lin
                     y_data = d["dN_obs"] - dN_lin
                     data_name = "data - (pm+plx)"
@@ -3808,7 +4179,34 @@ class AstrometryInstrument(Instrument):
                             photo_nodes[i] if photo_nodes else None, system
                         ),
                     )
-                    if lensed_fns and lensed_fns[i] is not None:
+                    if self._smeared(i):
+                        # Exposure-averaged: the full smeared model minus
+                        # the same smeared linear terms, on the grid.
+                        vals = self._point_values(system, point)
+                        t_pretty = np.linspace(t.min(), t.max(), 2000)
+                        dE_f, dN_f = self._eval_exposure(
+                            system, i, t_pretty, vals
+                        )
+                        dE_l, dN_l = self._exposure_linear_terms(
+                            system, d, t_pretty, point
+                        )
+                        deps = self._merge_deps(
+                            deps,
+                            self._node_pair_deps(
+                                self._exposure_plot_nodes[i], system
+                            ),
+                        )
+                        traces.append(
+                            Trace(
+                                name="exposure-averaged model - (pm+plx)",
+                                role="model",
+                                kind="line",
+                                x=dE_f - dE_l,
+                                y=dN_f - dN_l,
+                                style={"legend": True, "lw": 1},
+                            )
+                        )
+                    elif lensed_fns and lensed_fns[i] is not None:
                         # Lensed source: what remains after the linear
                         # terms is the centroid shift (+ blend drag + any
                         # photocenter orbit), drawn from the full compiled
@@ -3985,13 +4383,24 @@ class AstrometryInstrument(Instrument):
                         d["dec_ref"],
                         observer_location=self.observers[i],
                     )
-                    dev = system.mulensevent.skowron_deviations(t_pretty, xyz)
-                    dE_m, dN_m = lensrel_fns[i](
-                        t_pretty.astype(np.float64), dev, *vals
-                    )
-                    deps = self._node_pair_deps(
-                        lensrel_nodes[i] if lensrel_nodes else None, system
-                    )
+                    if self._smeared(i):
+                        dE_m, dN_m = self._eval_exposure(
+                            system, i, t_pretty, vals
+                        )
+                        deps = self._node_pair_deps(
+                            self._exposure_plot_nodes[i], system
+                        )
+                    else:
+                        dev = system.mulensevent.skowron_deviations(
+                            t_pretty, xyz
+                        )
+                        dE_m, dN_m = lensrel_fns[i](
+                            t_pretty.astype(np.float64), dev, *vals
+                        )
+                        deps = self._node_pair_deps(
+                            lensrel_nodes[i] if lensrel_nodes else None,
+                            system,
+                        )
                     traces.append(
                         Trace(
                             name="model",
@@ -4044,10 +4453,20 @@ class AstrometryInstrument(Instrument):
                 if point is not None and rel_fns and rel_fns[i] is not None:
                     vals = self._point_values(system, point)
                     t_pretty = np.linspace(t.min(), t.max(), 2000)
-                    dE_m, dN_m = rel_fns[i](t_pretty.astype(np.float64), *vals)
-                    deps = self._node_pair_deps(
-                        rel_nodes[i] if rel_nodes else None, system
-                    )
+                    if self._smeared(i):
+                        dE_m, dN_m = self._eval_exposure(
+                            system, i, t_pretty, vals
+                        )
+                        deps = self._node_pair_deps(
+                            self._exposure_plot_nodes[i], system
+                        )
+                    else:
+                        dE_m, dN_m = rel_fns[i](
+                            t_pretty.astype(np.float64), *vals
+                        )
+                        deps = self._node_pair_deps(
+                            rel_nodes[i] if rel_nodes else None, system
+                        )
                     traces.append(
                         Trace(
                             name="model",
@@ -4182,7 +4601,7 @@ class AstrometryInstrument(Instrument):
             )
         if lensed:
             # The full model of a lensed source: linear + orbit + the
-            # microlensing centroid shift and blend drag (C30).
+            # microlensing centroid shift and blend drag (C6.1, C6.3).
             dE_full, dN_full = self._eval_lensed(system, i, t_dense, vals)
             axL.plot(
                 dE_full,
@@ -4194,7 +4613,12 @@ class AstrometryInstrument(Instrument):
                 label="+ microlensing centroid shift",
             )
 
-        if lensed:
+        if self._smeared(i):
+            # The exposure-averaged model at the epochs (what the
+            # likelihood compares); the dense lines above are the
+            # instantaneous track it averages.
+            dE_mod_o, dN_mod_o = self._eval_exposure(system, i, t, vals)
+        elif lensed:
             dE_mod_o, dN_mod_o = self._eval_lensed(system, i, t, vals)
         else:
             dE_lin_o, dN_lin_o = self._linear_terms(d, t, point, system)

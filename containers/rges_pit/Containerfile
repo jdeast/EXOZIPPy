@@ -14,7 +14,7 @@ ARG EXOZIPPY_REF=master
 WORKDIR /workspace
 RUN pip install --no-cache-dir \
         "exozippy @ git+https://github.com/jdeast/EXOZIPPy@${EXOZIPPY_REF}" \
-        "nena_component_tools>=0.3.2,<0.4"
+        "nena_component_tools>=0.3.3,<0.5"
 COPY component_pipeline.py container_loop.py fit_settings.yaml fit_settings_quick.yaml ./
 
 CMD ["python", "./container_loop.py"]

@@ -12,6 +12,7 @@ from exozippy.components.band.claret import (
     interpolate,
     interpolate_node,
     kipping_from_quadratic,
+    nearest_claret_band,
 )
 from exozippy.components.component import Component
 from exozippy.components.parameterization import (
@@ -38,10 +39,12 @@ logger = logging.getLogger(__name__)
 # One (band, star) registration by one limb-darkening consumer.  `star` is
 # the star index whose atmosphere that consumer's limb darkening describes,
 # or None when the consumer cannot determine it on its own (see
-# Band.ld_consumers).  `label` names the consumer in error messages; `kind`
-# is what reads it -- one of Band.LD_CONSUMER_KINDS -- for the questions that
-# depend on WHICH consumer it is (only some may carry the Claret tie).
-LDConsumer = namedtuple("LDConsumer", "label band star kind")
+# Band.ld_consumers).  `label` names the consumer in error messages.  There
+# is deliberately no record of WHAT KIND of consumer it is: nothing about a
+# band's limb darkening -- the Claret tie included -- may depend on whether a
+# transit, an RM block, a Doppler tomography dataset or a microlensing light
+# curve reads it.
+LDConsumer = namedtuple("LDConsumer", "label band star")
 
 # The Claret tie's start-value seed keeps the sampled Kipping coordinates
 # (or a linear u1) this far inside [0, 1]: a start ON the edge has no raw
@@ -100,16 +103,6 @@ class Band(Component):
     # the Claret tables (ATLAS, three axes) or the PHOENIX tables generated
     # from specific intensities (band/ldgrid.py; four axes, A_V the fourth).
     LD_SOURCES = ("claret", "phoenix")
-
-    # What can read a band's limb darkening (LDConsumer.kind).
-    LD_CONSUMER_KINDS = ("transit", "mulens", "rm", "dopptom")
-
-    # The consumers whose band may carry the Claret tie (star_constrains_ld).
-    # Finite-source microlensing is deliberately absent -- out of scope for
-    # now (components/sed/sed.md, "The Claret limb-darkening tie"): a source
-    # star's Teff/logg are usually weakly constrained, and an explicit tie on
-    # a microlensing-only band raises rather than being ignored.
-    CLARET_TIE_KINDS = ("transit", "rm", "dopptom")
 
     # The label Star.structure_consumers files the tie's readership under.
     # Declared here, read there through the component, so the two cannot
@@ -190,6 +183,23 @@ class Band(Component):
                 ),
             },
             {
+                "key": "claret_filter",
+                "kind": "option",
+                "accepts": None,
+                "required": False,
+                "doc": (
+                    "Read the Claret table of THIS filter for the limb-"
+                    "darkening tie, as an approximation, when the band's "
+                    "own filter has none (a Roman, Gaia or MOA-Red band): "
+                    "any filter label with a Claret table, or a table's own "
+                    "name ('I', 'J', 'Sloanz', ...). The band's filter: "
+                    "stays its true bandpass for everything else (the SED, "
+                    "the zeropoint tie). The fit warns, and the modeling "
+                    "draft says, that the band's limb darkening was "
+                    "approximated. Only with ld_source: claret."
+                ),
+            },
+            {
                 "key": "star_constrains_ld",
                 "kind": "option",
                 "accepts": None,
@@ -201,14 +211,19 @@ class Band(Component):
                     "(band.du1/du2 sigma) on each coefficient's offset from "
                     "the table, once per band. ON BY DEFAULT, as in "
                     "EXOFASTv2; false turns it off (EXOFASTv2's /NOCLARET). "
-                    "Left unset, a band the tie cannot apply to (a filter "
-                    "with no Claret table, a light curve over several hosts "
-                    "with no star_ndx) is skipped with a warning; an "
-                    "explicit true raises instead. With it on, the star is "
+                    "A band whose limb darkening something reads but whose "
+                    "filter has no table RAISES, even left unset, naming "
+                    "the remedies: ld_source: phoenix, claret_filter: (the "
+                    "nearest Claret band, as an approximation), or false. "
+                    "Left unset, a light curve over several hosts with no "
+                    "star_ndx is skipped with a warning; an explicit true "
+                    "raises instead. With it on, the star is "
                     "held inside the tables' range (Teff 3500-10000 K, logg "
                     "2.0-5.0, [Fe/H] -2.0 to +1.0), and a star that STARTS "
-                    "outside it raises: set false on its bands. Transit, RM "
-                    "and Doppler-tomography bands only."
+                    "outside it raises: set false on its bands. The star "
+                    "is whichever star the band's limb darkening describes "
+                    "(a transit host, the RM star, a microlensing source), "
+                    "whatever reads it."
                 ),
             },
             {
@@ -251,6 +266,23 @@ class Band(Component):
                     "Default False, which pins ellipsoidal at 0."
                 ),
             },
+            {
+                "key": "mag_system",
+                "kind": "option",
+                "accepts": ["Vega", "AB"],
+                "required": False,
+                "doc": (
+                    "The filter's NATIVE magnitude system, case-sensitive. "
+                    "Needed only when the published NextGen BC tables have "
+                    "no column for this filter and a component reads the "
+                    "band's SED flux (a stated microlensing zeropoint, a "
+                    "transit seddeblend, an astrometric flux fraction): the "
+                    "column is then synthesized from the full-resolution "
+                    "spectra, and its m_AB - m_Vega record needs the system. "
+                    "Raises if missing there, never guessed. Elsewhere it "
+                    "must match the system recorded for the column."
+                ),
+            },
         ]
 
     def load_data(self, system):
@@ -275,6 +307,7 @@ class Band(Component):
         ]
         self.ld_laws = self._parse_ld_laws()
         self.ld_sources = self._parse_ld_sources()
+        self.claret_filters = self._parse_claret_filters()
         self.fitthermal = [
             bool(c.get("fitthermal", False)) for c in self.config
         ]
@@ -307,8 +340,8 @@ class Band(Component):
                 and alias_df is not None
                 and not alias_df.eq(filt).any(axis=1).any()
             ):
-                logger.warning(
-                    f"Band '{band_name}': filter '{filt}' is not in the "
+                logger.debug(
+                    f"[{self.prefix} {band_name}] filter '{filt}' is not in the "
                     f"filter alias table (exozippy/filters/"
                     f"filternames.txt); assuming it is already a canonical "
                     f"BC-table/SVO name."
@@ -326,7 +359,7 @@ class Band(Component):
                 # warnings.  Stating the resolution once per band is enough
                 # for a user who meant the other one to notice.
                 logger.info(
-                    f"Band '{band_name}': filter '{filt}' names more than "
+                    f"[{self.prefix} {band_name}] filter '{filt}' names more than "
                     f"one row of the filter alias table; resolving it to "
                     f"'{self.filter_svo[-1]}' by the project convention "
                     f"that a bare '{filt}' is the Cousins band. Write the "
@@ -389,6 +422,53 @@ class Band(Component):
             sources.append(norm)
         return sources
 
+    def _parse_claret_filters(self):
+        """Per-band ``claret_filter:`` (None when unset): the filter whose
+        Claret table the tie reads in place of the band's own.  It names a
+        Claret table, so it means nothing to the PHOENIX tables, which are
+        built through the band's own profile: with ``ld_source: phoenix`` it
+        raises rather than being ignored."""
+        out = []
+        for i, c in enumerate(self.config):
+            label = c.get("claret_filter")
+            if label is not None:
+                if not isinstance(label, str):
+                    raise ValueError(
+                        f"{self.prefix}.{self.names[i]}.claret_filter: "
+                        f"expected a filter label, got {label!r}"
+                    )
+                if self.ld_sources[i] != "claret":
+                    raise ValueError(
+                        f"{self.prefix}.{self.names[i]}: claret_filter: "
+                        f"{label!r} names a Claret table, but this band's "
+                        f"ld_source is {self.ld_sources[i]!r}, whose tables "
+                        f"are built through the band's own filter. Drop one."
+                    )
+            out.append(label)
+        return out
+
+    def _no_table_remedies(self, i):
+        """The ways out for band ``i``, whose filter has no limb-darkening
+        table under its ``ld_source``: the other table source, the nearest
+        Claret table as a stated approximation, or no tie."""
+        law = self.ld_laws[i]
+        if self.ld_sources[i] == "phoenix":
+            return (
+                "set ld_source: claret (with claret_filter: to approximate "
+                "the band by a Claret table if its own filter has none), or "
+                "star_constrains_ld: false to fit the limb darkening from "
+                "the data alone"
+            )
+        nearest = nearest_claret_band(self.filter_names[i], TABLE_BANDS[law])
+        return (
+            "set ld_source: phoenix (EXOZIPPy's PHOENIX tables, built "
+            "through the filter's own profile: every filter the BC tables "
+            "carry between 500 and 26000 A, the Roman WFI set among them); "
+            "or claret_filter: <a Claret band> to read that band's table as "
+            f"an approximation ({nearest}); or star_constrains_ld: false to "
+            "fit the limb darkening from the data alone"
+        )
+
     def _parse_star_constrains_ld(self):
         """Per-band ``star_constrains_ld``: True, False, or None when unset.
 
@@ -441,25 +521,20 @@ class Band(Component):
         for i in candidates:
             explicit = self.star_constrains_ld[i] is True
             where = f"{self.prefix}.{self.names[i]}.star_constrains_ld"
-            kinds = {c.kind for c in consumers if c.band == i}
             reason, level = None, logging.WARNING
-            if not kinds & set(self.CLARET_TIE_KINDS):
-                # Nothing that reads limb darkening the tie applies to: for
-                # an unset band that is simply not a case for it (INFO).
-                level = logging.INFO
-                if "mulens" in kinds:
-                    reason = (
-                        "the Claret limb-darkening tie is not implemented "
-                        "for microlensing light curves yet; this band is read "
-                        "only by a finite-source microlensing light curve"
-                    )
-                else:
-                    reason = (
-                        "nothing in this topology reads this band's limb "
-                        "darkening through a transit, a Rossiter-McLaughlin "
-                        "(rvinstrument rm:) block or a Doppler tomography "
-                        "dataset, so there is nothing to tie"
-                    )
+            # The tie is a property of the BAND -- its filter and its star --
+            # never of what reads it: a transit, an RM block, a Doppler
+            # tomography dataset and a finite-source microlensing light curve
+            # all read the same (u1, u2).  The one consumer question is
+            # whether ANYTHING reads them.
+            if not any(c.band == i for c in consumers):
+                # For an unset band that is simply not a case for it: DEBUG,
+                # a decision that follows from the topology (docs/logging.md).
+                level = logging.DEBUG
+                reason = (
+                    "nothing in this topology reads this band's limb "
+                    "darkening, so there is nothing to tie"
+                )
             elif i in unnamed_bands and self.star_ndx_declared[i] is None:
                 reason = (
                     "this band's light curve covers planets around more than "
@@ -470,12 +545,21 @@ class Band(Component):
                 )
             else:
                 law = self.ld_laws[i]
+                approx = self.claret_filters[i]
                 if self.ld_sources[i] == "phoenix":
                     name, reason = ldgrid.ld_table_lookup(
                         self.filter_names[i], law
                     )
                 else:
-                    name, reason = claret_band_lookup(self.filter_names[i])
+                    name, reason = claret_band_lookup(
+                        self.filter_names[i] if approx is None else approx
+                    )
+                    if reason is not None and approx is not None:
+                        # The user named the table: it must exist.
+                        raise ValueError(
+                            f"{self.prefix}.{self.names[i]}.claret_filter: "
+                            f"{reason}"
+                        )
                     if name is not None and name not in TABLE_BANDS[law]:
                         reason = (
                             f"there is no {law} Claret table for {name} "
@@ -487,6 +571,16 @@ class Band(Component):
                 if reason is None:
                     tied.append((i, name))
                     continue
+                # Something reads this band's limb darkening and no table
+                # describes its filter.  Never a quiet skip, set or unset
+                # (JDE 2026-11-06): how to treat that band is a modeling
+                # choice, and the error names the three.
+                raise ValueError(
+                    f"{self.prefix}.{self.names[i]}: the limb-darkening tie "
+                    f"(star_constrains_ld, on by default) cannot read a "
+                    f"table for this band: {reason}.  To proceed, "
+                    f"{self._no_table_remedies(i)}."
+                )
             if explicit:
                 raise ValueError(
                     f"{where}: {reason}.  Set star_constrains_ld: false on "
@@ -546,9 +640,9 @@ class Band(Component):
         name_to_idx = {name: i for i, name in enumerate(self.names)}
         out = []
 
-        def _mark(label, idx, star, kind):
+        def _mark(label, idx, star):
             if idx is not None and 0 <= idx < self.n_elements:
-                out.append(LDConsumer(label, int(idx), star, kind))
+                out.append(LDConsumer(label, int(idx), star))
 
         def _cfg(comp_name):
             comp = getattr(system, comp_name, None)
@@ -569,7 +663,6 @@ class Band(Component):
                 f"transit[{name}]",
                 name_to_idx.get(c.get("band")),
                 transit_host,
-                "transit",
             )
 
         # Microlensing: the magnification only takes u1 when the source is
@@ -602,7 +695,6 @@ class Band(Component):
                     f"mulensinstrument[{name}]",
                     name_to_idx.get(c.get("band")),
                     src,
-                    "mulens",
                 )
 
         # Rossiter-McLaughlin: rvinstrument `rm:` reads the `rm_band` band, or
@@ -617,7 +709,6 @@ class Band(Component):
                 f"rvinstrument[{name}].rm",
                 idx,
                 self._rm_host_star(system, c.get("rm")),
-                "rm",
             )
 
         # Doppler tomography: the shadow amplitude is the blocked
@@ -635,7 +726,6 @@ class Band(Component):
                 f"dopptom[{name}]",
                 idx,
                 self._rm_host_star(system, c.get("orbit")),
-                "dopptom",
             )
 
         return out
@@ -832,7 +922,7 @@ class Band(Component):
         for i, reason, level in skipped:
             logger.log(
                 level,
-                f"[{self.prefix}] {self.names[i]}: the Claret limb-darkening "
+                f"{self.log_tag(i)} the Claret limb-darkening "
                 f"tie (star_constrains_ld, on by default) is OFF for this "
                 f"band: {reason}.  Set star_constrains_ld: false on it to "
                 f"say so explicitly.",
@@ -841,6 +931,16 @@ class Band(Component):
         self._claret_tied = tied
         if not tied:
             return
+        for i, name in plan:
+            if self.claret_filters[i] is not None:
+                logger.warning(
+                    f"{self.log_tag(i)} limb darkening tied "
+                    f"to Claret's {name} table as an APPROXIMATION for "
+                    f"filter {self.filter_names[i]!r} (claret_filter: "
+                    f"{self.claret_filters[i]!r}); the modeling draft says "
+                    f"so.  Set star_constrains_ld: false on the band to fit its limb "
+                    f"darkening freely instead."
+                )
         for i, name in plan:
             if self.ld_sources[i] == "phoenix":
                 self._claret_tables[i] = ldgrid.load_ld_table(
@@ -1008,7 +1108,7 @@ class Band(Component):
                     # documented probe_start answer when nothing before
                     # stage 4 reaches it (no mass/radius information yet).
                     # Its bound is a soft barrier in the model either way.
-                    logger.info(
+                    logger.debug(
                         f"[{self.prefix}] star {label}: its logg start is "
                         f"not derivable before stage 4, so the Claret "
                         f"tables' logg range is not checked at the start; "
@@ -1043,8 +1143,8 @@ class Band(Component):
             axes = self._star_axes(i)
             starts = {ax: probed[f"star.{s}.{ax}"] for ax in axes}
             if not all(p.informed for p in starts.values()):
-                logger.info(
-                    f"[{self.prefix}] {self.names[i]}: not seeding the limb "
+                logger.debug(
+                    f"{self.log_tag(i)} not seeding the limb "
                     f"darkening from the "
                     f"{self._table_source(self._claret_tables[i])} table -- "
                     f"star {self._star_label(star_names, s)}'s start "
@@ -1097,8 +1197,8 @@ class Band(Component):
             seed = {"u1": float(coeffs[0])}
         clipped = {k: float(np.clip(v, lo, hi)) for k, v in seed.items()}
         if clipped != seed:
-            logger.info(
-                f"[{self.prefix}] {self.names[i]}: the Claret table value "
+            logger.debug(
+                f"{self.log_tag(i)} the Claret table value "
                 f"({', '.join(f'{c:.4f}' for c in coeffs)}) lies outside the "
                 f"physical limb-darkening region; its start is projected "
                 f"inside it ({', '.join(f'{k}={v:.4f}' for k, v in clipped.items())}). "
@@ -1116,15 +1216,18 @@ class Band(Component):
         -- the user asked for the tie, and a deliberately weak constraint is
         a legitimate choice.
         """
+        from exozippy.components.rm import RM_TEFF_CONSUMER_LABEL
+
+        # The RM line width reads teff only in combination with vmicro, so it
+        # is not an independent temperature constraint either.
+        weak = {self.CLARET_CONSUMER_LABEL, RM_TEFF_CONSUMER_LABEL}
         consumers = system.star.structure_consumers(system)
         star_names = list(system.star.names)
         for s in sorted({self.star_indices[i] for i in tied}):
             others = [
                 c
                 for c in consumers
-                if c.param == "teff"
-                and c.star == s
-                and c.label != self.CLARET_CONSUMER_LABEL
+                if c.param == "teff" and c.star == s and c.label not in weak
             ]
             if others:
                 continue
@@ -1252,6 +1355,24 @@ class Band(Component):
                 key=f"{self.prefix}.claret_tie",
                 rank=30,
             )
+            approx = [i for i in claret if self.claret_filters[i] is not None]
+            if approx:
+                parts = join_names(
+                    [
+                        rf"the {latex_escape(self._claret_tables[i].band)} "
+                        rf"table for the {latex_escape(self.names[i])} band "
+                        rf"({latex_escape(self.filter_names[i])})"
+                        for i in approx
+                    ]
+                )
+                get_collector(system).add(
+                    rf"No such table exists for every filter, so {parts} "
+                    rf"stood in as an approximation: the nearest tabulated "
+                    rf"band, not the band observed.",
+                    section="priors",
+                    key=f"{self.prefix}.claret_tie_approx",
+                    rank=31,
+                )
         if phoenix:
             names = join_names([latex_escape(self.names[i]) for i in phoenix])
             av_clause = (
@@ -1393,7 +1514,7 @@ class Band(Component):
         for i in unread:
             joined = "/".join(self.LD_SAMPLED_PARAMS[self.ld_laws[i]])
             first = self.LD_SAMPLED_PARAMS[self.ld_laws[i]][0]
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] pinning {self.prefix}.{self.names[i]}."
                 f"{joined} (sigma=0): nothing in this topology reads this "
                 f"band's limb darkening. Only a transit, a finite-source "
@@ -1450,7 +1571,7 @@ class Band(Component):
             )
             self._pin_unread_limb_darkening(system, consumers=consumers)
         else:
-            logger.info(
+            logger.debug(
                 f"[{self.prefix}] no limb-darkening parameters: nothing in "
                 f"this topology reads any band's limb darkening (only a "
                 f"transit, a finite-source microlensing light curve, or an "

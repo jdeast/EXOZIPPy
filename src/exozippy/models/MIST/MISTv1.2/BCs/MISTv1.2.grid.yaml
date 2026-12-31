@@ -1,3 +1,4 @@
+# The MIST v1.2 BC tables this grid describes are planned but not yet built.
 model: MISTv1.2
 grid:
   teff: [   2500.0,    2800.0,    3000.0,    3200.0,    3500.0,    3750.0,

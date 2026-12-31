@@ -5,7 +5,7 @@
 # Mapping onto EXOZIPPy (README): alpha = -alpha_Han, alpha_3 = alpha_2 -
 # psi, u_0 as published; s, q, t_E and rho as published.  t_0 and u_0 are
 # translated from Han's M1-M2 effective-position origin to the center of
-# mass of all three bodies (conventions.md C13): +4.37 d and +0.012.
+# mass of all three bodies (conventions.md C4.2): +4.37 d and +0.012.
 source.Source.t_0:
     initval: 2459374.592
 
@@ -41,7 +41,7 @@ lens.LensB.s:
 lens.LensB.alpha:
     initval: 228.68
 # Every companion has its own s and alpha relations (mulensing.md, "Three
-# or more lens bodies"; alpha convention conventions.md C15).
+# or more lens bodies"; alpha convention conventions.md C4.4).
 lens.LensC.s:
     initval: 1.601
     lower: 0.4

@@ -986,3 +986,71 @@ def test_to_json_hands_the_editor_bare_entries_as_field_maps(tmp_path):
     assert blob["params"]["star.A.feh"] == {"initval": [0.1, 0.2]}
     assert blob["params"]["star.A.logg"] == {"initval": 4.4}
     assert doc.params_text() == original
+
+
+_REFS_CONFIG = """\
+star:
+  - {name: A}
+  - {name: L}
+  - {name: S}
+orbit:
+  - {name: x, primary: [star.A], companion: [star.L]}
+  - {name: xal, primary: [star.S], companion: [star.L]}
+band:
+  - {name: V, star_ndx: 2}
+  - {name: I, star_ndx: S}
+lens: [{body: star.L}]
+source: [{body: star.2, orbit: xal}]
+galacticmodel: [{anchor_idx: 2}]
+transit: [{name: t, band: V, seddeblend: [L, S]}]
+redclump: [{name: rc, colors: [[V, I]]}]
+"""
+
+
+def test_delete_instance_keeps_the_configs_index_references(tmp_path):
+    """
+    Given config references to the third star by index (star_ndx, anchor_idx,
+      `body: star.2`) and one to the first,
+    When the first star is deleted,
+    Then the index references still mean the same star, and the one to the
+      deleted star names it instead of meaning whichever star moved up.
+    """
+    # Arrange
+    path = tmp_path / "c.yaml"
+    path.write_text(_REFS_CONFIG)
+    doc = ProjectDocument.open(path)
+    doc.config["band"][1]["star_ndx"] = 0
+
+    # Act
+    doc.execute(DeleteInstance("star", "A"))
+
+    # Assert
+    assert [s["name"] for s in doc.config["star"]] == ["L", "S"]
+    assert doc.config["band"][0]["star_ndx"] == 1
+    assert doc.config["galacticmodel"][0]["anchor_idx"] == 1
+    assert doc.config["source"][0]["body"] == "star.1"
+    assert doc.config["band"][1]["star_ndx"] == "A"
+    assert doc.config["orbit"][0]["companion"] == ["star.L"]
+
+
+def test_rename_reaches_references_in_option_keys_and_nested_lists(tmp_path):
+    """
+    Given a star named in `seddeblend`, an orbit named on a source and a band
+      named in the red clump's color pairs,
+    When each is renamed,
+    Then those references follow, like every `ref` key's.
+    """
+    # Arrange
+    path = tmp_path / "c.yaml"
+    path.write_text(_REFS_CONFIG)
+    doc = ProjectDocument.open(path)
+
+    # Act
+    doc.execute(RenameInstance("star", "L", "Lens"))
+    doc.execute(RenameInstance("orbit", "xal", "sorb"))
+    doc.execute(RenameInstance("band", "V", "Vj"))
+
+    # Assert
+    assert doc.config["transit"][0]["seddeblend"] == ["Lens", "S"]
+    assert doc.config["source"][0]["orbit"] == "sorb"
+    assert doc.config["redclump"][0]["colors"] == [["Vj", "I"]]

@@ -271,14 +271,14 @@ microlens-submit has no inline notes field; notes live in the file that
   conversion: the angle from the primary-to-companion axis to the LENS
   motion relative to the source, counter-clockwise (North through East).
   This is identical to MulensModel and to Skowron+2011 as written
-  (`conventions.md` C15 and C18). The trace stores degrees, so the
+  (`conventions.md` C4.4 and C8.2). The trace stores degrees, so the
   conversion goes through `Parameter.to_internal`, whose internal unit for
   `lens.alpha` is radians (asserted).
 - **`piEN`/`piEE`** are the geocentric components in the
-  `conventions.md` frame (C8-C10), anchored at `t0_par`.
+  `conventions.md` frame (C3.1-C3.3), anchored at `t0_par`.
 - **`u0 > 0`** means the lens passes the source on its right.
 - **`q`** is m_companion / m_primary. A `q > 1` is left as fitted and is
-  NOT relabelled (C19 would also shift alpha by 180 degrees).
+  NOT relabelled (C8.3 would also shift alpha by 180 degrees).
 - **Fluxes** are `F = 10**(-0.4 m)` on the challenge magnitudes, which
   are taken to be AB, with zero point 0. This is how the fit itself
   converts them.
@@ -288,7 +288,7 @@ microlens-submit has no inline notes field; notes live in the file that
 
 - **`alpha`'s definition.** microlens-submit's own description of `alpha`
   is "Angle of source trajectory relative to binary axis". Per
-  `conventions.md` C21, measuring to the SOURCE's direction of travel is
+  `conventions.md` C8.5, measuring to the SOURCE's direction of travel is
   180 degrees from ours. We submit ours unconverted, as ruled. The manual
   also says radians while its example CSV uses `45.0`.
 - **`t0`'s time system.** The package's `PARAMETER_PROPERTIES` gives

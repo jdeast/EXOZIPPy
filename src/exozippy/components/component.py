@@ -1,16 +1,49 @@
 import logging
 import weakref
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 import numpy as np
 import pytensor.tensor as pt
 
 from ..config import NUMERIC_KEYS, user_entry
+from ..logger import bullets, wrap_message
 from ..manifest import interpret_manifest_entry
 from ..physics_registry import PHYSICS_REGISTRY
 from .parameter import ElementExpression, OwnPrePatchRef, Parameter
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SEDFluxSource:
+    """One SED flux source a component provides (``Component.sed_flux_sources``).
+
+    The SED evaluates it exactly as it evaluates a star -- one bolometric
+    correction per filter from (teffsed, loggsed, feh, av[, rv_dust]) and a
+    flux scale from (radiussed, distance) -- reading each input from the
+    parameter PATH ``paths`` names (``"comp.<i>.param"``), so the provider
+    writes no SED code (components/sed/sed.md, "SED flux sources").
+
+    ``name``             the spelling an SED row's photType uses for it; it
+                         must not be a star's name.
+    ``paths``            SED input -> parameter path, covering
+                         ``SED.SOURCE_INPUTS`` (plus ``rv_dust`` under
+                         ``sed.fit_rv_dust``).
+    ``photometric_dof``  its free photometric coordinates, counted toward the
+                         SED's errscale pin when a row reads it (a star's
+                         count is ``len(SED.PHOTOMETRIC_DOF)``).
+    ``extinction_anchor`` the source's distance is where the SED's sight-line
+                         dust profile is anchored (the red clump: its
+                         extinction is the measured one; sed.md, "The
+                         sight-line dust profile").  At most one source may
+                         claim it.
+    """
+
+    name: str
+    paths: dict
+    photometric_dof: int
+    extinction_anchor: bool = False
 
 
 def layer_options(cfg, options):
@@ -272,6 +305,18 @@ class Component(ABC):
         """Naming prefix for the model (e.g., 'star', 'planet', 'inst')."""
         pass
 
+    def log_tag(self, i=None):
+        """The prefix of a log message from this component (docs/logging.md).
+
+        ``[<component>]`` for a message about the component as a whole,
+        ``[<component> <instance name>]`` for one about element ``i`` -- the
+        name the user wrote in the config (or its index when unnamed), so a
+        warning points at the block to edit.
+        """
+        if i is None:
+            return f"[{self.prefix}]"
+        return f"[{self.prefix} {self.names[int(i)]}]"
+
     def user_wrote_field(self, param_name, field):
         """Per element: did the USER write ``field`` for this parameter?
 
@@ -308,6 +353,100 @@ class Component(ABC):
             ):
                 wrote[i] = True
         return wrote
+
+    # The fields that state a posterior term or a support, exactly as
+    # Parameter._user_constraint_fields defines them -- and deliberately NOT
+    # `initval`, which is a start value and cannot move a posterior.  A star
+    # whose params file carries only an initval for its radius has said where
+    # the number is, not that anything should fit it.
+    USER_CONSTRAINT_FIELDS = ("mu", "sigma", "lower", "upper")
+
+    def user_constrained_elements(self, param):
+        """Elements whose ``param`` the USER constrained in the params file.
+
+        The user-prior half of a readership predicate: a parameter the user
+        put a prior or a support on is READ, whatever the topology says.
+        Written for ``Star.structure_consumers`` (review 3.8.1) and shared
+        with ``Planet.radius_consumers`` (review 2.8.17), so the two cannot
+        disagree about what counts as a user constraint.
+
+        A ``mu``/``sigma`` is a term in the logp -- the user asserting a
+        spectroscopic measurement -- so it makes the parameter read by
+        definition, and the element has to stay free for it to apply to.
+        Five shipped examples do exactly this (kelt17's 7454 +/- 75 K and
+        [Fe/H] 0.21 +/- 0.08, hd80606, GaiaBH1, HIP1349, kelt4):
+        deactivating those would DROP a real constraint and stop reporting a
+        quantity the user measured, which is the opposite of the point.  It
+        is also why readership cannot be answered from the component topology
+        alone.
+
+        ``lower``/``upper`` count too, and that is a deliberate widening
+        rather than an oversight.  It is arguable that a bound on a quantity
+        nothing reads restrains nothing -- but the user has stated an opinion
+        about this parameter, and the cost of ignoring it is concrete:
+        ``solve_api._bounds_diagnostics`` skips inactive elements, so a bound
+        that excludes its own initval stopped being reported to the GUI at
+        all (caught by
+        ``test_solve_api.py::test_bounds_excluding_initval_yields_diagnostic``,
+        which sets exactly ``star.0.teff: {initval: 6207, lower: 7000}``).
+        Silently dropping a user's input is the failure mode this whole item
+        is about; do not narrow this back.
+
+        ``sigma: 0`` is the ONE exception, and it overrides the rest of the
+        entry.  That is a pin, and the inactive role subsumes it exactly --
+        the value is held, nothing is sampled, no prior applies -- so
+        honoring it here would make review 3.8.1's fix a no-op on the very
+        files it exists for (ob08092 and DC2018_128 pinned all six that way
+        by hand).  Those entries become redundant, and ``build_pymc`` says so
+        per element.
+
+        Read from ``user_params`` (standardized to the index spelling at
+        ConfigManager construction, i.e. before this runs) and never from the
+        resolved vectors -- every parameter has bounds and many have a sigma
+        from defaults.yaml, so a resolved value says nothing about who asked
+        for it.  Most specific spelling wins, as everywhere else: the index
+        and name forms are checked before the broadcast.  Any lookup fault
+        degrades to "the user wrote nothing", which is the conservative
+        direction here only in the sense that it matches the old behavior;
+        it cannot happen for a well-formed params file.
+        """
+
+        def is_constrained(entry):
+            sigma = entry.get("sigma")
+            if isinstance(sigma, (int, float)) and float(sigma) == 0.0:
+                return False  # an explicit pin, which inactive subsumes
+            return any(f in entry for f in self.USER_CONSTRAINT_FIELDS)
+
+        return self.user_entry_elements(param, is_constrained)
+
+    def user_entry_elements(self, param, predicate):
+        """Elements whose most specific params-file entry satisfies
+        ``predicate``.
+
+        The one lookup behind ``user_constrained_elements`` and
+        ``Star.user_pinned_stars``, so the two cannot disagree about which entry
+        they are reading.  Most specific spelling wins, as everywhere else,
+        which is why this stops at the first hit rather than unioning the
+        three (contrast ``Parameter._user_constraint_fields``, whose union is
+        a warning heuristic and does not have to adjudicate).
+        """
+        params = getattr(self.config_manager, "user_params", None) or {}
+        if not params:
+            return []
+        out = []
+        for i in range(self.n_elements):
+            keys = [f"{self.prefix}.{i}.{param}"]
+            if i < len(self.names):
+                keys.append(f"{self.prefix}.{self.names[i]}.{param}")
+            keys.append(f"{self.prefix}.{param}")
+            for key in keys:
+                entry = user_entry(params, key)
+                if entry is None:
+                    continue
+                if predicate(entry):
+                    out.append(i)
+                break  # most specific spelling wins
+        return out
 
     def direct_angle_requests(self, angle):
         """``(flag, per-element request)`` for an angle with direction latents.
@@ -357,6 +496,10 @@ class Component(ABC):
         Returns a JSON-serializable list of dicts, each with keys:
           key      : the YAML key name
           kind     : "datafile" | "ref" | "option"
+          refers_to: on an "option" whose value also names instances (a
+                     boolean or a list of star names), the component
+                     yaml_keys those are; the GUI's rename and delete
+                     rewrite them as they do a "ref"
           accepts  : for "ref", the list of component yaml_keys it may point
                      at; for "datafile", a glob pattern (string); for
                      "option", a list of allowed values or None (free-form)
@@ -367,6 +510,86 @@ class Component(ABC):
         such keys override this.
         """
         return []
+
+    @classmethod
+    def validate_config_keys(cls, yaml_key, block):
+        """Raise for a key in this component's config block it does not read.
+
+        The vocabulary is ``config_schema()`` plus ``name``.  An unknown key
+        is a typo or a setting in the wrong file, and ignoring it would fit
+        something other than what the user wrote with no message (CLAUDE.md,
+        no fallbacks; docs/logging.md, "User input is never silently
+        ignored") -- a ``zero_point: {mu: 0, sigma: 0.05}`` in a
+        ``mulensinstrument`` block left f_source untied from the SED for a
+        whole fit.  The message names the key and the instance, and suggests
+        the right spelling where there is an obvious one: a parameter of this
+        component (which belongs in the params file), or a near-miss of a
+        known key.  Case is never folded: a case variant is reported as
+        unknown, with the right spelling suggested.
+
+        Called by ``System.__init__`` after the component is constructed, so
+        a component's own, more specific refusal of a RETIRED key (e.g.
+        ``Instrument``'s ``exptime``) is raised first.
+        """
+        import difflib
+
+        if isinstance(block, dict):
+            block = [block]
+        if not isinstance(block, list):
+            return
+        known = {e["key"] for e in (cls.config_schema() or [])} | {"name"}
+        params = cls._parameter_names_for_suggestion(yaml_key)
+        squashed = {p.replace("_", ""): p for p in params}
+        for i, entry in enumerate(block):
+            if not isinstance(entry, dict):
+                continue
+            unknown = [k for k in entry if k not in known]
+            if not unknown:
+                continue
+            label = entry.get("name", i)
+            hints = []
+            for key in unknown:
+                skey = str(key)
+                param = (
+                    skey
+                    if skey in params
+                    else squashed.get(skey.replace("_", ""))
+                )
+                if param is not None:
+                    hints.append(
+                        f"'{skey}': {param} is a PARAMETER of {yaml_key}, "
+                        f"set in the params file, not the config -- e.g. "
+                        f"`{yaml_key}.{label}.{param}: {{mu: ..., sigma: "
+                        f"...}}` for a prior, or `{{initval: ...}}` for a "
+                        f"start."
+                    )
+                    continue
+                close = difflib.get_close_matches(
+                    skey, sorted(known), n=1, cutoff=0.75
+                )
+                if close:
+                    hints.append(f"'{skey}': did you mean '{close[0]}'?")
+            msg = (
+                f"[{yaml_key} {label}] unknown config key(s) "
+                f"{', '.join(repr(str(k)) for k in sorted(map(str, unknown)))}"
+                f": {yaml_key} does not read them, so they would be "
+                f"silently ignored."
+            )
+            if hints:
+                msg += "\n" + bullets(hints)
+            msg += (
+                f"\nRemove or correct them.  Config keys {yaml_key} reads: "
+                f"{', '.join(sorted(known))}."
+            )
+            raise ValueError(wrap_message(msg))
+
+    @classmethod
+    def _parameter_names_for_suggestion(cls, yaml_key):
+        """The parameter names in this component's defaults.yaml block, for
+        `validate_config_keys`'s "this belongs in the params file" hint."""
+        from exozippy.introspect import _merged_param_block
+
+        return set(_merged_param_block(cls, yaml_key))
 
     @classmethod
     def shared_parameter_names(cls):
@@ -497,6 +720,90 @@ class Component(ABC):
         """
         return {}
 
+    def epoch_offset_data(self, system):
+        """Stage 3: the observations whose model reads the planets'
+        per-epoch transit offsets (``planet`` ``ttv``/``tiv``/``tdeltav``,
+        review 8.5.1; ``components/planet/ttv.md``).
+
+        Returns ``[(times, half_exposure_days), ...]``, one pair per
+        dataset: its times in BJD_TDB days, as its model evaluates them, and
+        half its exposure time (0 for an instantaneous one).  The planet asks
+        every component at ITS stage 3 which epochs carry in-transit data:
+        only those get a parameter.  The answer must come from stage-1 state
+        (the data are read by then).  A component that declares data here
+        must apply the offsets in its model (``Planet.epoch_offset_lookups``
+        is the structural map; the transit light curve is the one consumer,
+        ``Transit._epoch_offsets``) -- RVs are deliberately NOT shifted
+        (JDE 2026-12-04).  The default -- data no offset applies to --
+        returns ``[]``.
+        """
+        return []
+
+    def write_reports(self, system, prefix):
+        """Wrap-up: write this component's OWN result files, beside the
+        main table and ``<prefix>_results.csv``, once
+        ``System.distribute_posterior`` has given every Parameter its draws.
+
+        For results that do not belong in the one-row-per-element parameter
+        table -- the planet's per-epoch transit offsets are one row per
+        observed EPOCH, with the transit time each implies
+        (``<prefix>_epochs.csv``/``.tex``, ``components/planet/ttv.md``).
+        ``prefix`` is the run's output prefix (a ``Path``).  Called from
+        ``outputs.report_pipeline.build_mode_reports`` for every active
+        component; a failure there is caught, logged and named, like the
+        other reports the pipeline writes after the trace is saved.  The
+        default writes nothing.
+        """
+        return None
+
+    def sed_flux_bands(self, system):
+        """The ``band:`` blocks whose SED-predicted flux this component reads.
+
+        Returns a set of band NAMES (as the band blocks spell them).  A band
+        is named here when some likelihood term or derived quantity of this
+        component reads the SED's predicted magnitude or flux IN THAT BAND
+        (a microlensing zeropoint tie, a transit dilution, a photocenter flux
+        fraction) -- not when the band is used only for its filter identity
+        or its limb darkening.
+
+        The SED asks every component at its stage 1 (``SED.load_data``),
+        before any other component's stage 1 may have run, so an override
+        must answer from what exists at CONSTRUCTION: its raw config, its
+        ``__init__`` bookkeeping and the params file (``user_wrote_field``,
+        ``config_manager.links``) -- never a stage-2 map.  The answer decides
+        which band filters must have a bolometric-correction column: a read
+        band without one is synthesized from the full-resolution spectra
+        (``components/sed/sed.md``, "Which band filters need a BC column"),
+        an unread one is simply left out of the grid.  Over-declaring costs a
+        synthesis; under-declaring would drop a constraint, so an override
+        that cannot tell answers conservatively.  The default reads nothing.
+        """
+        return set()
+
+    def sed_flux_sources(self, system):
+        """The SED flux sources this component provides: a list of
+        ``SEDFluxSource``, default empty.
+
+        A flux source is something the SED evaluates the way it evaluates a
+        star -- an SED row may name it in its photType, and its predicted
+        magnitudes come out of the same bolometric-correction evaluation as
+        the stars' -- without being a Star (the red clump's centroid,
+        ``components/redclump``).  The SED asks every component at ITS
+        stage 1 (``SED.load_data``), so the answer must come from
+        construction-time state: raw config and ``__init__`` bookkeeping.
+        The paths are read lazily, at stage 3 (bounds) and stage 6 (nodes).
+        """
+        return []
+
+    def sed_flux_filters(self, system):
+        """FILTER labels (any alias-table spelling) whose bolometric
+        correction this component reads directly from the SED's grid
+        (``SED.bc_node``), default empty.  Asked at the SED's stage 1, like
+        ``sed_flux_bands``, and for the same reason: the grid is built there,
+        and a filter nobody declared has no column in it.  A label must
+        have a published column (no synthesis, which is for band filters)."""
+        return set()
+
     def initial_logmass(self, system):
         """Stage 7: the BIRTH mass of each star whose mass loss this
         component models, ``{star index: log10(M_ini / solMass) tensor}``.
@@ -517,9 +824,11 @@ class Component(ABC):
         return {}
 
     def selected_sources(self, system):
-        """Stage 7: the indices of the stars this component OBSERVED
-        through a flux-limited selection (a survey's source stars), as a
-        list.  A population prior that models the selection (galacticmodel's
+        """From stage 3 on (an implementation answers from its stage-2
+        maps): the indices of the stars this component OBSERVED through a
+        flux-limited selection (a survey's source stars), as a list.  The
+        galactic prior asks at stage 7, the red clump's source-extinction
+        tie at stage 3.  A population prior that models the selection (galacticmodel's
         genulens port weights a source by its main-sequence count and the
         survey's detection fraction, as genulens does) applies it to these
         stars only; every other star is a field object.  The default
@@ -535,6 +844,38 @@ class Component(ABC):
         function by the effective lens mass a binary system presents at
         the event's Einstein-radius scale.  The default names none."""
         return {}
+
+    def prepare_likelihood(self, model, system):
+        """Stage 6b, called by ``System.build_model`` for every component
+        after stage 6 (every parameter exists) and before stage 7 (no
+        likelihood yet): a choice that needs the model AT THE START but
+        shapes the likelihood graph is made here, so it costs no rebuild
+        (the Instrument base chooses its automatic ``ninterp`` here,
+        components/instrument.md).  Nothing by default."""
+
+    def checks_at_point(self):
+        """Whether ``check_at_point`` has anything to check (so a caller can
+        skip finding a point for it).  False by default."""
+        return False
+
+    def check_at_point(self, model, system, point, where):
+        """Re-check a build-time choice at ``point`` (raw, keyed like
+        ``System.get_raw_start``); ``where`` is "polished" (after the seed
+        polish, before sampling) or "median" (the posterior median, at
+        wrap-up).  Returns True when the model must be rebuilt to honor a
+        revised choice (only ever after the polish).  Nothing by default."""
+        return False
+
+    def build_choices(self):
+        """The data-dependent build choices this component settled (a dict,
+        JSON-serializable), stamped on the trace so a reuse rebuilds the
+        model that was sampled (``trace_meta.BUILD_CHOICES_ATTR``).  None
+        by default."""
+        return {}
+
+    def restore_build_choices(self, choices):
+        """Apply ``build_choices`` read back from a trace, before the build.
+        Nothing by default."""
 
     # Attribute names holding something that BELONGS TO ONE BUILD: a
     # pytensor node the component stashed, or a function compiled against
@@ -825,9 +1166,31 @@ class Component(ABC):
             if not hasattr(self, "_built_for_model"):
                 self._built_for_model = {}
             self._built_for_model[param_name] = weakref.ref(model)
+        self._wire_periodic_sibling(model, param_obj, param_name, system)
         node = param_obj.build_pymc()
         self._inherit_inactivity(param_obj, entry, selections, n_elements)
         return node
+
+    def _wire_periodic_sibling(self, model, param_obj, param_name, system):
+        """Give a `periodic: {param: ...}` parameter its period's node.
+
+        Only where something is stated about the parameter: its period is
+        then part of what that prior or bound means.
+        """
+        sibling = (param_obj.periodic or {}).get("param")
+        links = param_obj.element_links or {}
+        stated = (
+            any(
+                v is not None and np.any(np.isfinite(np.asarray(v, float)))
+                for v in (param_obj.sigma, param_obj.lower, param_obj.upper)
+            )
+            or "mu" in links
+        )
+        if sibling is None or not stated:
+            return
+        if not self._parameter_is_current(self, sibling, model):
+            self.add_parameter(model, sibling, system)
+        param_obj.periodic_node = getattr(self, sibling).value
 
     def _inherit_inactivity(self, param_obj, entry, selections, n_elements):
         """A derived element built from an INACTIVE local dependency is
@@ -1318,6 +1681,17 @@ class Component(ABC):
         """
         return []
 
+    def posterior_warnings(self, system):
+        """Plain-text warnings about the distributed posterior that only this
+        component can judge -- a model resolved for one region of parameter
+        space whose posterior went outside it, say.  Called after
+        ``System.distribute_posterior``; ``System.posterior_warnings``
+        logs each at WARNING and run.py's results header prints them, so a
+        result read without the log still carries them.  The default
+        returns [].
+        """
+        return []
+
     def summary_posterior(self, system):
         """Posterior overlays for this component's summary charts, keyed by
         chart id: ``{chart id: {"contours": [(label, x, y), ...], "marker":
@@ -1344,15 +1718,6 @@ class Component(ABC):
         """
         values = []
         for p in system.plot_params:
-            if p.label in system.plot_branch_labels and p.label not in point:
-                raise KeyError(
-                    f"Plotter input '{p.label}' is a branch-dependent node "
-                    f"(System.register_branch_alternative) and the point has "
-                    f"no value for it; its initval is not the branch any draw "
-                    f"was assigned.  Pass a point that carries the model's "
-                    f"Deterministics (a posterior draw, or "
-                    f"System.get_internal_point)."
-                )
             val = np.asarray(point.get(p.label, p.initval), dtype=np.float64)
             if getattr(p.value, "ndim", 0) == 0:
                 values.append(float(np.squeeze(val)))

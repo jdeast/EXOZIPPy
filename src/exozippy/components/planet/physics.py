@@ -121,6 +121,11 @@ def radius_base_prior_logp(star_radius):
     the call in `Planet._add_radius_prior`, which describe it): e.g. uniform
     in log R_P would be `-log R_P`, which needs the planet radius as an
     argument.  ``star_radius`` is the host radius per planet, solRad.
+
+    A planet that SAMPLES p (`fitp`, #624) needs no term at all: its logit
+    transform is already uniform in p, which is exactly this prior.  A
+    different base prior would need its own term there too (this function
+    plus log R_*), and `tests/test_fitp.py` fails until it gets one.
     """
     return -pt.log(pt.maximum(star_radius, STAR_RADIUS_LOG_FLOOR))
 
@@ -149,6 +154,15 @@ def calc_arstar(a, rstar):
 @register_physics
 def calc_p(radius, star_radius):
     return radius / star_radius
+
+
+@register_physics
+def calc_radius_from_p(p, star_radius):
+    """Planet radius from the sampled radius ratio (`fitp`, #624).
+
+    Internal units: `star_radius` in solRad, so the radius is in solRad.
+    """
+    return p * star_radius
 
 
 @register_physics
@@ -208,10 +222,10 @@ def calc_K(mass, m_total, ecc, a, sini, period):
 # them on `planet` also gives them table rows, LaTeX macros, units and a
 # user-settable prior, none of which a hand-built Deterministic has.
 #
-# Not ported: EXOFASTv2's `tt`.  The item's list names it, but its definition
-# could not be checked from this tree, and a duration reported under a name
-# whose meaning we guessed is worse than one absent -- the same discipline
-# orbit.md applies to EXOFASTv2's V_c/V_e Jacobian sign.
+# EXOFASTv2's `tt` (the time of minimum projected separation) is not here:
+# it is a time on the orbit, checked against tc2tt.pro and sampled by
+# default on a transit-timed orbit (orbit/physics.py `tt_minus_tc`;
+# orbit.md, "Sampling the transit time").
 #
 # The floor below is `transit.py`'s `_GEOM_EPS`, carried over unchanged: it
 # keeps the arcsin arguments strictly inside (-1, 1), where the derivative is
@@ -621,19 +635,22 @@ CHEN_RP_FRAC = (0.0403, 0.1460, 0.0737, 0.0443)
 
 _CHEN_T1, _CHEN_T2, _CHEN_T3 = CHEN_MASS_BREAKS
 _CHEN_S1, _CHEN_S2, _CHEN_S3, _CHEN_S4 = CHEN_EXPONENTS
-_CHEN_N1 = 1.0
-_CHEN_N2 = _CHEN_T1 ** (_CHEN_S1 - _CHEN_S2)
+# Table 1's C = 0.00346 (log10 Rearth at 1 Mearth), so the Terran
+# normalization is 10**C = 1.008, not the former 1.0 (0.8%, about
+# 0.2 sigma of the Terran scatter; every chained segment moves with it).
+_CHEN_N1 = 10**0.00346
+_CHEN_N2 = _CHEN_N1 * _CHEN_T1 ** (_CHEN_S1 - _CHEN_S2)
 _CHEN_N3 = _CHEN_N2 * _CHEN_T2 ** (_CHEN_S2 - _CHEN_S3)
 _CHEN_N4 = _CHEN_N3 * _CHEN_T3 ** (_CHEN_S3 - _CHEN_S4)
 
 # The radius above which the relation stops naming one mass (review 2.8.18).
-# Below the Jovian segment's smallest radius, R(T3) = 11.24 Rearth (1.003
+# Below the Jovian segment's smallest radius, R(T3) = 11.33 Rearth (1.011
 # RJ), R(M) rises monotonically and a radius picks one mass.  At and above it
 # the Jovian segment (slope -0.044, nearly flat), the top of the Neptunian
 # one and the stellar one all reach the same radius, so a radius-only
 # constraint leaves the mass spread over decades with kinks at the breaks,
 # and NUTS does not mix it.  The edge is R(T3) less three of the Jovian
-# segment's fractional scatters, 8.76 Rearth (0.78 RJ): a planet that size
+# segment's fractional scatters, 8.82 Rearth (0.79 RJ): a planet that size
 # reaches the degenerate band within the relation's own 3 sigma.
 CHEN_DEGENERATE_RPEARTH = (
     _CHEN_N3 * _CHEN_T3**_CHEN_S3 * (1.0 - 3.0 * CHEN_RP_FRAC[2])
@@ -684,3 +701,13 @@ def calc_chen_radius_sigma(mpearth):
         ),
     )
     return calc_chen_radius(mpearth) * frac
+
+
+@register_physics
+def calc_epoch_offsets(coeff, basis):
+    """Per-epoch transit offsets from their sampled coefficients:
+    ``basis @ coeff`` (components/planet/ttv.md).  ``basis`` is the
+    planet's fixed block-diagonal map (``EpochOffsets.block_basis``),
+    orthonormal columns that span only the non-degenerate combinations
+    where every observed epoch carries the offset."""
+    return pt.dot(basis, coeff)

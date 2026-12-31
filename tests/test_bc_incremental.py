@@ -22,6 +22,7 @@ from exozippy.components.sed.bc_grid import (
     read_bc_table,
     write_bc_table,
 )
+from exozippy.components.sed.extinction import TABLE_LAW
 
 _TEFF = (5000.0, 6000.0)
 _LOGG = (4.0, 4.5)
@@ -47,7 +48,10 @@ def _table(cols, av, value=None):
 
 
 def _meta(cols, **extra):
-    return {c: {"svo_id": f"Fa/Fa.{c}", **extra} for c in cols}
+    return {
+        c: {"svo_id": f"Fa/Fa.{c}", "extinction": TABLE_LAW, **extra}
+        for c in cols
+    }
 
 
 @pytest.fixture
@@ -100,8 +104,12 @@ def test_extending_a_column_keeps_old_cells_and_leaves_others_nan(
     np.testing.assert_array_equal(df.loc[old, "Fa_Y"], df.loc[old, "Fa_Y_exp"])
     assert df.loc[~old, "Fa_Y"].isna().all()
     meta = read_bc_meta(path)["filters"]
-    assert meta["Fa_X"] == {"svo_id": "Fa/Fa.Fa_X", "note": "extension"}
-    assert meta["Fa_Y"] == {"svo_id": "Fa/Fa.Fa_Y"}
+    assert meta["Fa_X"] == {
+        "svo_id": "Fa/Fa.Fa_X",
+        "extinction": TABLE_LAW,
+        "note": "extension",
+    }
+    assert meta["Fa_Y"] == {"svo_id": "Fa/Fa.Fa_Y", "extinction": TABLE_LAW}
 
 
 def test_nan_cells_in_new_data_never_overwrite_existing_values(ragged_root):

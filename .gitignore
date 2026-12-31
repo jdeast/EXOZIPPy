@@ -33,6 +33,11 @@ src/exozippy/models/NextGen/BCs/NextGen.wavelength.csv
 # tests/test_tracked_file_sizes.py is the second guard (size, not name).
 src/exozippy/models/NextGen/BCs/*.bc.parquet
 src/exozippy/models/NextGen/BCs/*.bc.parquet.*
+src/exozippy/models/NextGen/BCs/NextGen.fbol.parquet
+src/exozippy/models/NextGen/BCs/NextGen.fbol.parquet.*
+# The R = 3000 runtime grid of the SED's fitted-R_V mode (656 MB), fetched
+# from Zenodo on first use (models/NextGen/runtime_spectra.py).
+src/exozippy/models/NextGen/runtime/
 # The Claret limb-darkening tables, likewise on Zenodo: fetched into
 # ATLAS_L_vt2/ on first use (with fetch_assets' staging files); build/ is
 # where models/Claret/generate_claret_tables.py writes a rebuild, and
@@ -40,6 +45,9 @@ src/exozippy/models/NextGen/BCs/*.bc.parquet.*
 src/exozippy/models/Claret/ATLAS_L_vt2/
 src/exozippy/models/Claret/build/
 src/exozippy/models/Claret/sources/
+# Third-party extinction maps fetched on first use by exozippy-mkdust
+# (utilities/mkdust.py): Zelakiewicz+2025 (Zenodo) and Nataf+2013 Table 3.
+src/exozippy/models/dustmaps/
 src/exozippy/components/evolutionarymodel/testing.ipynb
 src/exozippy/components/evolutionarymodel/massradius_mann.py
 src/exozippy/components/evolutionarymodel/massradius_mist.py
@@ -148,3 +156,8 @@ src/exozippy/**/*.part
 src/exozippy/models/PHOENIX/LDs/*/*.parquet
 src/exozippy/models/PHOENIX/LDs/*/*.parquet.*
 src/exozippy/models/PHOENIX/LDs/cache/
+# The PHOENIX bolometric-correction tables (same generator, review 8.9.12;
+# record `phoenix_bc_tables`).  The grid yaml, the magnitude-system record
+# and plot.py beside them are tracked.
+src/exozippy/models/PHOENIX/BCs/*.bc.parquet
+src/exozippy/models/PHOENIX/BCs/*.bc.parquet.*

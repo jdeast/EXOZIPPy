@@ -25,6 +25,7 @@ from pathlib import Path
 import arviz as az
 import numpy as np
 import yaml
+from astropy import units as u
 
 from exozippy.config import validate_sigma_has_center
 from exozippy.outputs.modes import (
@@ -39,6 +40,7 @@ from exozippy.trace_meta import (
     report_only_vars,
     restart_aliases,
     trace_element_owners,
+    trace_element_suffixes,
 )
 from exozippy.yamlio import load_yaml
 
@@ -138,6 +140,16 @@ def _promoted_prior_center(initval):
     return initval
 
 
+def _start_value(value):
+    """A seed value as written to the restart file: 15 significant digits.
+
+    Significant, not decimal: 8 decimals (1 ms) are right for a BJD but
+    erase a photometric jitter variance of 1e-9, or round it outside its
+    bounds, so the next fit refuses to start.
+    """
+    return float(f"{float(value):.15g}")
+
+
 def _apply_existing_constraints(entry, existing_entry):
     """Layer an existing params entry's constraint fields onto a fresh entry.
 
@@ -175,6 +187,9 @@ def _apply_existing_constraints(entry, existing_entry):
     # catalog, or "email from XX 9/9/2026"), so it travels with them: a
     # restart file that kept the prior and dropped its source would leave
     # the next fit's table unable to say where the prior came from.
+    # `unit` is what every number above is IN, and the trace's draws too:
+    # without it `star.A.distance: {mu: 0.5, sigma: 0.01, unit: kpc}` restarts
+    # as a prior of 0.5 +/- 0.01 pc.
     for constraint_key in (
         "mu",
         "sigma",
@@ -182,6 +197,7 @@ def _apply_existing_constraints(entry, existing_entry):
         "upper",
         "bound_scale",
         "citation",
+        "unit",
     ):
         if constraint_key in existing_entry:
             entry[constraint_key] = existing_entry[constraint_key]
@@ -463,7 +479,7 @@ def _map_draw_from_lp(lp_values, mode_report, mode_status):
         )
     n_dropped = int(np.isfinite(ranked).sum() - np.isfinite(masked).sum())
     if n_dropped:
-        logger.info(
+        logger.debug(
             "mkparam: excluded %d numerically invalid draw(s) from the MAP "
             "ranking.",
             n_dropped,
@@ -665,7 +681,7 @@ def _sample_seed_draws(
 
     if labels is not None:
         quotas = _mode_seed_quotas(weights, n)
-        logger.info(
+        logger.debug(
             "mkparam: multimodal trace -- stratifying %d seeds across %d "
             "modes (quotas %s, weights %s)",
             n,
@@ -922,7 +938,7 @@ def write_param_file(
         map_pick = _map_draw_from_lp(ss["lp"].values, mode_report, mode_status)
     if map_pick is not None:
         map_chain, map_draw, map_lp = map_pick
-        logger.info(
+        logger.debug(
             f"mkparam: MAP chain={map_chain} draw={map_draw} lp={map_lp:.4f}"
         )
     else:
@@ -990,7 +1006,7 @@ def write_param_file(
                 len(seed_pairs),
             )
     K = len(seed_pairs)
-    logger.info("mkparam: emitting %d seed(s) per parameter", K)
+    logger.debug("mkparam: emitting %d seed(s) per parameter", K)
 
     output = {}
     consumed_existing = set()
@@ -1024,6 +1040,9 @@ def write_param_file(
     # accepts for it (#440; the old `comp.<name_i>.param` named instance i,
     # i.e. another file, and now raises).
     owners_map = trace_element_owners(idata)
+    # ...and of those, the ones whose elements carry a label of their own in
+    # place of the position k (a planet's per-epoch offsets: `ttv_<epoch>`).
+    suffixes_map = trace_element_suffixes(idata)
 
     for var_name in sampled_vars:
         comp_key, param = var_name.rsplit(".", 1)
@@ -1046,31 +1065,46 @@ def write_param_file(
         instance_names = _get_instance_names(config, comp_key)
         roles = element_roles.get(var_name, {})
         writable = roles.get("sampled")
+        # An aliased variable's elements are the SOURCE's (written under its
+        # name), so the source's owners and labels name them: a planet's
+        # per-epoch `ttv` is written for the sampled `ttv_coeff`, and the two
+        # do not even have the same length.
+        owned_name = source_name
 
         for i in range(n_elements):
             if writable is not None and not (
                 i < len(writable) and writable[i]
             ):
                 continue
-            mv_list = [float(np.round(seed_vals[k, i], 8)) for k in range(K)]
+            mv_list = [_start_value(seed_vals[k, i]) for k in range(K)]
             mv = mv_list[0]
             key_param = param
             key_idx = i
-            if var_name in owners_map:
-                owners = owners_map[var_name]
+            if owned_name in owners_map:
+                owners = owners_map[owned_name]
                 if (
                     len(owners) != n_elements
                     or owners[i] not in instance_names
                 ):
                     raise ValueError(
                         f"mkparam: the trace's element owners for "
-                        f"{var_name!r} ({owners}) do not match its "
+                        f"{owned_name!r} ({owners}) do not match its "
                         f"{n_elements} elements and the config's "
                         f"'{comp_key}' instances {instance_names}"
                     )
                 name = owners[i]
                 key_idx = instance_names.index(name)
-                key_param = f"{param}_{owners[:i].count(name)}"
+                if owned_name in suffixes_map:
+                    labels = suffixes_map[owned_name]
+                    if len(labels) != n_elements:
+                        raise ValueError(
+                            f"mkparam: the trace's element suffixes for "
+                            f"{owned_name!r} ({labels}) do not match its "
+                            f"{n_elements} elements"
+                        )
+                    key_param = f"{param}_{labels[i]}"
+                else:
+                    key_param = f"{param}_{owners[:i].count(name)}"
                 out_key = f"{comp_key}.{name}.{key_param}"
             elif instance_names:
                 name = instance_names[i] if i < len(instance_names) else str(i)
@@ -1140,10 +1174,21 @@ def write_param_file(
             xv, yv = output[x_key]["initval"], output[y_key]["initval"]
             # initval may be a scalar (single-seed) or a length-K list
             # (multi-seed): convert every seed's (x, y) to its own angle.
+            comp_key, idx, name = key_context.get(
+                x_key, (pair_prefix.split(".", 1)[0], 0, None)
+            )
+            existing_key, existing_entry = _find_existing(
+                existing_params, comp_key, idx, name, angle_name
+            )
+            # The angle is written in the unit its entry declares.
+            angle_unit = "deg"
+            if isinstance(existing_entry, dict):
+                angle_unit = existing_entry.get("unit") or angle_unit
+            per_rad = u.rad.to(u.Unit(angle_unit))
             xv_list = xv if isinstance(xv, list) else [xv]
             yv_list = yv if isinstance(yv, list) else [yv]
             angles = [
-                float(np.round(np.degrees(np.arctan2(y, x)), 8))
+                _start_value(np.arctan2(y, x) * per_rad)
                 for x, y in zip(xv_list, yv_list)
             ]
             del output[x_key]
@@ -1157,12 +1202,6 @@ def write_param_file(
             # survives, while the initval comes from the trace MAP.  Without
             # this the pass-through loop below would overwrite the fresh MAP
             # angle with the stale entry, breaking the restart contract.
-            comp_key, idx, name = key_context.get(
-                x_key, (pair_prefix.split(".", 1)[0], 0, None)
-            )
-            existing_key, existing_entry = _find_existing(
-                existing_params, comp_key, idx, name, angle_name
-            )
             if existing_key:
                 consumed_existing.add(existing_key)
             output[f"{pair_prefix}.{angle_name}"] = (

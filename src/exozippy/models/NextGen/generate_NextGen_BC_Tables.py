@@ -26,6 +26,8 @@ README.md in this directory for the workflow):
 from __future__ import annotations
 
 import datetime
+import logging
+import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Sequence
@@ -51,12 +53,17 @@ from exozippy.components.sed.bc_grid import (
     resolve_filter_name,
     write_bc_table,
 )
+from exozippy.components.sed.extinction import TABLE_RV
 from exozippy.components.sed.magsys import MAGSYS_COLUMNS, magsys_table_path
 from exozippy.filters.filter import Filter
+from exozippy.models.NextGen.bc_tables import FBOL_TABLE
 from exozippy.models.NextGen.bolometric_correction import (
+    EXTINCTION,
     L0,
+    NORMALIZATION,
     BolometricCorrection,
     _filter_set_data,
+    bolometric_flux,
 )
 from exozippy.models.NextGen.nextgen_spectra import (
     SPECTRA_RAW_PATH_DEFAULT,
@@ -64,6 +71,8 @@ from exozippy.models.NextGen.nextgen_spectra import (
     find_spectrum_file,
     process_spectrum,
 )
+
+logger = logging.getLogger(__name__)
 
 try:
     from tqdm.auto import tqdm
@@ -84,8 +93,9 @@ SPECTRA_PROCESSED_PATH_DEFAULT = Path(
     "/Volumes/Data/Spectra/BT-NextGen_AGSS2009_processed/"
 )
 
-# Fixed R_V (the extinction law in models/extinction_law.ascii)
-RV = 3.10
+# Fixed R_V of the tables' law (components/sed/extinction.py, TABLE_LAW;
+# recorded per column as filter_meta "extinction")
+RV = TABLE_RV
 
 # Magnitude system of the zeropoints BolometricCorrection uses
 MAG_SYSTEM = "Vega"
@@ -169,7 +179,8 @@ FILTER_SETS: Dict[str, List[str]] = {
     ],
     "TESS": ["TESS/TESS.Red"],
     # The full Roman WFI imaging set (master shipped these as a text table
-    # built by make_bc from the downsampled spectra).
+    # built from the downsampled spectra by make_bc.py, an older generator
+    # removed 2026-12).
     "Roman": [
         "Roman/WFI.F062",
         "Roman/WFI.F087",
@@ -195,7 +206,48 @@ FILTER_SETS: Dict[str, List[str]] = {
         "Euclid/NISP.Y",
         "Euclid/NISP.J",
         "Euclid/NISP.H",
+        # Euclid Q2 VIS photometry of the Roman-bulge events (BC-2026-10-26)
+        "Euclid/VIS.vis",
     ],
+    # The Roman-bulge microlensing SEDs (BC-2026-10-26, review 8.6.37):
+    # HST GO 17776 (THOR) and GO 17923 photometry, VVV / VIRAC and DECaPS2
+    # catalog photometry.
+    "HST": [
+        "HST/ACS_WFC.F606W",
+        "HST/ACS_WFC.F814W",
+        "HST/WFC3_UVIS1.F606W",
+        "HST/WFC3_UVIS1.F814W",
+        "HST/WFC3_UVIS2.F606W",
+        "HST/WFC3_UVIS2.F814W",
+        "HST/WFC3_IR.F098M",
+        "HST/WFC3_IR.F127M",
+        "HST/WFC3_IR.F139M",
+        "HST/WFC3_IR.F153M",
+        "HST/WFC3_IR.F167N",
+    ],
+    "VISTA": [
+        "Paranal/VISTA.Z",
+        "Paranal/VISTA.Y",
+        "Paranal/VISTA.J",
+        "Paranal/VISTA.H",
+        "Paranal/VISTA.Ks",
+    ],
+    "DECam": [
+        "CTIO/DECam.g",
+        "CTIO/DECam.r",
+        "CTIO/DECam.i",
+        "CTIO/DECam.z",
+        "CTIO/DECam.Y",
+    ],
+    # BC-2026-10-26 item 6: every mulensinstrument band needed a BC column
+    # once an sed: block was on (since 2026-11 only a band whose SED flux is
+    # read does, and a missing one is synthesized -- components/sed/sed.md),
+    # and MOA-II's wide red band is the one SVO
+    # carries (MOA/MOA-II.R; there is no MOA-II.Red id).  IRAC.I1 for
+    # OGLE-2017-BLG-1275's Spitzer source flux, UKIDSS H for catalog rows.
+    "MOA": ["MOA/MOA-II.R"],
+    "Spitzer": ["Spitzer/IRAC.I1"],
+    "UKIRT": ["UKIRT/UKIDSS.H"],
 }
 
 
@@ -232,6 +284,16 @@ NATIVE_SYSTEM: Dict[str, str] = {
     # carries Kp as Vega.  No native system, so a row must state one.
     **{f: "" for f in FILTER_SETS["Kepler"]},
     **{f: "AB" for f in FILTER_SETS["Euclid"]},
+    # THOR (GO 17776) publishes VEGAMAG columns, as does the KMT-2016-0212
+    # calibration (radish, 2026-10-26); a row may still state its own system.
+    **{f: "Vega" for f in FILTER_SETS["HST"]},
+    **{f: "Vega" for f in FILTER_SETS["VISTA"]},  # VVV / VIRAC
+    **{f: "AB" for f in FILTER_SETS["DECam"]},  # DECaPS2
+    # MOA photometry is instrumental and calibrated per event against a
+    # catalog; Vega is the convention radish asked for (2026-10-26).
+    **{f: "Vega" for f in FILTER_SETS["MOA"]},
+    **{f: "Vega" for f in FILTER_SETS["Spitzer"]},  # IRAC Vega (Reach+2005)
+    **{f: "Vega" for f in FILTER_SETS["UKIRT"]},  # UKIDSS Vega (Hewett+2006)
 }
 
 
@@ -490,8 +552,10 @@ def _index_spectra(df_spec: pd.DataFrame) -> pd.DataFrame:
 
 
 # Provenance a column must carry for its existing values to count as
-# already computed by THIS pipeline. A column written by make_bc (the
-# downsampled Zenodo spectra) or converted from the legacy text tables is
+# already computed by THIS pipeline. A column written by another pipeline --
+# e.g. make_bc.py, an older generator removed 2026-12 that used the
+# downsampled Zenodo spectra, whose columns old tables may still hold -- or
+# converted from the legacy text tables is
 # replaced in full rather than extended, so no column ends up mixing two
 # pipelines.
 GENERATOR = "models/NextGen/generate_NextGen_BC_Tables.py"
@@ -502,9 +566,16 @@ SPECTRA_TAG = (
 
 
 def _reusable(filter_meta: dict) -> bool:
+    # "normalization" since review 8.9.13: a column normalized by sigma
+    # Teff^4 (every column before it, including a synthesized cache
+    # column) is not current and is recomputed in full.  "extinction"
+    # since 2026-12 (one law, components/sed/extinction.py): a column
+    # reddened with models/extinction_law.ascii is not current either.
     return (
         filter_meta.get("generator") == GENERATOR
         and filter_meta.get("spectra") == SPECTRA_TAG
+        and filter_meta.get("normalization") == NORMALIZATION
+        and filter_meta.get("extinction") == EXTINCTION
     )
 
 
@@ -553,12 +624,16 @@ def plan_bc_work(
 
 def _summarize_plan(plan: Dict[str, pd.DataFrame], n_nodes: int) -> None:
     if not plan:
-        print("Every requested BC column is already computed; nothing to do.")
+        logger.debug(
+            "Every requested BC column is already computed; nothing to do."
+        )
         return
     for fac, todo in plan.items():
         cols = [c for c in todo.columns if c not in GRID_KEY_COLS]
         counts = ", ".join(f"{c}: {int(todo[c].sum())}" for c in cols)
-        print(f"{fac}: cells to compute (of {n_nodes} grid nodes) -- {counts}")
+        logger.debug(
+            f"{fac}: cells to compute (of {n_nodes} grid nodes) -- {counts}"
+        )
 
 
 def generate_bc_tables(
@@ -567,6 +642,9 @@ def generate_bc_tables(
     model_root: Path = DEFAULT_MODEL_ROOT,
     save: bool = True,
     overwrite: bool = False,
+    raw_path: Path = SPECTRA_RAW_PATH_DEFAULT,
+    unavailable: Sequence[tuple] | None = None,
+    native_systems: Dict[str, str] | None = None,
 ) -> Dict[str, pd.DataFrame]:
     """
     Compute BCs for every filter set on the NextGen.grid.yaml axes from
@@ -582,11 +660,37 @@ def generate_bc_tables(
     cell by cell (write_bc_table), and each table is checkpointed after
     every [Fe/H], so an interrupted run resumes where it stopped.
 
-    A column this pipeline did not write (make_bc, legacy conversion) is
+    A column this pipeline did not write (the removed make_bc.py, legacy
+    conversion) is
     recomputed in full; `overwrite=True` recomputes everything.
 
     feh is the outer loop so each (large) processed-spectra file is read
     once for all filter sets.
+
+    A grid node SVO lists NO spectrum for (`unavailable_grid_nodes`, read
+    from the SVO index cached under `raw_path`) is padded here
+    (`_pad_spectrum`): an INTERIOR hole -- both Teff neighbours on the grid
+    have a spectrum at the same (logg, feh); four such nodes, whose SVO
+    files are empty -- from the spectrum linearly interpolated along Teff;
+    any other (the hot end of the logg 5.5 plane) exactly as
+    `pad_missing_nodes` pads it, from the spectrum of the nearest
+    lower-gravity node, which gives the same numbers as copying that
+    node's rows (a BC depends on its node only through the spectrum).  The
+    node is recorded in the table's ``meta["padding"]`` with the columns
+    padded there.  This is what
+    lets a NEW column be added to a table whose padded rows already exist
+    -- pad_missing_nodes skips a node it padded before, so it cannot fill
+    a column that did not exist then.  A node missing from the processed
+    spectra that SVO DOES list is still an error (step 1 is unfinished).
+
+    `unavailable`, when given, is that set of (teff, logg, feh) nodes
+    stated by the caller instead of read from SVO's index: the on-the-fly
+    synthesis (bc_synthesis.py) derives it from the PUBLISHED step-1 bundle,
+    which is a complete step-1 product by construction (every node SVO lists
+    was processed), so a node it lacks is one SVO has no spectrum for -- and
+    a fit then needs no SVO index and no network beyond the bundle.
+    `native_systems` ({svo id: "Vega" | "AB" | ""}) extends NATIVE_SYSTEM
+    for filters outside FILTER_SETS (passed on to write_magsys_table).
 
     Returns {facility: DataFrame of the newly computed cells} (NaN where a
     cell was not computed).
@@ -606,6 +710,8 @@ def generate_bc_tables(
         "Rv": RV,
         "L0_W": L0,
         "model": MODEL,
+        "normalization": NORMALIZATION,
+        "extinction": EXTINCTION,
     }
 
     # Existing columns this run recomputes from scratch (written by another
@@ -624,6 +730,18 @@ def generate_bc_tables(
                 if c in svo_of[fac] and not reusable(fmeta.get(c, {}))
             ]
 
+    # The padded nodes: SVO's index is the authority (read lazily, only
+    # when a node is missing locally, so a complete run needs no index).
+    key = lambda *v: tuple(round(float(x), _KEY_DECIMALS) for x in v)
+    if unavailable is not None:
+        unavailable = {key(*n) for n in unavailable}
+    padding = {}
+    existing_alpha = {}
+    for fac in plan:
+        path = bc_table_path(model_root, MODEL, fac)
+        old = read_bc_meta(path).get("padding", []) if path.is_file() else []
+        padding[fac] = {key(p["teff"], p["logg"], p["feh"]): p for p in old}
+
     out: Dict[str, list] = {fac: [] for fac in plan}
     fehs = sorted({f for todo in plan.values() for f in todo["feh"].unique()})
     for feh in tqdm(fehs, desc="feh"):
@@ -638,11 +756,31 @@ def generate_bc_tables(
                 try:
                     row = df_spec.loc[(teff, logg)]
                 except KeyError:
-                    raise FileNotFoundError(
-                        f"No step-1 spectrum for teff={teff}, logg={logg}, "
-                        f"feh={feh} in {processed_path}; re-run step 1 "
-                        f"(it processes only the missing nodes)."
-                    ) from None
+                    if unavailable is None:
+                        unavailable = {
+                            key(*n)
+                            for n in unavailable_grid_nodes(grid, raw_path)
+                        }
+                    if key(teff, logg, feh) not in unavailable:
+                        raise FileNotFoundError(
+                            f"No step-1 spectrum for teff={teff}, logg={logg}, "
+                            f"feh={feh} in {processed_path}; re-run step 1 "
+                            f"(it processes only the missing nodes)."
+                        ) from None
+                    row, record = _pad_spectrum(
+                        df_spec, grid, teff, logg, feh, processed_path
+                    )
+                    k = key(teff, logg, feh)
+                    if k not in padding[fac]:
+                        padding[fac][k] = {**record, "columns": list(ncols)}
+                    if existing_alpha.get(fac) is None:
+                        existing_alpha[fac] = _table_alphas(
+                            bc_table_path(model_root, MODEL, fac)
+                        )
+                    if k in existing_alpha[fac]:
+                        # The row's other columns come from the spectrum
+                        # the published table used; keep their label.
+                        row = {**row, "alpha": existing_alpha[fac][k]}
                 av = node["Av"].values
                 bc_obj = BolometricCorrection(
                     [svo_of[fac][c] for c in ncols],
@@ -682,6 +820,8 @@ def generate_bc_tables(
                         "flux_weighting": weighting,
                         "spectra": SPECTRA_TAG,
                         "generator": GENERATOR,
+                        "normalization": NORMALIZATION,
+                        "extinction": EXTINCTION,
                         "generated": generated,
                     }
             if not recs:
@@ -697,7 +837,15 @@ def generate_bc_tables(
                     df,
                     path,
                     filter_meta,
-                    table_meta={"facility": fac, **table_meta},
+                    table_meta={
+                        "facility": fac,
+                        **table_meta,
+                        **(
+                            {"padding": list(padding[fac].values())}
+                            if padding[fac]
+                            else {}
+                        ),
+                    },
                     allow_new_nodes=True,
                     replace_columns=to_replace.pop(fac, ()),
                 )
@@ -705,11 +853,11 @@ def generate_bc_tables(
 
     if save:
         for fac in out:
-            print(f"Wrote {bc_table_path(model_root, MODEL, fac)}")
+            logger.debug(f"Wrote {bc_table_path(model_root, MODEL, fac)}")
         # The offsets are a property of the columns just written (profile,
         # weighting, zeropoint), so they are rewritten with them -- a
         # regenerated column cannot keep a stale offset.
-        write_magsys_table(filter_sets, model_root)
+        write_magsys_table(filter_sets, model_root, native_systems)
     return {
         fac: pd.concat(frames, ignore_index=True)
         for fac, frames in out.items()
@@ -720,6 +868,199 @@ def generate_bc_tables(
 # -------------------------------------------------------------------
 # Padding: the grid nodes no spectrum exists for
 # -------------------------------------------------------------------
+
+
+def _pad_spectrum(df_spec, grid, teff, logg, feh, processed_path):
+    """The (alpha, flux) row to compute an unavailable node's BCs from,
+    and the padding record naming its source.
+
+    An interior hole (both Teff grid neighbours have a spectrum at this
+    logg) takes the spectrum linearly interpolated along Teff -- far
+    closer to the missing model than a plane 0.5 dex away in gravity.
+    Anything else takes the nearest lower-gravity spectrum (the
+    pad_missing_nodes rule).  Raises when neither exists.
+    """
+    teffs = sorted(float(t) for t in grid["teff"])
+    i = teffs.index(float(teff))
+    if 0 < i < len(teffs) - 1:
+        t0, t1 = teffs[i - 1], teffs[i + 1]
+        if (t0, logg) in df_spec.index and (t1, logg) in df_spec.index:
+            r0, r1 = df_spec.loc[(t0, logg)], df_spec.loc[(t1, logg)]
+            if float(r0["alpha"]) != float(r1["alpha"]):
+                raise ValueError(
+                    f"Cannot interpolate teff={teff}, logg={logg}, feh={feh}: "
+                    f"its Teff neighbours have alpha {r0['alpha']} and "
+                    f"{r1['alpha']}."
+                )
+            w = (float(teff) - t0) / (t1 - t0)
+            flux = (1 - w) * np.asarray(r0["flux"]) + w * np.asarray(
+                r1["flux"]
+            )
+            row = {"alpha": float(r0["alpha"]), "flux": flux}
+            record = {
+                "teff": float(teff),
+                "logg": float(logg),
+                "feh": float(feh),
+                "from_teff": [t0, t1],
+            }
+            return row, record
+    lower = [g for t, g in df_spec.index if t == teff and g < logg]
+    if not lower:
+        raise ValueError(
+            f"No spectrum to pad teff={teff}, logg={logg}, feh={feh} from in "
+            f"{processed_path}: no Teff neighbours on both sides and no "
+            f"lower-gravity plane."
+        )
+    source = max(lower)
+    r = df_spec.loc[(teff, source)]
+    row = {"alpha": float(r["alpha"]), "flux": np.asarray(r["flux"])}
+    record = {
+        "teff": float(teff),
+        "logg": float(logg),
+        "feh": float(feh),
+        "from_logg": float(source),
+    }
+    return row, record
+
+
+# -------------------------------------------------------------------
+# The per-node bolometric flux (review 8.9.13)
+# -------------------------------------------------------------------
+
+FBOL_COLUMNS = [
+    "teff",
+    "logg",
+    "feh",
+    "alpha",
+    "fbol",
+    "fbol_over_sigmaT4",
+    "source",
+]
+
+
+def fbol_table_path(model_root: Path | str = DEFAULT_MODEL_ROOT) -> Path:
+    return Path(model_root) / MODEL / "BCs" / FBOL_TABLE
+
+
+def write_fbol_table(
+    processed_path: Path = SPECTRA_PROCESSED_PATH_DEFAULT,
+    model_root: Path = DEFAULT_MODEL_ROOT,
+    unavailable: Sequence[tuple] | None = None,
+    raw_path: Path = SPECTRA_RAW_PATH_DEFAULT,
+    out_path: Path | None = None,
+) -> pd.DataFrame:
+    """The bolometric flux of the spectrum behind every grid node, the
+    normalization of every BC column (``bolometric_correction.
+    bolometric_flux``), written to ``BCs/NextGen.fbol.parquet``.
+
+    One row per (teff, logg, feh) node of NextGen.grid.yaml: ``fbol``
+    (erg/s/cm^2, at the model's outer radius), ``fbol_over_sigmaT4`` and
+    ``source`` -- ``"own"``, or for a node no spectrum exists for the
+    spectrum step 2 computes it from (``_pad_spectrum``): ``"from_logg
+    <g>"`` for the hot end of the logg 5.5 plane, ``"from_teff <t0>
+    <t1>"`` for the four interior holes, whose F_bol is then that of the
+    spectrum linearly interpolated along Teff (the one the runtime grid
+    and every column added since #495 use; the tables' older columns hold
+    values from the original spectra SVO no longer serves, whose F_bol is
+    unknown).  ``alpha`` is the [alpha/Fe] of the spectrum used.
+
+    A ONE-TIME product published with the tables: no consumer integrates
+    a spectrum for F_bol at fit or load time (``spectral_bc.py`` and the
+    SED figure read this table).  `unavailable` as for
+    ``generate_bc_tables`` (the synthesis passes the bundle's own list).
+    """
+    grid = read_grid_yaml(model_root)
+    key = lambda *v: tuple(round(float(x), _KEY_DECIMALS) for x in v)
+    if unavailable is not None:
+        unavailable = {key(*n) for n in unavailable}
+    from astropy import constants as const
+
+    sigma_cgs = const.sigma_sb.cgs.value
+    recs = []
+    for feh in tqdm(grid["feh"], desc="feh"):
+        df_spec = _index_spectra(load_processed_spectra(feh, processed_path))
+        for logg in grid["logg"]:
+            for teff in grid["teff"]:
+                teff, logg = float(teff), float(logg)
+                k = (round(teff, _KEY_DECIMALS), round(logg, _KEY_DECIMALS))
+                if k in df_spec.index:
+                    r = df_spec.loc[k]
+                    alpha, flux, source = r["alpha"], r["flux"], "own"
+                else:
+                    if unavailable is None:
+                        unavailable = {
+                            key(*n)
+                            for n in unavailable_grid_nodes(grid, raw_path)
+                        }
+                    if key(teff, logg, feh) not in unavailable:
+                        raise FileNotFoundError(
+                            f"No step-1 spectrum for teff={teff}, "
+                            f"logg={logg}, feh={feh} in {processed_path}; "
+                            f"re-run step 1."
+                        )
+                    row, record = _pad_spectrum(
+                        df_spec, grid, teff, logg, feh, processed_path
+                    )
+                    alpha, flux = row["alpha"], row["flux"]
+                    if "from_teff" in record:
+                        t0, t1 = record["from_teff"]
+                        source = f"from_teff {t0:g} {t1:g}"
+                    else:
+                        source = f"from_logg {record['from_logg']:g}"
+                fbol = float(bolometric_flux(WAVELENGTH_PTS, flux))
+                recs.append(
+                    (
+                        teff,
+                        logg,
+                        float(feh),
+                        float(alpha),
+                        fbol,
+                        fbol / (sigma_cgs * teff**4),
+                        source,
+                    )
+                )
+        del df_spec
+    df = pd.DataFrame(recs, columns=FBOL_COLUMNS)
+    df = df.sort_values(["feh", "logg", "teff"]).reset_index(drop=True)
+    df.attrs = {
+        "meta": {
+            "model": MODEL,
+            "quantity": (
+                "fbol: the spectrum's own bolometric flux, erg/s/cm^2 "
+                "(F_lambda at the model's outer radius); "
+                "fbol_over_sigmaT4 = fbol / (sigma_SB teff^4)"
+            ),
+            "normalization": NORMALIZATION,
+            "spectra": SPECTRA_TAG,
+            "generator": GENERATOR + " (write_fbol_table)",
+            "generated": datetime.date.today().isoformat(),
+            "padding": (
+                "source 'from_logg g': no spectrum exists, F_bol of the "
+                "nearest lower-gravity spectrum the BC rows were padded "
+                "from; 'from_teff t0 t1': one of the four interior nodes "
+                "SVO serves no spectrum for, F_bol of the spectrum "
+                "linearly interpolated between the two Teff neighbours "
+                "(_pad_spectrum)"
+            ),
+        }
+    }
+    out = fbol_table_path(model_root) if out_path is None else Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, out)
+    return df
+
+
+def _table_alphas(path) -> dict:
+    """{(teff, logg, feh): alpha} of a table's rows (empty if no table)."""
+    if not Path(path).is_file():
+        return {}
+    df = read_bc_table(path)
+    return {
+        tuple(round(float(x), _KEY_DECIMALS) for x in (t, g, z)): float(a)
+        for t, g, z, a in zip(df.teff, df.logg, df.feh, df.alpha)
+    }
 
 
 def unavailable_grid_nodes(
@@ -775,7 +1116,9 @@ def pad_missing_nodes(
     spectrum actually used) and the padding is recorded in the table's
     metadata, ``meta["padding"]``: one record per padded node naming the
     plane it was copied from.  Runs BEFORE step 2 (generate_bc_tables),
-    which then plans nothing for those nodes.
+    which then plans nothing for those nodes.  A column added LATER is
+    padded by step 2 itself (this function skips a node it padded before),
+    from the same lower-gravity spectrum -- see generate_bc_tables.
 
     Returns {facility: number of padded rows}.
     """
@@ -880,6 +1223,7 @@ def _mist_native_systems() -> Dict[str, str]:
 
 def magsys_table(
     filter_sets: Dict[str, List[str]] = FILTER_SETS,
+    native_systems: Dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """
     One row per BC column of `filter_sets`: its native magnitude system
@@ -894,6 +1238,10 @@ def magsys_table(
     zeropoint and weighting are recorded with it so the SED can check the
     record against the column's filter_meta (components/sed/magsys.py).
 
+    `native_systems` ({svo id: system}) adds entries for filters outside
+    NATIVE_SYSTEM -- a column synthesized for one fit (bc_synthesis.py),
+    whose band states its system.  It may not contradict NATIVE_SYSTEM.
+
     Raises for a filter with no NATIVE_SYSTEM entry, and for one whose
     entry disagrees with MIST's filter_magsys.txt where MIST lists it.
     """
@@ -904,9 +1252,21 @@ def magsys_table(
         )
     _check_filter_sets(filter_sets)
     mist_native = _mist_native_systems()
+    extra = dict(native_systems or {})
+    clash = {
+        f: (NATIVE_SYSTEM[f], s)
+        for f, s in extra.items()
+        if f in NATIVE_SYSTEM and NATIVE_SYSTEM[f] != s
+    }
+    if clash:
+        raise ValueError(
+            f"native_systems contradicts NATIVE_SYSTEM for {clash} "
+            f"(filter: (NATIVE_SYSTEM, given))."
+        )
+    natives = {**extra, **NATIVE_SYSTEM}
     rows = []
     for fac, filters in filter_sets.items():
-        missing = [f for f in filters if f not in NATIVE_SYSTEM]
+        missing = [f for f in filters if f not in natives]
         if missing:
             raise ValueError(
                 f"No NATIVE_SYSTEM entry for {missing} (facility '{fac}'). "
@@ -916,11 +1276,12 @@ def magsys_table(
         data = _filter_set_data(tuple(filters), FLUX_WEIGHTING)
         for i, svo in enumerate(filters):
             col = data["filters_MIST"][i]
-            native = NATIVE_SYSTEM[svo]
+            native = natives[svo]
             if col in mist_native and native and mist_native[col] != native:
                 raise ValueError(
-                    f"NATIVE_SYSTEM says {svo} is {native}, but MIST's "
-                    f"filter_magsys.txt lists {col} as {mist_native[col]}."
+                    f"The native system of {svo} is given as {native}, but "
+                    f"MIST's filter_magsys.txt lists {col} as "
+                    f"{mist_native[col]}."
                 )
             rows.append(
                 {
@@ -938,24 +1299,35 @@ def magsys_table(
 def write_magsys_table(
     filter_sets: Dict[str, List[str]] = FILTER_SETS,
     model_root: Path = DEFAULT_MODEL_ROOT,
+    native_systems: Dict[str, str] | None = None,
+    model: str = MODEL,
+    generator: str = GENERATOR,
 ) -> Path:
     """
     Write (or update) the magnitude-system record beside the tables,
-    `{model_root}/NextGen/BCs/NextGen.magsys.csv`, for the columns of
-    `filter_sets`. Rows for other columns already in the file are kept, so
-    a partial regeneration updates only what it rewrote.
+    `{model_root}/{model}/BCs/{model}.magsys.csv`, for the columns of
+    `filter_sets`.  `model` / `generator` name another model family whose
+    columns are Vega-referenced through the same profiles, weighting and
+    zeropoints (the PHOENIX tables, models/PHOENIX/
+    generate_PHOENIX_LD_Tables.py). Rows for other columns already in the file are kept, so
+    a partial regeneration updates only what it rewrote.  Written beside
+    and replaced, so a fit reading the record concurrently (the per-user
+    synthesized-column cache, bc_synthesis.py) never sees half a file.
+    `native_systems`: see magsys_table.
     """
-    path = magsys_table_path(model_root, MODEL)
-    new = magsys_table(filter_sets)
+    path = magsys_table_path(model_root, model)
+    new = magsys_table(filter_sets, native_systems)
     if path.is_file():
         old = pd.read_csv(path, comment="#", keep_default_na=False)
         old = old[~old["column"].isin(new["column"])]
         new = pd.concat([old, new], ignore_index=True)
     new = new.sort_values("column", kind="stable").reset_index(drop=True)
-    with open(path, "w") as f:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w") as f:
         f.write(
-            f"# Written by {GENERATOR} (write_magsys_table); do not edit.\n"
-            "# One row per NextGen BC column: the filter's native magnitude\n"
+            f"# Written by {generator} (write_magsys_table); do not edit.\n"
+            f"# One row per {model} BC column: the filter's native magnitude\n"
             "# system ('' = none; a .sed row in it must state magsys) and\n"
             "# ab_minus_vega = m_AB - m_Vega for the column's Vega zero,\n"
             "# from the same profile, flux weighting and Vega zeropoint as\n"
@@ -963,7 +1335,8 @@ def write_magsys_table(
             "# three against the column's filter_meta).\n"
         )
         new.to_csv(f, index=False, float_format="%.10g")
-    print(f"Wrote {path}")
+    os.replace(tmp, path)
+    logger.debug(f"Wrote {path}")
     return path
 
 
@@ -995,5 +1368,9 @@ def __main_step2_generate_bc_tables__():
 
 # depending on what you want to run, you can comment out either step
 if __name__ == "__main__":
+    # generate_bc_tables and write_magsys_table also run inside a fit (via
+    # bc_synthesis), where their progress is DEBUG; run as a script, show it.
+    logging.basicConfig(format="%(message)s")
+    logging.getLogger("exozippy").setLevel(logging.DEBUG)
     __main_step1_process_raw_spectra__()
     __main_step2_generate_bc_tables__()

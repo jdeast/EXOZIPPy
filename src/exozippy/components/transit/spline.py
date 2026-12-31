@@ -59,7 +59,12 @@ def segment_knots(n_bkpts):
     """Full knot vector, in the segment's rescaled [0, 1] time, for
     ``n_bkpts`` evenly spaced breakpoints (bspline_bkpts.pro)."""
     space = 1.0 / (n_bkpts - 1)
-    inner = np.arange(n_bkpts) * space
+    # i / (n - 1), not i * space: the product can land one ulp short of the
+    # segment's end (49 * (1/49) = 0.9999999999999999), and a last breakpoint
+    # below 1.0 puts the segment's own final point, x = 1.0 exactly, outside
+    # the basis -- scipy's design_matrix then raises "Out of bounds".  The
+    # quotient is exact at both ends.
+    inner = np.arange(n_bkpts) / (n_bkpts - 1)
     pad = space * np.arange(1, SPLINE_ORDER)
     return np.concatenate([inner[0] - pad[::-1], inner, inner[-1] + pad])
 

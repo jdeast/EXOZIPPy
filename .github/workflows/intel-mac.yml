@@ -24,7 +24,18 @@ on:
   # pull requests is a platform job that misses the bad merges.
   push:
     branches: [master]
+  # paths-ignore skips a pull request that changes only files no test behaves
+  # differently on macOS for -- the same list tests.yml's `changes` job uses
+  # to leave its macOS legs out. This workflow is not part of the required
+  # `test` gate, so not running is safe here (in tests.yml it would not be:
+  # `test` must always report).
   pull_request:
+    paths-ignore:
+      - "examples/**"
+      - "docs/**"
+      - "**.md"
+      - "tests/durations.json"
+      - "LICENSE"
   workflow_dispatch:
     inputs:
       run_full_suite:
@@ -39,6 +50,12 @@ on:
     # 08:00 UTC, an hour after tests.yml's nightly, so the two do not
     # contend for runners or interleave in the Actions list.
     - cron: "0 8 * * *"
+
+# Cancel a pull request's superseded run (see the same block in tests.yml):
+# these two jobs count against the free plan's 5 concurrent macOS jobs.
+concurrency:
+  group: intel-mac-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   probe:

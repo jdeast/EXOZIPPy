@@ -1,8 +1,9 @@
 """Fetch-verify-cache core for the large data files we host on Zenodo.
 
 Some of the data EXOZIPPy needs is far too large to ship in the package --
-the NextGen model spectra (~250 MB) that synthesize bolometric corrections
-for filters with no precomputed BC table, the precomputed NextGen BC tables
+the NextGen R = 150 model spectra (~250 MB) the SED figure draws, the
+R = 20000 spectra that synthesize bolometric corrections for filters with
+no precomputed BC table, the precomputed NextGen BC tables
 themselves (~96 MB), the MIST EEP track grid (~128 MB) the evolutionary
 model interpolates, and the Claret limb-darkening tables (~1.5 MB). All are
 git-ignored, fetched on first use, and cached in place.
@@ -14,7 +15,7 @@ This module owns the mechanics; the pins (every record id, file, size and
 md5) live in ``utilities/zenodo_assets.py``, and each caller asks it for the
 files it needs (review 4.9.2). It lives
 under ``utilities/`` rather than inside a component because its callers
-(``components/sed/make_bc.py``, ``models/NextGen/bc_tables.py`` and
+(``components/sed/plot_spectra.py``, ``models/NextGen/bc_tables.py`` and
 ``models/MIST/eep_grid.py``) sit in different trees and a cross-component
 import would be the wrong dependency.
 Uploading (draft, verify, pin the published record) is
@@ -94,6 +95,7 @@ import shutil
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
@@ -110,6 +112,16 @@ logger = logging.getLogger(__name__)
 # in CI without making a genuinely dead URL take minutes to report.
 _DOWNLOAD_ATTEMPTS = 4
 _RETRY_BACKOFF = 5  # seconds; doubles each attempt
+# Zenodo also refuses a burst of requests with a 4xx, not only a 5xx: 429
+# (Too Many Requests) and 403 (Forbidden). A 403 failed one CI shard of #614
+# while every other shard fetched the same freshly published files, i.e. a
+# rate limit, not a permission. Both are retried like a 5xx; every other 4xx
+# (404 above all) is a wrong URL or record and is raised at once.
+_RETRYABLE_CLIENT_ERRORS = frozenset({403, 429})
+# A Retry-After header (seconds) is honored when it asks for longer than the
+# backoff step, up to this cap, so a server-requested pause is never ignored
+# and never stalls a fit for minutes.
+_RETRY_AFTER_CAP = 60  # seconds
 
 # Socket timeout for the download, applied to the connect AND to every
 # individual read. It is NOT a budget for the whole transfer: a healthy 250 MB
@@ -155,6 +167,12 @@ _cache_disabled_reason: str | None = None
 # attempted this process. Adoption costs a full md5 of a file we are
 # otherwise happy to trust on its size alone, so it happens at most once.
 _adoption_attempted: set[tuple[str, str]] = set()
+
+
+def _host(meta: Mapping[str, object]) -> str:
+    """The server an asset comes from, for messages (Zenodo, or e.g. the
+    OGLE archive for a third-party file exozippy-mkdust reads)."""
+    return urllib.parse.urlparse(str(meta["url"])).netloc
 
 
 def _md5(path: Path, chunk: int = 1 << 20) -> str:
@@ -389,7 +407,7 @@ def _link_into(entry: Path, dest: Path, meta: Mapping[str, object]) -> bool:
             raise OSError(f"{tmp} is short after {how}")
         os.replace(tmp, dest)
         if how == "hard link":
-            logger.info(
+            logger.debug(
                 "Linked %s from the shared cache (hard link).", dest.name
             )
         else:
@@ -465,7 +483,7 @@ def _adopt_destination(
                 if _md5(tmp) != meta["md5"]:
                     raise OSError(f"the copy of {dest} at {tmp} is corrupt")
             if _publish(tmp, entry):
-                logger.info(
+                logger.debug(
                     "Adopted the existing %s into the shared cache at %s.",
                     dest.name,
                     entry,
@@ -538,6 +556,26 @@ def _copy_with_progress_floor(response, handle, url: str) -> None:
             window_bytes = 0
 
 
+def _retry_after_seconds(error: urllib.error.HTTPError) -> float:
+    """The server's Retry-After pause in seconds, capped; 0 when absent.
+
+    Only the delta-seconds form is read. The HTTP-date form, or any value
+    that is not a non-negative number, means "no request" and falls back to
+    the plain backoff -- the header is advisory, and the backoff still waits.
+    """
+    headers = error.headers
+    value = headers.get("Retry-After") if headers is not None else None
+    if value is None:
+        return 0.0
+    try:
+        seconds = float(value)
+    except ValueError:
+        return 0.0
+    if not seconds >= 0.0:
+        return 0.0
+    return min(seconds, float(_RETRY_AFTER_CAP))
+
+
 def _download_verified(
     meta: Mapping[str, object], filename: str, part: Path
 ) -> None:
@@ -552,12 +590,15 @@ def _download_verified(
     requests that had touched nothing related. A transient gateway error
     should cost a few seconds, not a whole run.
 
-    Only transport and integrity errors are retried. A 404 means the URL or
-    record is wrong, and retrying that just delays a real failure by
-    _RETRY_BACKOFF seconds, so it is re-raised at once.
+    Only transport and integrity errors, 5xx, and Zenodo's rate-limit
+    answers (403, 429: `_RETRYABLE_CLIENT_ERRORS`) are retried. A 404 means
+    the URL or record is wrong, and retrying that just delays a real failure
+    by _RETRY_BACKOFF seconds, so it is re-raised at once.
     """
     last_error: BaseException | None = None
+    retry_after = 0.0
     for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
+        retry_after = 0.0
         try:
             _urlretrieve(str(meta["url"]), part)
             size = part.stat().st_size
@@ -570,21 +611,22 @@ def _download_verified(
             if digest != meta["md5"]:
                 raise RuntimeError(
                     f"{filename} has md5 {digest}, expected "
-                    f"{meta['md5']}. The file on Zenodo may have been "
+                    f"{meta['md5']}. The file on {_host(meta)} may have been "
                     f"replaced, or the download was corrupted."
                 )
             return
         except urllib.error.HTTPError as e:
-            if e.code < 500:
+            if e.code < 500 and e.code not in _RETRYABLE_CLIENT_ERRORS:
                 part.unlink(missing_ok=True)
                 raise
+            retry_after = _retry_after_seconds(e)
             last_error = e
         except (urllib.error.URLError, TimeoutError, RuntimeError) as e:
             last_error = e
         part.unlink(missing_ok=True)
 
         if attempt < _DOWNLOAD_ATTEMPTS:
-            delay = _RETRY_BACKOFF * 2 ** (attempt - 1)
+            delay = max(_RETRY_BACKOFF * 2 ** (attempt - 1), retry_after)
             logger.warning(
                 "Download of %s failed (attempt %d/%d): %s. Retrying in %ds.",
                 filename,
@@ -596,7 +638,7 @@ def _download_verified(
             time.sleep(delay)
 
     raise RuntimeError(
-        f"Could not download {filename} from Zenodo after "
+        f"Could not download {filename} from {_host(meta)} after "
         f"{_DOWNLOAD_ATTEMPTS} attempts: {last_error}"
     ) from last_error
 
@@ -633,7 +675,7 @@ def _fetch_via_cache(
 
         if on_fetch is not None:
             on_fetch(filename)
-        logger.info(f"Downloading {filename} from Zenodo...")
+        logger.info(f"Downloading {filename} from {_host(meta)}...")
 
         fd, tmp_name = tempfile.mkstemp(
             dir=cache, prefix=Path(filename).name + ".", suffix=".part"
@@ -689,8 +731,8 @@ def fetch_assets(
     on_fetch
         Called with the filename immediately before each real download, and
         never when either cache is warm. Callers use it for one-time
-        warnings that only make sense when the asset is genuinely being
-        fetched (see make_bc's downsampling warning). Keep it cheap and
+        messages that only make sense when the asset is genuinely being
+        fetched (see fetch_theoph's download notice). Keep it cheap and
         idempotent.
 
     Raises
@@ -721,7 +763,7 @@ def fetch_assets(
             dest.unlink()
 
         if _fetch_via_cache(filename, meta, dest, on_fetch):
-            logger.info(f"Saved {filename} to {dest}")
+            logger.debug(f"Saved {filename} to {dest}")
             continue
 
         # No usable shared cache: download straight into the destination.
@@ -741,7 +783,7 @@ def fetch_assets(
 
             if on_fetch is not None:
                 on_fetch(filename)
-            logger.info(f"Downloading {filename} from Zenodo...")
+            logger.info(f"Downloading {filename} from {_host(meta)}...")
 
             fd, tmp_name = tempfile.mkstemp(
                 dir=dest_dir, prefix=dest.name + ".", suffix=".part"
@@ -755,7 +797,7 @@ def fetch_assets(
             finally:
                 part.unlink(missing_ok=True)
 
-        logger.info(f"Saved {filename} to {dest}")
+        logger.debug(f"Saved {filename} to {dest}")
 
 
 def fetch_every_record() -> None:
@@ -764,7 +806,10 @@ def fetch_every_record() -> None:
     Driven by ``zenodo_assets.RECORDS``: each record is fetched by the
     module ``zenodo_assets.OWNERS`` names for it, through that module's
     own ``fetch_all()`` -- the loader's own destination and checks, never a
-    second list of paths here. Through the machine cache when it is on, so
+    second list of paths here.  A record listed in
+    ``zenodo_assets.ON_DEMAND`` is SKIPPED (its owner is still checked):
+    it is fetched only by its loader, when a fit actually needs it, or by
+    calling the owner's ``fetch_all()`` by hand. Through the machine cache when it is on, so
     a warm machine (or a CI job that restored it) does this with no network
     access at all.
 
@@ -804,6 +849,8 @@ def fetch_every_record() -> None:
                 f"fetch_all(); add one that fetches every file its loader "
                 f"reads into the default destination."
             )
+        if name in zenodo_assets.ON_DEMAND:
+            continue
         fetchers.append((name, owner, fetch_all))
     stale = sorted(set(zenodo_assets.OWNERS) - set(zenodo_assets.RECORDS))
     if stale:

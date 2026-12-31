@@ -50,6 +50,7 @@ from exozippy.run import (
         # The 2.4.2 originals that are still asymmetric.
         ("rung_thin_factor", "ptde_async"),
         ("rung_thin_start", "ptde_async"),
+        ("rung_thin_after", "ptde_async"),
         # 2.3.6's headline, in both spellings of the recommended default.
         ("chains", "ptde"),
         ("chains", "ptde_async"),
@@ -103,6 +104,7 @@ def test_a_key_the_chosen_method_ignores_is_reported(key, bad_method, caplog):
         ("store_hot_chains", "ptde_async"),
         ("store_hot_chains", "ptde"),
         ("rung_thin_factor", "ptde"),
+        ("rung_thin_after", "ptde"),
         # `chains` under every method that really forwards it.
         ("chains", "nuts"),
         ("chains", "numpyro"),

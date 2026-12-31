@@ -83,6 +83,12 @@ ROLES_ATTR = "exozippy_element_roles"
 # instance i, i.e. another file (#440).  Absent on a trace written before
 # owners were stamped, and on a model with no such vector.
 OWNERS_ATTR = "exozippy_element_owners"
+# {label: [suffix per element]} for the owned vectors whose elements carry a
+# label of their own in place of their position (Parameter.element_suffixes;
+# a planet's per-epoch offsets, `planet.<name>.ttv_<epoch>`).  Read by
+# mkparam beside OWNERS_ATTR.  Absent on a trace written before suffixes
+# existed and on a model with no such vector -- which then has none.
+SUFFIXES_ATTR = "exozippy_element_suffixes"
 
 # The posterior variables that are Deterministics ONLY so the trace carries a
 # reported derived quantity through a wrap-up that dies (review 2.6.14;
@@ -155,6 +161,15 @@ HOT_SEARCH_ATTR = "exozippy_hot_search"
 # building (angles.restore_from_trace).  Absent when nothing was direct, which
 # is every trace written before the switch existed: those sampled latents.
 ANGLES_ATTR = "exozippy_direct_angles"
+
+# The data-dependent build choices the run settled (System.build_choices):
+# {"<prefix>": {"ninterp": {"<file>": n}}} -- today the automatic exposure
+# node counts (components/instrument.md, "Choosing ninterp"), which the
+# post-polish check may have RAISED, so a rebuild from the same config at
+# the build start cannot re-derive them.  They change no coordinate, only
+# the likelihood the draws were scored under; the reuse path applies them
+# BEFORE building (restore_build_choices).  Absent when nothing was chosen.
+BUILD_CHOICES_ATTR = "exozippy_build_choices"
 
 # The payload is a debugging aid, not the check itself; a pathological
 # config (thousands of per-parameter entries) should not bloat the trace
@@ -376,6 +391,40 @@ def element_owners(system) -> Dict[str, List[str]]:
     return out
 
 
+def element_suffixes(system) -> Dict[str, List[str]]:
+    """``{label: element_suffixes}`` for every built Parameter that has them
+    (see ``Parameter.element_suffixes``), as plain JSON types."""
+    out: Dict[str, List[str]] = {}
+    get_params = getattr(system, "get_all_parameters", None)
+    if not callable(get_params):
+        return out
+    for p in get_params():
+        if p.element_suffixes is not None:
+            out[p.label] = [str(x) for x in p.element_suffixes]
+    return out
+
+
+def trace_element_suffixes(idata) -> Dict[str, List[str]]:
+    """The ``SUFFIXES_ATTR`` stamp, or ``{}`` for a trace without one.  A
+    stamp that does not parse is this code's own output gone wrong, and
+    raises."""
+    blob = _attrs(idata).get(SUFFIXES_ATTR)
+    if blob is None:
+        return {}
+    try:
+        suffixes = json.loads(blob)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"trace attr {SUFFIXES_ATTR!r} is not a JSON object of "
+            f"per-element suffixes: {blob!r}"
+        ) from exc
+    if not isinstance(suffixes, dict):
+        raise ValueError(
+            f"trace attr {SUFFIXES_ATTR!r} is not a JSON object: {blob!r}"
+        )
+    return {str(k): [str(x) for x in v] for k, v in suffixes.items()}
+
+
 def trace_element_owners(idata) -> Dict[str, List[str]]:
     """The ``OWNERS_ATTR`` stamp, or ``{}`` for a trace without one (see the
     attr's comment).  A stamp that does not parse is this code's own output
@@ -467,6 +516,10 @@ def structural_metadata(source) -> Dict[str, Any]:
     out[ROLES_ATTR] = json.dumps(roles, sort_keys=True) if roles else None
     owners = element_owners(source)
     out[OWNERS_ATTR] = json.dumps(owners, sort_keys=True) if owners else None
+    suffixes = element_suffixes(source)
+    out[SUFFIXES_ATTR] = (
+        json.dumps(suffixes, sort_keys=True) if suffixes else None
+    )
     report_only = getattr(source, "report_only_labels", None)
     if callable(report_only):
         out[REPORT_ONLY_ATTR] = json.dumps(list(report_only()))
@@ -476,6 +529,12 @@ def structural_metadata(source) -> Dict[str, Any]:
         )
     direct = getattr(source, "direct_angles", None)
     out[ANGLES_ATTR] = json.dumps(direct, sort_keys=True) if direct else None
+    build_choices = getattr(source, "build_choices", None)
+    if callable(build_choices):
+        chosen = build_choices()
+        out[BUILD_CHOICES_ATTR] = (
+            json.dumps(chosen, sort_keys=True) if chosen else None
+        )
     blob = json.dumps(payload, sort_keys=True, default=str)
     out[PAYLOAD_ATTR] = blob if len(blob) <= _MAX_PAYLOAD_CHARS else None
 
@@ -607,17 +666,15 @@ def check_posterior_units(attrs, trace_path) -> str:
         return POSTERIOR_UNITS_UNFINISHED
     if stamped:
         logger.warning(
-            f"{_BANNER}\n"
             f"UNKNOWN POSTERIOR UNITS: {trace_path} declares its posterior "
             f"is stored in '{stamped}' units, which this version of EXOZIPPy "
             f"does not know how to read (it writes '{POSTERIOR_UNITS}'). "
             f"Every reported value may be wrong by a unit conversion factor. "
             f"Upgrade EXOZIPPy, or re-sample with "
-            f"'sampler: {{recompute_trace: true}}'.\n{_BANNER}"
+            f"'sampler: {{recompute_trace: true}}'."
         )
         return "unknown"
     logger.warning(
-        f"{_BANNER}\n"
         f"UNVERIFIABLE POSTERIOR UNITS: {trace_path} carries no unit stamp, "
         f"so it cannot be confirmed to hold USER-unit draws. Traces written "
         f"before the posterior conversion existed (pre-2026) hold INTERNAL-"
@@ -626,7 +683,7 @@ def check_posterior_units(attrs, trace_path) -> str:
         f"told apart from the numbers, so nothing here converts or refuses. "
         f"This is NOT a detected mismatch -- proceeding. If the reported "
         f"values look wrong by a unit conversion factor, re-sample with "
-        f"'sampler: {{recompute_trace: true}}'.\n{_BANNER}"
+        f"'sampler: {{recompute_trace: true}}'."
     )
     return "unverifiable"
 
@@ -676,14 +733,13 @@ def check_trace_freshness(
 
     if not stored:
         logger.warning(
-            f"{_BANNER}\n"
             f"UNVERIFIABLE TRACE: {trace_path} carries no structural "
             f"fingerprint, so it cannot be checked against the model this "
             f"config builds. It predates the check (or was written by "
             f"another tool). This is NOT a detected mismatch -- proceeding. "
             f"If the config or parameter file has been edited since the "
             f"trace was sampled, re-sample with "
-            f"'sampler: {{recompute_trace: true}}'.\n{_BANNER}"
+            f"'sampler: {{recompute_trace: true}}'."
         )
         return "unverifiable"
 
@@ -794,3 +850,22 @@ def stamp_trace_attr(trace_path, name: str, value: str) -> None:
         )
     with h5py.File(str(trace_path), "a") as handle:
         handle.attrs[name] = value
+
+
+def restore_build_choices(system, trace_path):
+    """Apply the build choices a saved trace recorded
+    (``BUILD_CHOICES_ATTR``) to ``system``, BEFORE ``build_model``.  A trace
+    without the attr chose nothing (or predates it, when nothing was
+    chosen automatically).  Returns the choices applied."""
+    text = read_trace_root_attr(trace_path, BUILD_CHOICES_ATTR)
+    if text is None:
+        return {}
+    try:
+        choices = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"trace attr {BUILD_CHOICES_ATTR!r} of {trace_path} is not JSON: "
+            f"{text!r}"
+        ) from exc
+    system.restore_build_choices(choices)
+    return choices

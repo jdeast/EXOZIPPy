@@ -85,10 +85,15 @@ def _build_star_mass(user_params, model_name, system_config=CONFIG):
 
 
 def _table_row(caplog, label):
-    """The startup-table line for one element, or None."""
+    """The startup-table line for one element, or None.
+
+    The table is ONE multi-line log record (docs/logging.md), so its rows are
+    the lines of a record, not records.
+    """
     for rec in caplog.records:
-        if rec.getMessage().strip().startswith(label + " "):
-            return rec.getMessage()
+        for line in rec.getMessage().splitlines():
+            if line.strip().startswith(label + " "):
+                return line
     return None
 
 
@@ -403,8 +408,16 @@ def test_orbit_n_is_the_only_shipped_not_for_tables_parameter():
     """
     Given the shipped defaults.yaml tree,
     When print_to_table: false is counted,
-    Then orbit.n is the only user -- so wiring the flag into the startup
-      table changes no shipped table today.
+    Then orbit.n, star.rv_dust, redclump.rv_dust (copies of sed.rv_dust
+      outside the near/far split) and sed.dust_z (the dust profile's shape
+      coordinates, results.csv only: review 8.9.8) and the planet's
+      per-epoch transit offsets (ttv/tiv/tdeltav and their coefficients,
+      one row per epoch in their own <prefix>_epochs table, off unless a
+      planet asks for them: review 8.5.1) are the only users -- so
+      wiring the flag
+      into the startup table changes no shipped table today (star.rv_dust
+      exists only under sed.fit_rv_dust, which no shipped example uses; it
+      repeats sed.rv_dust per star until PR 3's near/far split).
 
     The item named orbit.n as the LIVE case for 3.14.9; it is not, because
     orbit.n is derived and the sampled-only default already excluded it.
@@ -420,7 +433,7 @@ def test_orbit_n_is_the_only_shipped_not_for_tables_parameter():
         if "print_to_table: false" in path.read_text()
     )
 
-    assert users == ["orbit"]
+    assert users == ["orbit", "planet", "redclump", "sed", "star"]
 
 
 # ---------------------------------------------------------------------------

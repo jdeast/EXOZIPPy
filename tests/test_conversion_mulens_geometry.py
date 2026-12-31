@@ -9,7 +9,7 @@ IAU constants) and one round trip through the code's own inverse to machine
 precision.
 
 The Earth-velocity projection (``MulensEvent._earth_vperp_en``) is the Gould
-(2004) helio -> geo conversion constant (mulensing/conventions.md C5): it
+(2004) helio -> geo conversion constant (mulensing/conventions.md C2.2): it
 turns AU/day into AU/yr, so ``pi_rel`` [mas] times it is mas/yr.  The sign
 of its USE is pinned by tests/test_mu_rel_geo.py and the velocity itself by
 tests/test_ephemeris_reception_instant.py; what is pinned here is the
@@ -197,7 +197,7 @@ def test_t_e_and_pi_e_round_trip_to_the_relative_proper_motion():
     Given theta_E, pi_rel and a relative proper motion (E, N) in mas/yr,
     When t_E (days) and pi_E (N, E) are computed,
     Then mu = theta_E / t_E * 365.25 d recovers |mu| (mas/day -> mas/yr),
-      pi_E's direction recovers mu's direction (C8: phi_pi = atan2(E, N)),
+      pi_E's direction recovers mu's direction (C3.1: phi_pi = atan2(E, N)),
       and |pi_E| = pi_rel / theta_E -- each to machine precision.
     """
     theta_e, pi_rel, mu_e, mu_n = 0.62, 0.21, -3.1, 4.4
@@ -238,7 +238,7 @@ def test_earth_vperp_matches_astropy_velocity_projection(
 ):
     """
     Given the Earth's barycentric velocity at t0_par in AU/day (the form
-      MulensInstrument stores) and a line of sight,
+      MulensEvent.geocentric_frame returns) and a line of sight,
     When _earth_vperp_en projects it to (East, North) in AU/yr,
     Then it equals astropy's own decomposition of that velocity into
       (d lon cos lat, d lat) at unit distance -- the proper motion it would
@@ -249,15 +249,14 @@ def test_earth_vperp_matches_astropy_velocity_projection(
     _, vel = get_body_barycentric_posvel("earth", Time(t0_par, format="jd"))
     v_au_day = vel.xyz.to_value(u.au / u.day)
     ra, dec = np.radians(ra_deg), np.radians(dec_deg)
-    system = SimpleNamespace(
-        mulensinstrument=SimpleNamespace(
-            _earth_vel_ref=v_au_day, _source_radec_rad=(ra, dec)
-        )
+    event = SimpleNamespace(
+        prefix="mulensevent",
+        _has_mulens_data=lambda: True,
+        geocentric_frame=lambda: (t0_par, None, v_au_day),
+        _line_of_sight_rad=(ra, dec),
     )
 
-    v_e, v_n = MulensEvent._earth_vperp_en(
-        SimpleNamespace(prefix="mulensevent"), system
-    )
+    v_e, v_n = MulensEvent._earth_vperp_en(event)
 
     # astropy: a point 1 AU along the line of sight carrying the Earth's
     # velocity; its spherical differential is the angular rate.

@@ -53,7 +53,11 @@ transit:
     file: "n20100510.I.MEARTH.GJ1214.dat"
     band: "I"
   - name: "MIRILRS"
-    file: "n20220720.MIRILRS.JWST.GJ1214.EUREKA.dat"
+    # The Tiberius reduction of the JWST MIRI LRS phase curve, the light
+    # curve Mahajan & Eastman (2024) fit (see README.md).  The Eureka!
+    # reduction of the same visit is kept beside it for comparison:
+    # file: "n20220720.MIRILRS.JWST.GJ1214.EUREKA.dat"
+    file: "n20220721.MIRILRS.JWST.GJ1214.tiberius.dat"
     band: "MIRILRS"
     # EXOFASTv2's FITSPLINE: a cubic B-spline in time co-fit with the
     # transit, breakpoints every splinespace (default 0.75 d).

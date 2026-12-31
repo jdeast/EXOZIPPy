@@ -54,6 +54,7 @@ rvinstrument:
     file: "KELT-17.TRES.rv"
     rm: "b"
     rm_band: "V"
+    resolution: 44000   # TRES resolving power (Hirano beta_IP)
 
 parameter_file: "kelt17_full.params.yaml"
 

@@ -10,7 +10,7 @@
 #   gamma_perp are the Keplerian orbit's instantaneous rates at t0_par,
 #   which is exactly what a linear-motion model holds fixed.
 #
-# Skowron+2011 Appendix A is EXOZIPPy's convention (conventions.md C17),
+# Skowron+2011 Appendix A is EXOZIPPy's convention (conventions.md C8.1),
 # so the trajectory parameters transfer unchanged.  The two ORBITAL-MOTION
 # parameters do not transfer verbatim and are converted below; the
 # arithmetic is written out so it can be checked.
@@ -68,12 +68,12 @@ lens.L2.alpha:
 # EXOZIPPy's two parameters are NOT those:
 #
 #   ds_dt is a RATE, not a fractional one -- Einstein radii of the TOTAL
-#   mass per Julian year (C13/C24, defaults.yaml) -- so it carries the s_0
+#   mass per Julian year (C4.2/C5.1, defaults.yaml) -- so it carries the s_0
 #   factor that gamma_par divides out:
 #
 #       ds_dt = gamma_par * s_0 = 0.10 * 0.4294 = 0.04294 r_E/yr
 #
-#   dalpha_dt is the NEGATIVE of gamma_perp (conventions.md C24, Skowron
+#   dalpha_dt is the NEGATIVE of gamma_perp (conventions.md C5.1, Skowron
 #   Appendix A.4 verbatim), and its USER unit is deg/yr while gamma_perp is
 #   quoted in rad/yr:
 #

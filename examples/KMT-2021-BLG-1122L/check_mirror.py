@@ -1,6 +1,6 @@
 """Is the triple-lens light curve mirror-symmetric?  Without parallax,
 (u_0, alpha_j) -> (-u_0, -alpha_j) for EVERY companion is an exact
-reflection of the lens plane (conventions.md C23), so the model
+reflection of the lens plane (conventions.md C4.6), so the model
 magnification must be identical point for point.  The 2026-10-06
 convention scan found the winner (180-a, -u_0, alpha_2 + psi, COM shift)
 at chi2 ~ 800 while its exact mirror (a+180, +u_0, alpha_2 - psi, COM

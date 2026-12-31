@@ -277,7 +277,7 @@ Four things worth knowing before reading it:
    `|pi_E| = 1.97` at "52 deg south of west". That is position angle
    `270 - 52 = 218 deg` measured North through East, and
    `phi_pi = atan2(pi_E_E, pi_E_N)` is exactly that angle (`conventions.md`,
-   C8), so `pi_E_N = -1.5524`, `pi_E_E = -1.2129`. The quadrant is confirmed
+   C3.1), so `pi_E_N = -1.5524`, `pi_E_E = -1.2129`. The quadrant is confirmed
    independently: removing the Earth's 23 km/s almost-due-east motion from
    the Letter's `v_tilde_geo = 127 km/s` reproduces its `v_tilde_hel =
    112 km/s at 61 deg south of west` only with this sign.
@@ -339,7 +339,7 @@ These notes used to sit inline in `ob07224.params.yaml`.
   the light curve constrains `u_0` only through the shape of a plateau it
   barely resolves, so do not read much into the difference. It is seeded
   positive: for a point lens with parallax, `(u_0, pi_E_perp) ->
-  -(u_0, pi_E_perp)` is a near-exact degeneracy (`conventions.md`, C23),
+  -(u_0, pi_E_perp)` is a near-exact degeneracy (`conventions.md`, C4.6),
   and what breaks it for terrestrial parallax is the observatories'
   arrangement about the Earth's rotation axis. The Letter reports one
   solution; if the Bronberg / Liverpool light curves are ever added, seed

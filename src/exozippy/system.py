@@ -5,6 +5,51 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+
+class _RepeatedRecords(logging.Filter):
+    """Records the package's log lines, then drops exact repeats of them.
+
+    ``System.prepare`` may run stages 3 and 4 a second time (after a
+    topology revision or a start re-read).  Every component's
+    ``register_parameters`` then says again what it said the first time --
+    the same skipped Claret tie, the same orbit-group links -- and the user
+    reads each line twice.  Installed on every ``exozippy`` logger, it
+    remembers the first pass's (logger, level, message) and, once
+    ``dropping`` is set, swallows a record identical to one of them.  A
+    message whose text the second pass changes is NEW and still prints.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.seen = set()
+        self.dropping = False
+        self._installed = []
+
+    def filter(self, record):
+        key = (record.name, record.levelno, record.getMessage())
+        if self.dropping:
+            return key not in self.seen
+        self.seen.add(key)
+        return True
+
+    def install(self):
+        # A logger-level filter sees only the records that logger itself
+        # creates, so it goes on each package logger, not on the parent.
+        self._installed = [
+            lg
+            for name, lg in logging.root.manager.loggerDict.items()
+            if isinstance(lg, logging.Logger)
+            and (name == "exozippy" or name.startswith("exozippy."))
+        ]
+        for lg in self._installed:
+            lg.addFilter(self)
+
+    def remove(self):
+        for lg in self._installed:
+            lg.removeFilter(self)
+        self._installed = []
+
+
 import arviz as az
 import pymc as pm
 import pytensor
@@ -26,6 +71,7 @@ from exozippy.components.parameter import Parameter, SeedBoundViolation, to_vec
 from exozippy.config import ConfigManager
 from exozippy.evaluator import structural_hash, structural_payload
 from exozippy.graph import determine_pymc_build_order
+from exozippy.logger import bullets, reset_first_time, wrap_message
 from exozippy.manifest import interpret_manifest_entry, normalize_selector
 from exozippy.outputs.prose import ProseCollector
 from exozippy.yamlio import load_yaml
@@ -161,7 +207,7 @@ class System(Component):
                 # write a config, not a mistake to apologize for.  A key that
                 # IS present still has to name a file that exists, which is
                 # the real typo (below) and stays fatal.
-                logger.info(
+                logger.debug(
                     "No 'parameter_file' in the config; proceeding with no "
                     "user parameter overrides. Start values come from each "
                     "component's defaults.yaml, its data-derived hints and "
@@ -194,6 +240,8 @@ class System(Component):
         # were never folded and survived name-form forever (review 2d-1).
         # The registry is discovered here rather than below for the same
         # reason: the hook lives on the component classes.
+        # A new model: every once-per-run warning may be said again.
+        reset_first_time()
         self.registry = discover_components()
         for key, block in self.config.items():
             CompClass = self.registry.get(key)
@@ -221,15 +269,12 @@ class System(Component):
         # the starts were known (Component.revise_after_starts); filled by
         # prepare().  Read by the startup table.
         self.topology_revisions = []
-        # Many-to-one parameterizations' alternative branches, declared during
-        # stage 7 and marginalized over at the end of it (see
-        # register_branch_alternative / _add_branch_mixtures).  Rebuilt per
-        # build_model for the same reason.
-        self._branch_alternatives = []
-        # Per-combination terms and substitution sequences, set by
-        # _add_branch_mixtures and read by exozippy.branches at wrap-up.
-        self._branch_combination_terms = []
-        self._branch_combination_replacements = []
+        # Exact logit coordinates of polished seeds k > 0, written by
+        # apply_polished_starts and read by get_raw_starts:
+        # {(seed k, label, element i): (physical value, lq)}.  See
+        # apply_polished_starts for why the physical value alone does not
+        # round-trip.
+        self._polished_seed_logits = {}
         # Record the params file ONLY when one was really read: an in-memory
         # user_params dict must not be blamed on a parameter_file the config
         # happens to name but System never opened -- and neither must a config
@@ -241,37 +286,46 @@ class System(Component):
         # normalize_config_block could run first.
         self.active_components = {}
 
-        # 1. AGNOSTIC INSTANTIATION
-        reserved_keys = RESERVED_CONFIG_KEYS
-        for key in self.config.keys():
-            if key in self.registry:
-                CompClass = self.registry[key]
-                inst = CompClass(self.config[key], self.config_manager)
-                self.active_components[key] = inst
-                setattr(self, key, inst)
-            elif key not in reserved_keys:
-                # Distinguish "you typo'd a key" from "the component you
-                # asked for failed to import".  The old code said the
-                # former for both and then fitted a model missing an
-                # entire component and its data, quietly.
-                failed = import_failures().get(key)
-                if failed is not None:
-                    module_path, exc = failed
-                    raise ImportError(
-                        f"YAML key '{key}' names the component module "
-                        f"{module_path}, which failed to import: "
-                        f"{type(exc).__name__}: {exc}.  A missing optional "
-                        f"dependency is the usual cause.  Fix the import or "
-                        f"remove the '{key}' block -- continuing would fit a "
-                        f"model without it."
-                    ) from exc
-                logger.warning(
-                    f"YAML key '{key}' does not match any registered component and will be ignored."
-                )
+        # 0. Every top-level key is a component or a reserved block, checked
+        # BEFORE any component is built so a typo costs nothing.  An unknown
+        # key RAISES, like an unknown key inside a component block (JDE
+        # 2026-11-08; docs/logging.md, "User input is never silently
+        # ignored"): it used to warn "will be ignored" and fit a model missing
+        # whatever the user meant by it.
+        self._check_top_level_keys()
 
-        logger.info("Modeling the following components:")
-        for key, comp in self.active_components.items():
-            logger.info(f"  {key} ({comp.n_elements})")
+        # 1. AGNOSTIC INSTANTIATION
+        for key in self.config.keys():
+            if key not in self.registry:
+                continue  # a reserved block; _check_top_level_keys vetted it
+            CompClass = self.registry[key]
+            # The keys the USER wrote, taken before construction: a
+            # component may normalize its own block in __init__.
+            user_block = [
+                dict(e) if isinstance(e, dict) else e
+                for e in (
+                    self.config[key]
+                    if isinstance(self.config[key], list)
+                    else [self.config[key]]
+                )
+            ]
+            inst = CompClass(self.config[key], self.config_manager)
+            # After construction, so a component's own refusal of a
+            # retired key comes first; then every key nobody reads
+            # raises (docs/logging.md).
+            CompClass.validate_config_keys(key, user_block)
+            self.active_components[key] = inst
+            setattr(self, key, inst)
+
+        # ONE line for the model (docs/logging.md): "Model: star (3), lens
+        # (2), ...", in config order, the count being the instances.
+        logger.info(
+            "Model: "
+            + ", ".join(
+                f"{key} ({comp.n_elements})"
+                for key, comp in self.active_components.items()
+            )
+        )
 
         # Prose topic vocabulary: HERE, once every component exists, because a
         # component may add a sentence as early as stage 1 and add() validates
@@ -296,6 +350,55 @@ class System(Component):
             self.config, self.user_params
         )
         self._structural_hash = structural_hash(self.config, self.user_params)
+
+    def _check_top_level_keys(self):
+        """Raise on a top-level config key that is neither a registered
+        component nor one of RESERVED_CONFIG_KEYS.
+
+        A key naming a component module that failed to import raises that
+        ImportError instead ("you typo'd a key" and "the component you asked
+        for failed to import" are different fixes).  Otherwise the message
+        names every unknown key, suggests a near miss among the components
+        and reserved blocks (never case-folded: a case variant is a near miss
+        to suggest, not a spelling to accept), and lists what is valid.
+        """
+        import difflib
+
+        known = set(self.registry) | set(RESERVED_CONFIG_KEYS)
+        unknown = [str(k) for k in self.config.keys() if k not in known]
+        if not unknown:
+            return
+        failures = import_failures()
+        for key in unknown:
+            failed = failures.get(key)
+            if failed is not None:
+                module_path, exc = failed
+                raise ImportError(
+                    f"YAML key '{key}' names the component module "
+                    f"{module_path}, which failed to import: "
+                    f"{type(exc).__name__}: {exc}.  A missing optional "
+                    f"dependency is the usual cause.  Fix the import or "
+                    f"remove the '{key}' block -- continuing would fit a "
+                    f"model without it."
+                ) from exc
+        hints = []
+        for key in unknown:
+            close = difflib.get_close_matches(
+                key, sorted(known), n=1, cutoff=0.75
+            )
+            if close:
+                hints.append(f"'{key}': did you mean '{close[0]}'?")
+        raise ValueError(
+            wrap_message(
+                f"Unknown top-level config key(s) "
+                f"{', '.join(repr(k) for k in unknown)}: neither a component "
+                f"nor a reserved block, so nothing would read them."
+                + ("\n" + bullets(hints) if hints else "")
+                + "\nCorrect the spelling or delete the block.  Components: "
+                f"{', '.join(sorted(self.registry))}.  Reserved blocks: "
+                f"{', '.join(sorted(RESERVED_CONFIG_KEYS))}."
+            )
+        )
 
     def structural_fingerprint(self):
         """``(hash, payload)`` of the config + params this System was built from.
@@ -373,22 +476,29 @@ class System(Component):
             comp.load_data(self)
             comp.build_maps()
 
-        # Stage 3: REGISTRATION (The Blueprint)
-        for comp in self.active_components.values():
-            comp.register_parameters(self)
+        # Stages 3 and 4, remembering what they log so that a second pass
+        # below does not print it all again (_RepeatedRecords).
+        first_pass_log = _RepeatedRecords()
+        first_pass_log.install()
+        try:
+            # Stage 3: REGISTRATION (The Blueprint)
+            for comp in self.active_components.values():
+                comp.register_parameters(self)
 
-        # After stage 3: the REPORTED-element invariant, checked before anything is
-        # built (see _validate_reported_not_consumed).
-        self._validate_reported_not_consumed()
-        self._adopt_element_owners()
+            # After stage 3: the REPORTED-element invariant, checked before
+            # anything is built (see _validate_reported_not_consumed).
+            self._validate_reported_not_consumed()
+            self._adopt_element_owners()
 
-        # Stage 4: RECONCILIATION (The Solver).  The snapshot is what a
-        # second solve must start from: finalize_user_params injects its
-        # solved starts back into user_params, so it is not re-entrant
-        # (ConfigManager.snapshot_solve_inputs).
-        solve_inputs = self.config_manager.snapshot_solve_inputs()
-        self.config_manager.set_engine_roles(self._engine_roles())
-        self.config_manager.finalize_user_params()
+            # Stage 4: RECONCILIATION (The Solver).  The snapshot is what a
+            # second solve must start from: finalize_user_params injects its
+            # solved starts back into user_params, so it is not re-entrant
+            # (ConfigManager.snapshot_solve_inputs).
+            solve_inputs = self.config_manager.snapshot_solve_inputs()
+            self.config_manager.set_engine_roles(self._engine_roles())
+            self.config_manager.finalize_user_params()
+        finally:
+            first_pass_log.remove()
 
         # After stage 4: TOPOLOGY REVISIONS that depend on a solved start
         # (Component.revise_after_starts; today only the SED's no-grid
@@ -415,12 +525,17 @@ class System(Component):
         ]
         if self.topology_revisions or start_rereads:
             self.config_manager.restore_solve_inputs(solve_inputs)
-            for comp in self.active_components.values():
-                comp.register_parameters(self)
-            self._validate_reported_not_consumed()
-            self._adopt_element_owners()
-            self.config_manager.set_engine_roles(self._engine_roles())
-            self.config_manager.finalize_user_params()
+            first_pass_log.dropping = True
+            first_pass_log.install()
+            try:
+                for comp in self.active_components.values():
+                    comp.register_parameters(self)
+                self._validate_reported_not_consumed()
+                self._adopt_element_owners()
+                self.config_manager.set_engine_roles(self._engine_roles())
+                self.config_manager.finalize_user_params()
+            finally:
+                first_pass_log.remove()
             # Asked again: an estimate the extra pass moved once more depends
             # on the start it seeds.  One pass is the contract; raise rather
             # than iterate to a fixed point nobody has shown exists.
@@ -437,7 +552,7 @@ class System(Component):
                     + "; ".join(m for m, _ in unsettled)
                 )
             for message, paths in start_rereads:
-                logger.info(message)
+                logger.debug(message)
                 self.config_manager.record_diagnostic("info", message, paths)
             for message, paths in self.topology_revisions:
                 logger.warning(
@@ -460,7 +575,9 @@ class System(Component):
 
         A manifest entry with ``element_owners`` (Parameter.element_owners;
         ``detrend_coeffs``, one element per detrend column over every file)
-        is spelled ``comp.<owner>.param_<k>`` in a params file, and
+        is spelled ``comp.<owner>.param_<k>`` in a params file (``<k>`` its
+        ``element_suffixes`` label where the entry declares one: a planet's
+        per-epoch offsets), and
         ``ConfigManager.adopt_element_owners`` validates and translates that
         into the internal element-index form.  Runs after stage 3 -- the
         owners come from the data files, so they exist only once the
@@ -468,12 +585,15 @@ class System(Component):
         """
         for comp in self.active_components.values():
             for name, raw in getattr(comp, "manifest", {}).items():
-                owners = interpret_manifest_entry(raw).options.get(
-                    "element_owners"
-                )
+                options = interpret_manifest_entry(raw).options
+                owners = options.get("element_owners")
                 if owners is not None:
                     self.config_manager.adopt_element_owners(
-                        comp.prefix, name, comp.names, owners
+                        comp.prefix,
+                        name,
+                        comp.names,
+                        owners,
+                        options.get("element_suffixes"),
                     )
 
     def _validate_reported_not_consumed(self):
@@ -944,240 +1064,9 @@ class System(Component):
                 )
         return len(checks)
 
-    def register_branch_alternative(self, label, replacements, weight=0.5):
-        """Declare one alternative value of a many-to-one parameterization.
-
-        A component calls this when the coordinate it samples does not determine
-        its physical quantity uniquely -- today only the V_c/V_e eccentricity,
-        whose inversion is a quadratic with two roots (Eastman 2024 eq 5).
-        ``replacements`` maps the node the model was BUILT with to the node the
-        alternative branch would have used; ``label`` names the branch for logs.
-
-        Two branches may name the SAME node -- two V_c/V_e orbits are two
-        elements of one ``ecc`` vector, so they do -- and the mixture then has to
-        apply both at once.  That works only if each replacement is written
-        RELATIVE to the node it replaces (``set_subtensor(ecc[i], ...)``, not a
-        node built from scratch), which is what lets ``_add_branch_mixtures``
-        compose them by substituting one after the other.  It checks, because
-        the failure is silent: merging the two into one dict, as the first
-        version did, kept whichever was declared last and quietly marginalized
-        over 3 of the 4 combinations.
-
-        ``_add_branch_mixtures`` then marginalizes the likelihood over the
-        branches instead of letting the component choose one.  That is the whole
-        point: the paper picks a root with a discrete sign parameter, which for a
-        gradient sampler means a piecewise-constant coordinate and a logp that
-        jumps -- and picking the "physical" root instead means a choice that
-        depends on the current parameters, i.e. the same discontinuity wearing a
-        different hat.  Marginalizing is smooth, and it is also the honest
-        statement: the data do not say which root is real.
-        """
-        replacements = dict(replacements)
-        claimed = {
-            key
-            for branch in self._branch_alternatives
-            for key in branch["replacements"]
-        }
-        for key, value in replacements.items():
-            if key in claimed and key not in ancestors([value]):
-                raise ValueError(
-                    f"[system] branch '{label}' replaces node "
-                    f"'{key.name or key}', which another branch also replaces, "
-                    f"with an expression that does not read it. Two branches "
-                    f"can only be applied together when each is written "
-                    f"relative to the node it replaces (e.g. "
-                    f"set_subtensor(node[i], ...)); as written, one of the two "
-                    f"substitutions would be lost and the mixture would cover "
-                    f"fewer than 2^k combinations."
-                )
-        self._branch_alternatives.append(
-            {
-                "label": label,
-                "replacements": replacements,
-                "weight": weight,
-            }
-        )
-
-    @staticmethod
-    def _check_branch_replacements_reach_the_model(model, branches, l_ref):
-        """Raise unless every declared branch can actually move this logp.
-
-        A replaced node that no logp term reads is LEGAL -- substituting a
-        node into a graph that does not contain it is the identity -- and it
-        is not rare: a V_c/V_e orbit with no data replaces its clipped `ecc`,
-        which only a likelihood consumes, alongside the unclipped root and the
-        Jacobian, which its own prior potentials always read (review 2.8.15).
-        The mixture then marginalizes the PRIOR over both roots, which is what
-        a prior-only fit must sample, and the report (exozippy/branches.py)
-        still substitutes `ecc` into the Deterministics that read it.
-
-        Two shapes of "unused" are NOT legal, because each is a bookkeeping
-        bug that would otherwise turn the mixture into a silent no-op:
-
-        * a replaced node that does not descend from any free variable of
-          this model -- one left over from a previous build (3.14.12) or never
-          wired to a parameter -- so the substitution reaches nothing;
-        * a branch NONE of whose replaced nodes any term reads: its
-          combinations would duplicate their complements, i.e. no branch.
-        """
-        present = set(ancestors([l_ref]))
-        free = set(model.free_RVs)
-        for branch in branches:
-            keys = list(branch["replacements"])
-            for key in keys:
-                if key not in present and not (set(ancestors([key])) & free):
-                    raise ValueError(
-                        f"[system] branch '{branch['label']}' replaces node "
-                        f"'{key.name or key}', which does not descend from "
-                        f"any free variable of this model -- a node from a "
-                        f"previous build, or one never wired to a parameter. "
-                        f"The substitution would reach nothing."
-                    )
-            if not any(key in present for key in keys):
-                raise ValueError(
-                    f"[system] branch '{branch['label']}' replaces "
-                    f"{sorted(k.name or str(k) for k in keys)}, none of which "
-                    f"any likelihood term or potential reads, so the branch "
-                    f"cannot change the logp: it was declared against nodes "
-                    f"the model does not consume."
-                )
-
-    def _add_branch_mixtures(self, model):
-        """Marginalize the likelihood over every declared branch alternative.
-
-        For k declared branches this adds ONE potential covering all 2^k
-        combinations::
-
-            total = logsumexp_over_combinations(log w_c + L_c)
-
-        where ``L_c`` is the sum of every model term with that combination's
-        nodes substituted, and ``w_c`` the product of the branch weights.  It is
-        built as ``logsumexp(...) - L_ref``, because PyMC has already added
-        ``L_ref`` (the as-built terms): the difference cancels it exactly, so no
-        component has to know this is happening and no term is counted twice.
-
-        Two properties fall out of substituting into the WHOLE term sum, and
-        both are wanted:
-
-        * Any term that does not depend on the substituted nodes appears in
-          every branch identically and factors straight out of the logsumexp --
-          so the mixture is over exactly the terms that care.
-        * Any PRIOR term that does depend on them (the V_c/V_e Jacobian, the
-          eccentricity collision bound, and a future orbit-crossing penalty
-          coupling two orbits) is replicated per branch, which makes each
-          branch's weight ``log w + log|J| + barriers`` -- the form review 8.4.4
-          specifies for folded likelihoods, for free.
-
-        Cost is 2^k evaluations of the whole logp, so it is logged, and a
-        warning names the multiplier past two branches.
-        """
-        from pytensor.graph.replace import graph_replace
-
-        branches = list(self._branch_alternatives)
-        if not branches:
-            return 0
-
-        # RV-level terms, deliberately not model.logp(): that graph has already
-        # had the random variables rewritten into value variables, so the nodes
-        # a component handed us are no longer in it and graph_replace would find
-        # nothing to replace.  Potentials and observed logps are stored
-        # RV-level, and PyMC converts them consistently at logp time.
-        terms = [
-            pm.logp(rv, model.rvs_to_values[rv]).sum()
-            for rv in model.observed_RVs
-        ]
-        terms += [pt.sum(p) for p in model.potentials]
-        if not terms:
-            logger.warning(
-                "[system] branch alternatives were declared (%s) but the model "
-                "has no likelihood terms to marginalize; skipping the mixture.",
-                ", ".join(b["label"] for b in branches),
-            )
-            return 0
-        l_ref = terms[0] if len(terms) == 1 else pt.add(*terms)
-        self._check_branch_replacements_reach_the_model(model, branches, l_ref)
-
-        n_comb = 2 ** len(branches)
-        labels = ", ".join(b["label"] for b in branches)
-        if len(branches) > 2:
-            logger.warning(
-                "[system] %d branch alternatives (%s) means the likelihood is "
-                "evaluated %d times per step (2^%d) -- every combination of "
-                "roots. Set 'fitvcve: false' on the orbits that do not need it "
-                "to bring that down.",
-                len(branches),
-                labels,
-                n_comb,
-                len(branches),
-            )
-        else:
-            logger.info(
-                "[system] marginalizing the likelihood over %d branch "
-                "combination(s) (%s).",
-                n_comb,
-                labels,
-            )
-
-        pieces = []
-        combos = []
-        for combo in range(n_comb):
-            term = l_ref
-            log_w = 0.0
-            applied = []
-            for bit, branch in enumerate(branches):
-                if combo & (1 << bit):
-                    applied.append(branch["replacements"])
-                    # One substitution at a time, NOT one merged dict: two
-                    # branches routinely name the same node (two V_c/V_e orbits
-                    # are two elements of one `ecc` vector), and merging kept
-                    # only the last, silently marginalizing over 3 of the 4
-                    # combinations.  Applied in sequence, the second pass
-                    # rewrites the first's `set_subtensor` base too, so both
-                    # elements land -- which is why register_branch_alternative
-                    # requires a replacement to read the node it replaces.
-                    #
-                    # Only the keys this term still READS are passed: a node no
-                    # term consumes cannot change it, so dropping it is exactly
-                    # the identity (graph_replace refuses an unused key).  That
-                    # is a prior-only V_c/V_e orbit's `ecc`, which only a
-                    # likelihood reads (review 2.8.15); the check above has
-                    # proven every such key is a live node of this model.
-                    present = set(ancestors([term]))
-                    term = graph_replace(
-                        term,
-                        {
-                            key: value
-                            for key, value in branch["replacements"].items()
-                            if key in present
-                        },
-                    )
-                    log_w += float(np.log(branch["weight"]))
-                else:
-                    log_w += float(np.log1p(-branch["weight"]))
-            pieces.append(term + log_w)
-            combos.append(applied)
-
-        # Kept for the REPORT (exozippy/branches.py): each draw's branch
-        # combination is drawn from exactly these per-combination terms --
-        # the ones the logaddexp below combines -- and every branch-dependent
-        # quantity is then re-evaluated under that combination's substitution
-        # sequence.  The same objects, so the report cannot drift from the
-        # likelihood it reports on.
-        self._branch_combination_terms = pieces
-        self._branch_combination_replacements = combos
-
-        total = pieces[0]
-        for piece in pieces[1:]:
-            total = pt.logaddexp(total, piece)
-        pm.Potential("branch_mixture", total - l_ref)
-        return n_comb
-
     def build_model(self):
         """Constructs the PyMC probabilistic model for the entire system."""
         self._element_slice_checks = []
-        self._branch_alternatives = []
-        self._branch_combination_terms = []
-        self._branch_combination_replacements = []
         with pm.Model() as model:
             # Stage 5: Automatic PyTensor Map Conversion
             # Convert logical numpy arrays into PyTensor variables for the graph
@@ -1216,6 +1105,13 @@ class System(Component):
                         f"configuration."
                     )
 
+            # Stage 6b: choices that need the model AT THE START but shape
+            # the likelihood graph (Component.prepare_likelihood; the
+            # automatic exposure ninterp, components/instrument.md), made
+            # before any likelihood exists so they cost no rebuild.
+            for comp in self.active_components.values():
+                comp.prepare_likelihood(model, self)
+
             # Stage 7: LIKELIHOOD
             for comp in self.active_components.values():
                 comp.build_likelihood(model, system=self)
@@ -1231,13 +1127,6 @@ class System(Component):
                 if callable(finalize):
                     finalize(model, system=self)
 
-            # After stage 7: BRANCH MIXTURES.  A component whose parameterization is
-            # many-to-one (today: the V_c/V_e eccentricity, whose inversion is
-            # quadratic) declares its alternative nodes and the likelihood is
-            # marginalized over them here.  Must come last: it snapshots every
-            # term the model has, so every term has to exist first.
-            self._add_branch_mixtures(model)
-
         # A params key that matched NO parameter is reported HERE, because
         # this is the first point at which every caller can be told
         # (review 2.3.16).  See _warn_unmatched_user_params.
@@ -1249,6 +1138,74 @@ class System(Component):
         self.verify_element_slices(model)
 
         self.compile_plotter_functions(model)
+        return model
+
+    def check_at_point(self, model, point, where):
+        """Re-check every component's build-time choices at ``point`` (raw)
+        -- ``where`` "polished" or "median" (``Component.check_at_point``).
+        Returns True when some component revised a choice and the model must
+        be rebuilt (``rebuild_carrying_start``) before sampling."""
+        changed = False
+        for comp in self.active_components.values():
+            changed |= bool(comp.check_at_point(model, self, point, where))
+        return changed
+
+    def checks_at_point(self):
+        """Whether any component re-checks a build choice at a point."""
+        return any(
+            c.checks_at_point() for c in self.active_components.values()
+        )
+
+    def build_choices(self):
+        """``{component prefix: choices}`` for every component that settled
+        a data-dependent build choice (``Component.build_choices``)."""
+        out = {}
+        for comp in self.active_components.values():
+            ch = comp.build_choices()
+            if ch:
+                out[comp.prefix] = ch
+        return out
+
+    def restore_build_choices(self, choices):
+        """Apply ``build_choices`` read back from a trace, before the build;
+        a prefix this System has no component for RAISES."""
+        by_prefix = {c.prefix: c for c in self.active_components.values()}
+        for prefix, ch in (choices or {}).items():
+            if prefix not in by_prefix:
+                raise ValueError(
+                    f"The trace records build choices for component "
+                    f"{prefix!r}, which this config does not build."
+                )
+            by_prefix[prefix].restore_build_choices(ch)
+
+    def rebuild_carrying_start(self, raw_start):
+        """Rebuild the model with the SAME sampled parameters and carry
+        ``raw_start`` (seed 0, the old model's raw coordinates) across as a
+        PHYSICAL point, through the new model's own transforms
+        (``apply_polished_starts``) -- what a revised build choice that
+        changes no coordinate (an exposure node count) needs after the seed
+        polish.  The caller must have LEFT the old model's context.
+        Returns the new model."""
+        old = {}
+        for par in self.get_all_parameters():
+            key = f"{par.label}_raw"
+            if key in raw_start:
+                old[par.label] = par.phys_from_raw(
+                    np.asarray(raw_start[key], dtype=float)
+                )
+        model = self.build_model()
+        new_raw = {}
+        for par in self.get_all_parameters():
+            if getattr(par, "_raw_transform", None) is None:
+                continue
+            if par.label not in old:
+                raise ValueError(
+                    f"[{par.label}] is sampled in the rebuilt model but not "
+                    f"in the model it replaces: a rebuild that carries the "
+                    f"start must not change the sampled parameters."
+                )
+            new_raw[f"{par.label}_raw"] = par.raw_from_initval(old[par.label])
+        self.apply_polished_starts([new_raw], [0])
         return model
 
     def _warn_unmatched_user_params(self, model):
@@ -1308,12 +1265,13 @@ class System(Component):
             return []
         self._warned_unmatched_user_params = True
         if unmatched:
+            where = self.config_manager.param_file or "the params"
             logger.warning(
-                f"The following parameters in the parameter.yaml file did "
-                f"not match any model parameter and were not applied: "
-                f"{unmatched}\n"
-                "This can be safely ignored if intentional, but check for "
-                "typos."
+                f"{len(unmatched)} key(s) in {where} did not match any model "
+                f"parameter and were NOT applied: "
+                f"{', '.join(map(str, unmatched))}.\n"
+                "Check their spelling against the startup table, or remove "
+                "the ones for a component this config does not include."
             )
         return unmatched
 
@@ -1534,7 +1492,9 @@ class System(Component):
                 if iv is None:
                     continue  # not seeded: keep the seed-0 raw start
                 try:
-                    raw_vec = par.raw_from_initval(iv)
+                    raw_vec = par.raw_from_initval(
+                        iv, exact_logits=self._exact_logits_for(k, par, iv)
+                    )
                 except SeedBoundViolation as e:
                     logger.warning(
                         f"Multi-seed: seed {k} start violates a bound ({e}); "
@@ -1548,7 +1508,7 @@ class System(Component):
                 starts.append(raw)
                 seed_indices.append(k)
 
-        logger.info(
+        logger.debug(
             f"Multi-seed starts: {len(starts)}/{len(seed_resolved)} seeds "
             f"usable (seed indices {seed_indices})."
         )
@@ -1629,10 +1589,47 @@ class System(Component):
                         )
                     comp_type = par.label.split(".")[0]
                     param_name = par.label.split(".", 1)[1]
+                    lqs = par.logits_from_raw(new_raw)
                     for i in tf["sampled_idx"]:
                         seed_resolved[k][f"{comp_type}.{i}.{param_name}"] = (
                             float(phys[i])
                         )
+                        if tf["use_logit"][i]:
+                            self._polished_seed_logits[(k, par.label, i)] = (
+                                float(phys[i]),
+                                float(lqs[i]),
+                            )
+
+    def _exact_logits_for(self, k, par, iv):
+        """{element i: lq} for seed ``k``'s polished logit elements of ``par``.
+
+        The physical value apply_polished_starts writes into seed_resolved
+        does not round-trip through raw_from_initval near a wall: that path
+        nudges q inward to q_floor (right for a start the engine or a user
+        supplied, wrong for a point an optimizer reached) and loses digits of
+        q = (v - lower)/span.  A polished seed whose element sat within
+        q_floor of a bound came back several nats away (KMT-2019-BLG-0253,
+        seed 1: +30 nats, caught by polish._check_round_boundary).  The logit
+        coordinate lq is unchanged by re-centering and re-whitening, so it is
+        carried instead.  It is used only while seed_resolved still holds the
+        exact physical value it was stored with; any other value there is a
+        writer this bookkeeping does not know about, and raises.
+        """
+        out = {}
+        for i in par._raw_transform["sampled_idx"]:
+            stored = self._polished_seed_logits.get((k, par.label, i))
+            if stored is None:
+                continue  # never polished: an engine or user start
+            phys, lq = stored
+            if float(iv[i]) != phys:
+                raise RuntimeError(
+                    f"System.get_raw_starts: seed {k} {par.label}[{i}] is "
+                    f"{float(iv[i])!r} in config_manager.seed_resolved, but "
+                    f"apply_polished_starts wrote {phys!r} there; something "
+                    f"else rewrote a polished seed"
+                )
+            out[int(i)] = lq
+        return out
 
     def recenter_whitening_anchor(self, model):
         """Make ``model.initial_point()`` the canonical start, structurally.
@@ -1693,7 +1690,7 @@ class System(Component):
             )
         if moved:
             n = sum(len(v) for v in moved.values())
-            logger.info(
+            logger.debug(
                 f"Whitening anchor re-centered on the polished start: "
                 f"{n} logit element(s) across {len(moved)} parameter(s) now "
                 f"have raw = 0 at the start."
@@ -1811,11 +1808,22 @@ class System(Component):
                 posterior[name] = posterior[name].copy(
                     data=np.array(regenerated[name].values)
                 )
-        logger.info(
+        logger.debug(
             "degeneracy fold applied; %d deterministics regenerated.",
             len(regenerated.data_vars),
         )
         return {n for n in regenerated.data_vars if n in posterior}
+
+    def posterior_warnings(self):
+        """Every component's ``posterior_warnings`` (call after
+        ``distribute_posterior``), each logged at WARNING; returned for the
+        results header."""
+        out = []
+        for comp in self.active_components.values():
+            for msg in comp.posterior_warnings(self):
+                logger.warning(msg)
+                out.append(msg)
+        return out
 
     def distribute_posterior(self, idata):
         """Maps the traces from idata back to the individual Parameter objects."""
@@ -1834,7 +1842,7 @@ class System(Component):
                 keep = labels >= 0
                 posterior = posterior.isel(sample=keep)
                 labels = labels[keep]
-                logger.info(
+                logger.debug(
                     f"distribute_posterior: dropped {int((~keep).sum())} "
                     f"invalid/unassigned draws flagged by mode identification"
                 )
@@ -2101,24 +2109,6 @@ class System(Component):
             if bool(np.any(np.atleast_1d(p.is_sampled)))
             or not bool(np.any(np.atleast_1d(p.is_derived)))
         ]
-        # A node a branch alternative REPLACES (the V_c/V_e orbit's `ecc`) is
-        # an input too, read from the point: computed in the plot graph it is
-        # always the PRIMARY branch, while a posterior draw's value is the
-        # branch that draw was assigned (exozippy/branches.py).  A point that
-        # lacks it is refused in Component._point_to_plot_params rather than
-        # silently fed the initval.
-        branch_keys = {
-            key
-            for branch in self._branch_alternatives
-            for key in branch["replacements"]
-        }
-        self.plot_branch_labels = set()
-        for p in all_params:
-            if p.value in branch_keys:
-                self.plot_branch_labels.add(p.label)
-                if p not in self.plot_params:
-                    self.plot_params.append(p)
-
         # Delegate the actual compilation to the components
         for comp in self.active_components.values():
             comp.compile_plotters(model, system=self)

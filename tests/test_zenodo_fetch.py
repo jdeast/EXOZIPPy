@@ -1,7 +1,7 @@
 """
 Tests for the shared Zenodo fetch-verify-cache core
 (utilities/zenodo.py) and the two wrappers that own asset tables
-(components/sed/make_bc.ensure_model_data, models/MIST/eep_grid).
+(components/sed/plot_spectra.ensure_model_data, models/MIST/eep_grid).
 
 Nothing here touches the network: zenodo._urlretrieve (or, for the one
 test about the helper itself, urlopen) is always monkeypatched.
@@ -113,6 +113,102 @@ def test_download_does_not_retry_a_404(tmp_path, monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         zenodo.fetch_assets(_fake_assets(), tmp_path)
     assert len(calls) == 1, "a 404 is not transient; do not retry it"
+
+
+@pytest.mark.parametrize(
+    "code, reason", [(429, "Too Many Requests"), (403, "Forbidden")]
+)
+def test_download_retries_a_rate_limit(tmp_path, monkeypatch, code, reason):
+    """
+    Given Zenodo refuses a burst with a 429 or 403 once and then succeeds,
+    When fetch_assets runs,
+    Then it retries and the file lands.
+
+    Regression (#614): one CI shard got `HTTP Error 403: Forbidden` for the
+    freshly published BC tables while every other shard fetched the same
+    files -- a rate limit, not a permission -- and ~90 tests failed with it.
+    """
+    # ARRANGE
+    payload = b"hello"
+    monkeypatch.setattr(zenodo.time, "sleep", lambda *a: None)
+
+    calls = []
+
+    def limited(url, dest):
+        calls.append(url)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(url, code, reason, {}, None)
+        Path(dest).write_bytes(payload)
+
+    monkeypatch.setattr(zenodo, "_urlretrieve", limited)
+
+    # ACT
+    zenodo.fetch_assets(_fake_assets(payload), tmp_path)
+
+    # ASSERT
+    assert len(calls) == 2, f"a {code} is a rate limit; retry it once"
+    assert (tmp_path / "f.csv").read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    "header, expected",
+    [("30", 30.0), ("600", 60.0), (None, 5.0), ("Wed, 21 Oct 2026", 5.0)],
+)
+def test_a_retry_after_header_sets_the_pause(
+    tmp_path, monkeypatch, header, expected
+):
+    """
+    Given a 429 carrying Retry-After (seconds, a huge value, none, or the
+    HTTP-date form),
+    When the download is retried,
+    Then the first pause is max(backoff, Retry-After) capped at
+    _RETRY_AFTER_CAP, and the plain 5 s backoff when the header gives no
+    number of seconds.
+    """
+    # ARRANGE
+    sleeps = []
+    monkeypatch.setattr(zenodo.time, "sleep", sleeps.append)
+    payload = b"hello"
+    calls = []
+
+    def limited(url, dest):
+        calls.append(url)
+        if len(calls) == 1:
+            headers = {} if header is None else {"Retry-After": header}
+            raise urllib.error.HTTPError(
+                url, 429, "Too Many Requests", headers, None
+            )
+        Path(dest).write_bytes(payload)
+
+    monkeypatch.setattr(zenodo, "_urlretrieve", limited)
+
+    # ACT
+    zenodo.fetch_assets(_fake_assets(payload), tmp_path)
+
+    # ASSERT
+    assert sleeps == [expected]
+
+
+def test_download_does_not_retry_other_client_errors(tmp_path, monkeypatch):
+    """
+    Given a 401 (a client error that is not one of Zenodo's rate limits),
+    When fetch_assets runs,
+    Then it raises at once, as for a 404.
+    """
+    # ARRANGE
+    monkeypatch.setattr(zenodo.time, "sleep", lambda *a: None)
+    calls = []
+
+    def unauthorized(url, dest):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(zenodo, "_urlretrieve", unauthorized)
+
+    # ACT / ASSERT
+    with pytest.raises(urllib.error.HTTPError):
+        zenodo.fetch_assets(_fake_assets(), tmp_path)
+    assert len(calls) == 1
 
 
 def test_download_gives_up_after_the_attempt_budget(tmp_path, monkeypatch):
@@ -804,51 +900,46 @@ def test_concurrent_fetches_into_one_tree_without_the_cache(
 # --- the two wrappers -----------------------------------------------------
 
 
-def test_make_bc_warns_about_downsampling_only_when_it_really_fetches(
-    tmp_path, monkeypatch, caplog
+def test_plot_spectra_fetch_lands_under_bcs_and_is_a_noop_when_cached(
+    tmp_path, monkeypatch
 ):
     """
-    Given the NextGen spectra are missing and then cached,
+    Given the plotting spectra are missing and then cached,
     When ensure_model_data runs twice,
-    Then the downsampling warning is emitted on the fetch and not on the
-    cache hit, and the file lands under {model}/BCs/.
+    Then the first call downloads the file into {model}/BCs/ and the
+    second downloads nothing.
     """
     # ARRANGE
-    from exozippy.components.sed import make_bc
+    from exozippy.components.sed import plot_spectra
 
     payload = b"hello"
-    monkeypatch.setattr(make_bc, "_MODEL_DATA", {"M": _fake_assets(payload)})
-    monkeypatch.setattr(make_bc, "_warned_models", set())
+    calls = []
     monkeypatch.setattr(
-        zenodo,
-        "_urlretrieve",
-        lambda url, dest: Path(dest).write_bytes(payload),
+        plot_spectra, "_MODEL_DATA", {"M": _fake_assets(payload)}
     )
 
+    def fake_retrieve(url, dest):
+        calls.append(url)
+        Path(dest).write_bytes(payload)
+
+    monkeypatch.setattr(zenodo, "_urlretrieve", fake_retrieve)
+
     # ACT
-    with caplog.at_level("WARNING"):
-        make_bc.ensure_model_data("M", tmp_path)
-    first = [r for r in caplog.records if "DOWNSAMPLED" in r.getMessage()]
-    caplog.clear()
-    with caplog.at_level("WARNING"):
-        make_bc.ensure_model_data("M", tmp_path)
-    second = [r for r in caplog.records if "DOWNSAMPLED" in r.getMessage()]
+    plot_spectra.ensure_model_data("M", tmp_path)
+    first = len(calls)
+    plot_spectra.ensure_model_data("M", tmp_path)
 
     # ASSERT
-    assert len(first) == 1
-    assert second == []
+    assert first == 1
+    assert len(calls) == 1
     assert (tmp_path / "M" / "BCs" / "f.csv").read_bytes() == payload
 
 
-def test_mist_grid_fetch_does_not_emit_the_spectra_warning(
-    tmp_path, monkeypatch, caplog
-):
+def test_mist_grid_fetch_lands_in_the_grid_dir(tmp_path, monkeypatch):
     """
     Given the MIST EEP grid is missing,
     When ensure_eep_grid runs,
-    Then it downloads through the same core but says nothing about
-    downsampled spectra -- that warning is about the NextGen spectra
-    specifically, not about Zenodo fetches in general.
+    Then it downloads through the same core into EEP_GRID_DIR.
     """
     # ARRANGE
     from exozippy.models.MIST import eep_grid
@@ -864,13 +955,11 @@ def test_mist_grid_fetch_does_not_emit_the_spectra_warning(
     )
 
     # ACT
-    with caplog.at_level("WARNING"):
-        path = eep_grid.ensure_eep_grid()
+    path = eep_grid.ensure_eep_grid()
 
     # ASSERT
     assert path == tmp_path / "afe_p0_vvcrit0.0.grid.parquet"
     assert path.read_bytes() == payload
-    assert not [r for r in caplog.records if "DOWNSAMPLED" in r.getMessage()]
 
 
 def test_the_mist_grid_shares_the_machine_cache_too(

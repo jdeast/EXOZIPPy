@@ -268,8 +268,9 @@ def rm_through_the_orbit():
                 orbit=orbit,
                 star=SimpleNamespace(
                     vmacro=const(3000.0),
-                    vbeta=const(4000.0),
                     vmicro=const(1000.0),
+                    vgamma=const(1000.0),
+                    teff=const(5800.0),
                 ),
                 planet=SimpleNamespace(ar=const(10.0), p=const(0.1)),
                 band=SimpleNamespace(
@@ -277,8 +278,22 @@ def rm_through_the_orbit():
                 ),
             )
             t = pt.dvector("t")
+            # R chosen so the derived Hirano beta equals the fixture's 4000 m/s
+            # (teff 5800 K, xi 1000 m/s): beta_IP = sqrt(4000^2 - beta_th^2 - xi^2).
+            beta_ip = np.sqrt(
+                4000.0**2 - 2.0 * rm.K_B_SI * 5800.0 / rm.M_FE_KG - 1000.0**2
+            )
             rv = rm.compute_rm_rv(
-                system, t, 0, 0, 0, light_travel_time_active=False
+                system,
+                t,
+                0,
+                0,
+                0,
+                light_travel_time_active=False,
+                resolution=rm.C_MPS / (beta_ip * 2.0 * np.sqrt(np.log(2.0))),
+                # A stub system outside any model: the fixed grid the
+                # reference was matched with, not one sized at build time.
+                quadrature=(201, 128),
             )
             inputs = [
                 orbit.logP.value,
@@ -644,7 +659,13 @@ def _kelt17_two_instrument_system(tmp_path, n_rm=40):
     with open(os.path.join(exdir, "kelt17.yaml")) as fh:
         cfg = yaml.safe_load(fh)
     cfg["rvinstrument"] = [
-        {"name": "TRES_RM", "file": "rm_inst.rv", "rm": "b", "rm_band": "V"},
+        {
+            "name": "TRES_RM",
+            "file": "rm_inst.rv",
+            "rm": "b",
+            "rm_band": "V",
+            "resolution": 44000,
+        },
         {"name": "TRES_ORB", "file": "orb_inst.rv"},
     ]
 
@@ -822,3 +843,123 @@ def test_known_rm_band_and_default_band_still_resolve():
 
     assert rm.resolve_rm_indices(stub, "b", "I") == (0, 0, 1)
     assert rm.resolve_rm_indices(stub, "b") == (0, 0, 0)
+
+
+def _hirano2011_eq16(x, y, f, vsini, zeta, beta, gamma, u1, u2):
+    """Hirano et al. (2011) Eq. 16 [m/s] by a dense direct sum (km/s in),
+    integrated until the intrinsic line's factor falls below 1e-12."""
+    from scipy.special import j0
+
+    s = np.linspace(0.0, np.sqrt(13.8) / (np.pi * beta), 20001)[1:]
+    t, w = np.polynomial.legendre.leggauss(400)
+    t, w = 0.5 * (t + 1.0), 0.5 * w
+    mu = np.sqrt(1.0 - t**2)
+    limb = 1.0 - u1 * (1.0 - mu) - u2 * (1.0 - mu) ** 2
+    limb = limb / (1.0 - u1 / 3.0 - u2 / 6.0)
+    a = (np.pi * zeta * s) ** 2
+    m = np.zeros_like(s)
+    for ti, wi, li in zip(t, w, limb):
+        macro = np.exp(-a * (1.0 - ti**2)) + np.exp(-a * ti**2)
+        m += wi * li * ti * macro * j0(2.0 * np.pi * s * vsini * ti)
+    r2 = x * x + y * y
+    theta = 0.5 * (np.exp(-a * (1.0 - r2)) + np.exp(-a * r2))
+    e = np.exp(-2.0 * (np.pi * beta * s) ** 2 - 4.0 * np.pi * gamma * s) * m
+    phase = 2.0 * np.pi * s * vsini * x
+    num = np.trapezoid(e * theta * np.sin(phase) * s, s)
+    den = np.trapezoid(e * (m - f * theta * np.cos(phase)) * s * s, s)
+    return -1e3 * f / (2.0 * np.pi) * num / den
+
+
+@pytest.mark.parametrize(
+    "vsini, beta", [(5.0, 4.0), (86.0, 4.0), (180.0, 3.0)]
+)
+def test_delta_v_is_converged_for_a_rapid_rotator(vsini, beta):
+    """
+    Given a slow and two rapid rotators (the second as fast as WASP-33),
+    When the anomaly is evaluated across the disk,
+    Then it equals a dense evaluation of Hirano+2011 Eq. 16 to 0.1 m/s; the
+      integral used to stop at 5/(vsini + zeta), 13 and 161 m/s off.
+    """
+    # Arrange
+    x = np.array([-0.8, -0.5, -0.2, 0.1, 0.4, 0.7])
+    y = np.full_like(x, 0.3)
+    f = 0.0144
+    want = [
+        _hirano2011_eq16(xi, yi, f, vsini, 5.0, beta, 1.0, 0.3, 0.2)
+        for xi, yi in zip(x, y)
+    ]
+
+    # Act
+    got = rm.rm_delta_v_core(
+        pt.as_tensor_variable(x),
+        pt.as_tensor_variable(y),
+        pt.ones(x.size),
+        pt.as_tensor_variable(np.full_like(x, 1.0 - f)),
+        1e3 * vsini,
+        0.3,
+        0.2,
+        vzeta=5e3,
+        vbeta=1e3 * beta,
+        vgamma=1e3,
+    ).eval()
+
+    # Assert
+    np.testing.assert_allclose(got, want, atol=0.1)
+
+
+@pytest.mark.parametrize(
+    "vsini, beta", [(5.0, 4.0), (86.0, 4.0), (250.0, 2.0), (400.0, 3.0)]
+)
+def test_the_sized_quadrature_converges_up_to_its_stated_ratio(vsini, beta):
+    """
+    Given a star whose vsini / beta runs from 1 to 133 (the last two beyond
+      any fixed grid's reach: 201 x 128 is 13 m/s off at 250 / 2 and 3.9 km/s
+      off at 400 / 3),
+    When the kernel is sized by rm_quadrature for that ratio,
+    Then it equals a dense Hirano+2011 Eq. 16 to 0.1 m/s, and the ratio it
+      claims to resolve covers the star's.
+    """
+    # Arrange
+    x = np.array([-0.8, -0.5, -0.2, 0.1, 0.4, 0.7])
+    y = np.full_like(x, 0.3)
+    f = 0.0144
+    want = [
+        _hirano2011_eq16(xi, yi, f, vsini, 5.0, beta, 1.0, 0.3, 0.2)
+        for xi, yi in zip(x, y)
+    ]
+    n_sigma, n_gl, r_max = rm.rm_quadrature(vsini / beta)
+
+    # Act
+    got = rm.rm_delta_v_core(
+        pt.as_tensor_variable(x),
+        pt.as_tensor_variable(y),
+        pt.ones(x.size),
+        pt.as_tensor_variable(np.full_like(x, 1.0 - f)),
+        1e3 * vsini,
+        0.3,
+        0.2,
+        vzeta=5e3,
+        vbeta=1e3 * beta,
+        vgamma=1e3,
+        n_sigma=n_sigma,
+        n_gl=n_gl,
+    ).eval()
+
+    # Assert
+    assert r_max >= vsini / beta
+    np.testing.assert_allclose(got, want, atol=0.1)
+
+
+def test_a_slow_rotator_pays_no_more_than_the_floor():
+    """
+    Given a slow rotator (vsini / beta ~ 1),
+    When the kernel is sized,
+    Then it gets the floor's grid -- no more work than master's fixed
+      201 x 64 -- and a rapid rotator's start buys a larger one.
+    """
+    n_sigma, n_gl, r_max = rm.rm_quadrature(5.0 / 4.0)
+    assert r_max == rm.RM_RATIO_FLOOR
+    assert n_sigma * n_gl <= 201 * 64
+
+    big = rm.rm_quadrature(250.0 / 2.0)
+    assert big[0] > n_sigma and big[1] > n_gl

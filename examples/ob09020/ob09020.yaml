@@ -12,7 +12,7 @@ logger_level: INFO
 #   Skowron et al. 2011, ApJ 738, 87  (arXiv:1101.3312) -- the light-curve
 #     solution and the prediction.  Its Appendix A is ALSO the convention
 #     EXOZIPPy follows verbatim (see components/mulensing/conventions.md,
-#     C17), so its parameters transfer with no transformation at all.
+#     C8.1), so its parameters transfer with no transformation at all.
 #   Yee et al. 2016, ApJ 821, 121  (arXiv:1506.01441) -- the Keck/HIRES and
 #     Magellan/MIKE radial velocities of the lens primary, and the joint
 #     microlensing + RV solution.
@@ -26,7 +26,7 @@ logger_level: INFO
 # from star.L2.mass / star.L1.mass, the orbit derives m_total / a / K from
 # the same two mass nodes, and -- with the lens companion's `orbit: L`, a
 # keplerian orbit -- the SAME orbit drives the geometry s(t)/alpha(t) in the
-# magnification with no new free parameters (conventions.md C24; review
+# magnification with no new free parameters (conventions.md C5.1; review
 # 8.6.8 5b).  That is Skowron+2011's proposed over-constraint test: the RVs
 # pin P/tp/e/omega_*/K, the light curve pins the geometry, and bigomega and
 # sign(cos i) -- which RVs cannot see -- become measured quantities.
@@ -40,7 +40,7 @@ lens:
   - body: star.L1
     # THE POINT OF THIS EXAMPLE (review 8.6.8 5a/5b): the RV-constrained
     # orbit L drives s(t)/alpha(t) with NO new free parameters --
-    # conventions.md C24's keplerian mode.  The light curve then measures
+    # conventions.md C5.1's keplerian mode.  The light curve then measures
     # bigomega and sign(cos i), which the RVs cannot (see the orbit block).
     # Orbital motion is the COMPANION's geometry, so its keys live on the
     # companion's entry, never the primary's.
