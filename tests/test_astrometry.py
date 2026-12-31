@@ -1681,7 +1681,7 @@ def test_short_astrometry_file_pins_its_jitter_at_zero(caplog):
     assert ov["sigma"] == [0.0, None]
     assert ov["initval"] == [0.0, None]
     assert "2 epochs is too few" in caplog.text
-    assert "sigma: null" in caplog.text  # the documented way back out
+    assert "a prior or bounds" in caplog.text  # the documented way back out
 
 
 def test_long_astrometry_files_keep_a_free_jitter():

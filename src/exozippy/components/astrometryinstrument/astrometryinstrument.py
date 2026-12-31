@@ -2068,9 +2068,9 @@ class AstrometryInstrument(Instrument):
         ``config_manager.user_params``, which would report this component's
         decision back as the user's own (components.md, and the comment on
         the SED fluxfrac pin above).  The override sits below
-        PRECEDENCE_USER, so a params file that gives this element a `sigma`
-        -- including ``sigma: null``, which is "no prior at all" and
-        restores the free uniform -- still wins.
+        PRECEDENCE_USER, so a params file that gives this element a prior or
+        bounds lifts it (ConfigManager._user_lifts_pin, #687), as does
+        ``sigma: null``, "no prior at all".
 
         Zero is the default VALUE because it is the only one the component
         can justify: nothing here knows a given instrument's astrometric
@@ -2112,8 +2112,8 @@ class AstrometryInstrument(Instrument):
                 f"jitter_variance is PINNED at 0 (fewer than "
                 f"{self._JITTER_MIN_EPOCHS}; review 7.6.5).  The quoted "
                 f"error bars are then the whole error model.  To fit it "
-                f"anyway write `astrometryinstrument."
-                f"{self.names[i]}.jitter_variance: {{sigma: null}}` in the "
+                f"anyway give `astrometryinstrument."
+                f"{self.names[i]}.jitter_variance` a prior or bounds in the "
                 f"params file, or pin it to a value you trust with "
                 f"`{{initval: <mas^2>, sigma: 0}}`."
             )
