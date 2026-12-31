@@ -4642,6 +4642,17 @@ class ConfigManager:
             for p in paths:
                 if p not in self.master_symbol_map:
                     self.master_symbol_map[p] = sp.Symbol(p)
+            # Register every link target and dependency, as
+            # finalize_user_params does before its solve.  Without this a
+            # linked path probed WITHOUT its dependency (star.1.initfeh ->
+            # star.0.initfeh, neither an engine symbol) could not evaluate
+            # its link and came back "not derivable", although stage 4
+            # derives it.
+            for target, fields in self.links.items():
+                for plink in fields.values():
+                    for path in [target] + list(plink.dep_paths):
+                        if path not in self.master_symbol_map:
+                            self.master_symbol_map[path] = sp.Symbol(path)
 
             flat = {}
             for upath, data in self.user_params.items():

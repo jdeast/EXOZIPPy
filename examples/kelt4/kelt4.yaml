@@ -8,11 +8,23 @@ logger_level: INFO   # DEBUG, INFO, or WARNING
 
 star:
   - name: "A"
-    mist: False
+    mist: True
   - name: "B"
-    mist: False
+    mist: True
   - name: "C"
-    mist: False
+    mist: True
+
+# MIST tracks for all three stars.  B and C share A's age and initial
+# [Fe/H] (hard links in kelt4_sed.params.yaml), so the coeval triple ties
+# the K-dwarf masses to their SED temperatures and radii; without a track
+# the B and C masses were constrained only by the prior and the B-C orbit.
+evolutionarymodel:
+  - star: "A"
+    constrain: [feh, radius, teff, age]
+  - star: "B"
+    constrain: [feh, radius, teff, age]
+  - star: "C"
+    constrain: [feh, radius, teff, age]
 
 sed:
   file: "kelt4.sed.yaml"

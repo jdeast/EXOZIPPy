@@ -1,9 +1,9 @@
+# A's mass and radius are starts only: its MIST track constrains them, so
+# a prior from an earlier model fit would count that information twice.
 star.0.radius:
   initval: 1.610
-  sigma: 0.05
 star.0.mass:
   initval: 1.204
-  sigma: 0.05
 star.0.teff:
   initval: 6207
   sigma: 100
@@ -28,15 +28,20 @@ star.A.av:
   citation: Schlegel:1998
 
 # KELT-4B, KELT-4C: unresolved-companion pair at 1.6" (WDS), roughly equal
-# brightness (Fig. 8). No direct radius/teff/mass constraint -- only the
-# blended 2MASS/WISE photometry, the Gaia-resolved delta from A, and the
-# very loose B-C differential (kelt4.sed.yaml) constrain them. logmass/
+# brightness (Fig. 8). Their SED constraints are the blended 2MASS/WISE
+# photometry, the resolved deltas from A and the Keck B-C differential
+# (kelt4.sed.yaml); their MIST tracks, coeval with A, tie mass to them. logmass/
 # radius/teff initvals below are a rough seed derived from the WDS combined
 # delta-V (~2.95 mag A to B+C, so ~3.7 mag each assuming near-equal
 # components) via a crude V-band main-sequence color estimate -- not a
 # literature value, just a starting point for the sampler.
-star.B.feh:
-  initval: star.A.feh
+# Coeval: B and C take A's age and initial [Fe/H] (the MIST track
+# coordinates); their present-day [Fe/H] follows from their own tracks.
+star.B.initfeh:
+  initval: star.A.initfeh
+  sigma: 0
+star.B.age:
+  initval: star.A.age
   sigma: 0
 star.B.logmass:
   initval: -0.125
@@ -45,8 +50,11 @@ star.B.radius:
 star.B.teff:
   initval: 4800
 
-star.C.feh:
-  initval: star.A.feh
+star.C.initfeh:
+  initval: star.A.initfeh
+  sigma: 0
+star.C.age:
+  initval: star.A.age
   sigma: 0
 star.C.logmass:
   initval: -0.125
