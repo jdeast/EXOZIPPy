@@ -734,11 +734,17 @@ def test_beer_light_curve_matches_the_closed_form_exofast_tran_model(
         rtol=0,
         atol=1e-10,
     )
+    # The dense curve is held to 1e-9, not 1e-10: its grid puts points ON
+    # the contacts, where the flux slope is ~1 per day, and one ulp of an
+    # absolute BJD (4.7e-10 d at 2.46e6) moves the curve there by ~4.6e-10.
+    # Which way a compiled graph rounds is not this test's subject (the
+    # sampled `tt` with `tc` derived from it rounds differently from a
+    # sampled `tc`); the errors it guards against are ~1e-6.
     np.testing.assert_allclose(
         curve,
         _ref_exofast_tran(times, **amplitudes, **ref_kwargs),
         rtol=0,
-        atol=1e-10,
+        atol=1e-9,
     )
 
 

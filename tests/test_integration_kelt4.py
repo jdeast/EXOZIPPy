@@ -413,7 +413,12 @@ KELT4_PUBLISHED_MSINI_SIGMA = 0.066  # the lower error; we sit below
 # (EXOFASTv2's), i.e. a new -log R* term: -log(1.6101 solRad) = -0.476 nats
 # at the build start, and about the same at the polished one, where the
 # parameters moved only inside their tolerances.
-KELT4_BUILD_LOGP = -601.6  # lp at the build start, before the polish
+#
+# Chen & Kipping's Terran normalization 1.0 -> 10**0.00346 (#690) moved the
+# build value -601.6 -> -601.0: every Chen radius is 0.8% larger, so the
+# relation's penalty on planet.b.radius at the build start changed.  The
+# polished value stayed at 81.9 within tolerance, the polish absorbing it.
+KELT4_BUILD_LOGP = -601.0  # lp at the build start, before the polish
 KELT4_START_LOGP = 81.9  # lp at the polished start the sampler uses
 KELT4_LOGP_ATOL = 0.2  # nats; 2x the 0.1-nat print resolution
 

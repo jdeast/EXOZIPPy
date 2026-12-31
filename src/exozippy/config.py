@@ -62,6 +62,22 @@ STRING_KEYS = ("unit", "latex", "description")
 # Reporting switches; whole-parameter, not per element.
 BOOL_KEYS = ("print_to_table", "debug_print")
 
+# A COMPONENT's pin (sigma 0 through the "overrides" channel or
+# add_override) yields to a user who asks to fit the element, one rule for
+# every component so no log message has to teach a special spelling (#687).
+# A stated sigma (a number, or null for none) always replaced the pin, being
+# assigned over it.  These three, which never could, lift it too -- but only
+# when the entry names THE ELEMENT (index or name form, or the 2-part form of
+# a one-element parameter): a broadcast bound is the everyday "keep every
+# star in this range", and must not wake the elements a component pinned
+# for a reason (a microlensing source's logmass, an unmodeled star's track).
+PIN_LIFTING_FIELDS = ("mu", "lower", "upper")
+
+# The fields where YAML `null` is a statement: no prior at all, whatever the
+# layers below say.  On any other numeric field a null states nothing, and
+# ConfigManager warns that it is ignored.
+NULLABLE_FIELDS = ("mu", "sigma")
+
 # What justifies an entry's prior (e.g. the catalog a Gaia parallax came
 # from); per element.  Each item is a references.bib key, rendered as a
 # \citet, or any other text, passed through verbatim for the user to turn
@@ -560,6 +576,25 @@ def user_entry(user_params, key):
     return require_entry(key, user_params.get(key))
 
 
+def user_start_value(user_params, key):
+    """The start `key`'s user entry states, in the USER's unit, or None.
+
+    ``initval``, else the prior center ``mu`` -- the rule ``resolve()`` and
+    ``finalize_user_params`` start the parameter by.  A per-seed list gives
+    its seed-0 element.
+    """
+    entry = user_entry(user_params, key)
+    if entry is None:
+        return None
+    for field in ("initval", "mu"):
+        val = entry.get(field)
+        if isinstance(val, (list, tuple)):
+            val = val[0] if val else None
+        if val is not None:
+            return val
+    return None
+
+
 def require_entry(key, entry):
     """``entry`` itself if it is a field dict or None; TypeError otherwise.
 
@@ -652,7 +687,7 @@ def validate_sigma_has_center(user_params, links=None, source=None):
 # defaults.yaml-only declaration that a parameter's prior is STRUCTURAL --
 # part of the parameterization, not a statement a user may replace (review
 # 2.2.21, JDE 2026-09-30).  `structural_prior: true` closes these fields to
-# the params file.  The N(0, 1) on a direction latent (orbit xomega/yomega and
+# the params file.  The N(0, 1) on a direction latent (orbit xvcvephi/yvcvephi and
 # xbigomega/ybigomega, lens xalpha/yalpha) is what makes the angle
 # arctan2(y, x) uniform; on mann's non-centered ks_offset it IS the
 # Ks-uncertainty prior.  Re-centering or re-widening it changes the meaning of
@@ -1205,6 +1240,44 @@ class ConfigManager:
             for k in self._raw_user_param_keys
             if len(str(k).split(".")) == 2
         }
+
+        # Which pin-lifting fields the user stated, and through which
+        # spelling, read off the RAW params: standardization expands a
+        # broadcast into per-index keys and the difference is gone.  resolve()
+        # needs it to decide whether an entry lifts a component's pin
+        # (_user_lifts_pin).
+        self._specific_prior_fields = {}
+        self._broadcast_prior_fields = {}
+        for raw_key, entry in (user_params or {}).items():
+            key = str(raw_key)
+            if not isinstance(entry, dict):
+                continue
+            for f, v in entry.items():
+                if (
+                    v is None
+                    and f in NUMERIC_KEYS
+                    and f not in NULLABLE_FIELDS
+                ):
+                    logger.warning(
+                        f"[{key}] '{f}: null' states nothing and is ignored; "
+                        f"leave the field out instead.  Only "
+                        f"{' and '.join(NULLABLE_FIELDS)} take null (no "
+                        f"prior at all)."
+                    )
+            parts = key.split(".")
+            if len(parts) == 2:
+                target = self._broadcast_prior_fields
+            elif len(parts) == 3:
+                target = self._specific_prior_fields
+                key = canonical_param_key(key, system_config or {})
+            else:
+                continue
+            stated = {
+                f for f in PIN_LIFTING_FIELDS if entry.get(f) is not None
+            }
+            if stated:
+                target.setdefault(key, set()).update(stated)
+        self._pin_lift_logged = set()
 
         # If config is provided, validate names then standardize right away
         if system_config is not None:
@@ -2606,6 +2679,16 @@ class ConfigManager:
             # user writes and what the next fit must re-read to mean the same
             # thing (orbit.tc_sampled -> tc).  See run.md.
             "restart_as": base.get("restart_as"),
+            # Component-declared, defaults.yaml only: this parameter is one
+            # of the (x, y) pair an angle names in its `direction_latents:`
+            # block, so the whitening gives it its N(0, 1) prior's width
+            # instead of a probed one (whitening.md).  Derived from the
+            # angle's declaration, so the pair is spelled in one place.
+            "direction_latent": any(
+                param_name in spec["direction_latents"]["pair"]
+                for spec in comp_defaults.values()
+                if isinstance(spec, dict) and "direction_latents" in spec
+            ),
         }
 
         # The sub-key vocabulary is declared once at module scope (see
@@ -2660,6 +2743,9 @@ class ConfigManager:
         # clip itself is deliberate: these are validity limits, e.g.
         # Instrument._register_noise's jitter-variance floor).
         override_bounds = {}
+        # {element: the sigma below the pin} for every element a component
+        # pinned (sigma 0) through either override channel.
+        component_pins = {}
 
         def apply_overrides(od, indices):
             """Layer one component override dict onto elements `indices`."""
@@ -2697,6 +2783,13 @@ class ConfigManager:
                     if np.isnan(v):
                         continue
                     resolved["auto_estimated"] = True
+                    if key == "sigma" and v == 0.0 and i not in component_pins:
+                        # What the layers below said before the pin, so a
+                        # user entry that lifts it restores that, not NaN.
+                        cur = resolved["sigma"]
+                        component_pins[i] = (
+                            np.nan if cur is None else float(cur[i])
+                        )
                     apply_value(key, resolved[key], i, v * elem_scaling[i])
                     if key in ("lower", "upper"):
                         override_bounds[(key, i)] = v * elem_scaling[i]
@@ -2871,6 +2964,23 @@ class ConfigManager:
                         if bkey in scanned:
                             bound_source[bkey] = k
 
+            # A component's pin yields to a user who states a prior or
+            # bounds for THIS element (PIN_LIFTING_FIELDS): the sigma below
+            # the pin comes back and the user's fields then layer on as for
+            # any other parameter.  Without this a bound could never undo a
+            # sigma: 0 from below, so "give it a prior or bounds to fit it"
+            # left it pinned with no error (#687).
+            lifted = i in component_pins and self._user_lifts_pin(
+                component_type,
+                param_name,
+                _eff_idx(i),
+                names,
+                n_elements,
+                element,
+            )
+            if lifted:
+                resolved["sigma"][i] = component_pins[i]
+
             for k in _element_keys(i):
                 if k in self.user_params:
                     ov = user_entry(self.user_params, k)
@@ -2893,6 +3003,19 @@ class ConfigManager:
                             # canonical single start derive from seed 0.
                             if isinstance(v_ov, (list, tuple)):
                                 v_ov = v_ov[0]
+                            if v_ov is None:
+                                # YAML `null`.  On the prior fields it is a
+                                # statement -- no prior and no pin, whatever
+                                # the layers below say, exactly as a stated
+                                # sigma replaces a pin.  A null start or
+                                # bound states nothing (warned at
+                                # construction).
+                                if (
+                                    key in NULLABLE_FIELDS
+                                    and resolved[key] is not None
+                                ):
+                                    resolved[key][i] = np.nan
+                                continue
                             apply_value(key, resolved[key], i, v_ov)
                             # apply_value keeps the TIGHTER of the two bounds,
                             # so the user's entry may simply not apply.  EITHER
@@ -3131,6 +3254,59 @@ class ConfigManager:
         form.
         """
         return canonical_param_key(key, self.system_config)
+
+    def _user_lifts_pin(
+        self, component_type, param_name, idx, names, n_elements, element
+    ):
+        """Does the params file lift a component's pin on element ``idx``?
+
+        Yes when an entry naming that element states one of
+        PIN_LIFTING_FIELDS -- the index or name form, or the 2-part form if
+        the parameter has exactly one element (``sed.errscale``), where it
+        names that element as surely as an index would.  A 2-part entry on a
+        many-element parameter is a broadcast and does not lift: see
+        PIN_LIFTING_FIELDS for why, and the INFO line below for what the user
+        is told.  Read from the RAW params (``_specific_prior_fields``),
+        because standardization expands a broadcast into the per-index keys
+        this would otherwise mistake for specific ones.
+        """
+        specific = (
+            f"{component_type}.{idx}.{param_name}",
+            *(
+                (f"{component_type}.{names[idx]}.{param_name}",)
+                if names and idx < len(names)
+                else ()
+            ),
+        )
+        path = specific[-1]
+        if any(k in self._specific_prior_fields for k in specific):
+            lifts = True
+        else:
+            broadcast = f"{component_type}.{param_name}"
+            if broadcast not in self._broadcast_prior_fields:
+                return False
+            n_total = (
+                len(names)
+                if names
+                else (n_elements if element is None else None)
+            )
+            lifts = n_total == 1
+            if not lifts:
+                if (path, False) not in self._pin_lift_logged:
+                    self._pin_lift_logged.add((path, False))
+                    logger.info(
+                        f"[{path}] pinned by its component; the broadcast "
+                        f"'{broadcast}' prior/bounds do not free it.  Name "
+                        f"the element ('{path}') to fit it."
+                    )
+                return False
+        if (path, True) not in self._pin_lift_logged:
+            self._pin_lift_logged.add((path, True))
+            logger.info(
+                f"[{path}] the params file states a prior or bounds, so the "
+                f"component's pin is lifted and it is fitted."
+            )
+        return lifts
 
     @staticmethod
     def standardize_param_names(user_params, config):

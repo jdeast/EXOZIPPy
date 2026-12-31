@@ -115,7 +115,7 @@ def test_the_shipped_declarations_name_their_latents():
     base = ConfigManager({}, {}).base_defaults
     for comp, angle in (
         ("orbit", "bigomega"),
-        ("orbit", "omega"),
+        ("orbit", "vcvephi"),
         ("lens", "alpha"),
     ):
         decl = angles.direction_latents(base, comp, angle)

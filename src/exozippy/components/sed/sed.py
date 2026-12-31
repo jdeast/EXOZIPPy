@@ -828,7 +828,8 @@ class SED(SightLineDust, Component):
         # U(0.001, 1000) prior: the "500x errscale inflation" once read off
         # those fits was this (review 2.9.11).  So it is pinned at 1.0
         # through the overrides channel, which layers UNDER the params file:
-        # a user who states errscale still wins.
+        # a user who states a prior or bounds on it lifts the pin
+        # (ConfigManager._user_lifts_pin, #687).
         inv = self.data_free_inventory(system)
         if inv.pin_errscale:
             self.manifest["errscale"] = {
@@ -3854,7 +3855,14 @@ class SED(SightLineDust, Component):
 
         inv = self.data_free_inventory(system)
         prose = get_collector(system)
-        if inv.pin_errscale and inv.n_rows > 0:
+        # Asked of the built parameter, not of the inventory: a params file
+        # that states a prior or bounds lifts the pin (#687), and then the
+        # paper must not say it was fixed.
+        if (
+            inv.pin_errscale
+            and inv.n_rows > 0
+            and not self.errscale.element_is_sampled(0)
+        ):
             prose.add(
                 f"With only {inv.n_rows} photometric measurements against "
                 f"{inv.n_free} free SED parameters, the photometry cannot "

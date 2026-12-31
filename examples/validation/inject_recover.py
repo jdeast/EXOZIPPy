@@ -292,10 +292,10 @@ def make_transit(rng, snr, n_epochs, workdir):
                 # one place that judgement is made).  The transit-only
                 # topology also defaults fitvcve/fitchord ON, and
                 # circular_orbits is deliberately conservative under
-                # fitvcve -- V_c/V_e's inversion is singular at e = 0 -- so
+                # fitvcve -- e = 0 is a single point of V_c/V_e's coordinate -- so
                 # fitvcve is turned off explicitly here.  Measured: with
                 # "circular": True alone (a key that does not exist) the
-                # build left orbit.vcve/xomega/yomega/chord all free.
+                # build left orbit.vcve/xvcvephi/yvcvephi/chord all free.
                 #
                 # fitchord STAYS ON, and that is deliberate.  The two flags
                 # are separable (an explicit fitchord: true is honoured

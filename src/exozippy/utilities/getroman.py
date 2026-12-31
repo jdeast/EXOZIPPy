@@ -402,7 +402,8 @@ def propagate(ra, dec, pmra, pmdec, epoch_from, mjd_to):
 
 def _sep_arcsec(ra1, dec1, ra2, dec2):
     """Small-angle separations, arcsec (vectorized over ra2/dec2)."""
-    dra = (np.asarray(ra2) - ra1) * math.cos(math.radians(dec1))
+    dra = (np.asarray(ra2) - ra1 + 180.0) % 360.0 - 180.0
+    dra = dra * math.cos(math.radians(dec1))
     ddec = np.asarray(dec2) - dec1
     return 3600.0 * np.hypot(dra, ddec)
 

@@ -131,6 +131,43 @@ def test_volume_prior_covers_every_star():
     assert delta == pytest.approx(expected, rel=1e-12)
 
 
+def test_a_linked_distance_adds_no_volume_element_of_its_own():
+    """
+    Given a bound pair and a third star, B's distance hard-linked to A's (what
+      an orbit group does),
+    When the star's likelihood is built,
+    Then the pair contributes ONE d^2, not d^4, as in galacticmodel, and the
+      table claims the prior for A and C only.
+    """
+    # ARRANGE
+    config = {"star": [{"name": "A"}, {"name": "B"}, {"name": "C"}]}
+    user_params = {
+        "star.A.distance": {"initval": 100.0},
+        "star.B.distance": {"initval": "star.A.distance", "sigma": 0},
+        "star.C.distance": {"initval": 300.0},
+    }
+    star, model, system = _build_star(config=config, user_params=user_params)
+
+    # ACT
+    with model:
+        star.build_likelihood(model, system)
+    point = model.initial_point()
+    d = _eval(model, star.distance.value, point)
+    value = float(_eval(model, model["star.volume_prior"], point))
+
+    # ASSERT
+    assert d[1] == d[0]
+    expected = 2.0 * np.log(d[0]) + 2.0 * np.log(d[2])
+    assert value == pytest.approx(
+        expected - 2.0 * _expected_log_norm(), rel=1e-12
+    )
+    claimed = [
+        any("d^2" in c.text for c in star.distance.prior_contributions_at(i))
+        for i in range(3)
+    ]
+    assert claimed == [True, False, True]
+
+
 def test_volume_prior_is_a_normalized_density_over_the_support():
     """
     Given star.distance's hard support [1e-3, 1e5] pc,

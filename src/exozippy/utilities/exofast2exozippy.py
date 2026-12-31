@@ -647,6 +647,9 @@ def _link_target(p, axis_names, repointed, name, scale):
 # (star.mist: True materializes them); dropped under /nomist.
 MIST_PRIORS = ("initfeh", "eep", "age")
 
+# EXOFASTv2's /longcadence exposure time (mkss.pro), in minutes.
+LONGCADENCE_EXPTIME_MIN = 29.425
+
 PRIOR_UNSUPPORTED = {
     "alpha": "MIST alpha enhancement is not a fitted parameter in EXOZIPPy "
     "(evolutionarymodel 'alpha:' selects a grid instead)",
@@ -1130,13 +1133,16 @@ UNSUPPORTED_KEYWORDS = {
 
 
 def _bool_array(val, n, keyword):
-    """Normalize an exofastv2 per-star flag (scalar or array) to n bools."""
+    """Normalize an exofastv2 per-star flag (scalar or array) to n bools.
+
+    One value covers every star, as in mkss.pro ("if set as a keyword,
+    disable for all stars").
+    """
     if val is None:
         return [False] * n
-    if isinstance(val, list):
-        flags = [bool(v) for v in val]
-    else:
-        flags = [bool(val)]
+    flags = [bool(v) for v in val] if isinstance(val, list) else [bool(val)]
+    if len(flags) == 1:
+        return flags * n
     if len(flags) < n:
         flags += [False] * (n - len(flags))
     elif len(flags) > n:
@@ -1264,7 +1270,17 @@ def convert(pro_path, outdir, base, priorfile_override=None):
 
     # per-planet switches: fitrv/fittran have no per-planet equivalent (a
     # planet is in every dataset's model); circular pins the sqrt(e) pair.
-    circular = _bool_array(take("circular"), nplanets, "circular")
+    circular = take("circular")
+    if nplanets > 1 and not isinstance(circular, (list, type(None))):
+        # mkss.pro resets anything but an NPLANETS array to all-eccentric.
+        if circular:
+            warn(
+                f"circular={circular} is not an NPLANETS ({nplanets}) array, "
+                "so EXOFASTv2 ignored it and fit every eccentricity; "
+                "translated the same way"
+            )
+        circular = None
+    circular = _bool_array(circular, nplanets, "circular")
     for key, have, what in (
         ("fitrv", rvs, "RV"),
         ("fittran", transits, "transit"),
@@ -1292,13 +1308,40 @@ def convert(pro_path, outdir, base, priorfile_override=None):
     # minutes value ever reaches an emitted config.
     exptime = take("exptime")
     ninterp = take("ninterp")
-    if take("longcadence"):
-        exptime = exptime or 30.0
-        ninterp = ninterp or 10
-        info(
-            "longcadence -> exptime_s: 1800 (30 min), ninterp: 10 on every "
-            "transit"
+    # Kepler long cadence (mkss.pro): a scalar covers every transit, an array
+    # is per transit, and either is read only without exptime/ninterp.
+    longcadence = take("longcadence")
+    if (
+        transits
+        and longcadence is not None
+        and exptime is None
+        and ninterp is None
+    ):
+        flags = (
+            longcadence
+            if isinstance(longcadence, list)
+            else [longcadence] * len(transits)
         )
+        if len(flags) == 1:
+            flags = flags * len(transits)
+        if len(flags) != len(transits):
+            raise ValueError(
+                f"longcadence={longcadence!r} has {len(flags)} entries for "
+                f"{len(transits)} transit files; give one 0/1 per transit "
+                "file (sorted-filename order) or a scalar"
+            )
+        for t, on in zip(transits, flags):
+            if on:
+                t["exptime_s"] = _exptime_minutes_to_seconds(
+                    LONGCADENCE_EXPTIME_MIN, longcadence
+                )
+                t["ninterp"] = 10
+        names = [t["name"] for t, on in zip(transits, flags) if on]
+        if names:
+            info(
+                f"longcadence -> exptime_s: {60.0 * LONGCADENCE_EXPTIME_MIN:g} "
+                f"({LONGCADENCE_EXPTIME_MIN:g} min), ninterp: 10 on {names}"
+            )
     for key, val in (("exptime", exptime), ("ninterp", ninterp)):
         if val is None:
             continue
@@ -1494,7 +1537,23 @@ def convert(pro_path, outdir, base, priorfile_override=None):
     # EXOFASTv2 ties every transit band's limb darkening to the Claret
     # tables unless /noclaret; so does EXOZIPPy (band.star_constrains_ld, on
     # by default).  The conversion writes the choice out either way.
-    claret = not take("noclaret")
+    # /noclaret is a scalar or per transit file; a band keeps the tie when
+    # any of its files does (exofast_chi2v2.pro).
+    noclaret = take("noclaret")
+    if not transits:
+        claret = set()
+    else:
+        if not isinstance(noclaret, list):
+            noclaret = [noclaret]
+        if len(noclaret) == 1:
+            noclaret = noclaret * len(transits)
+        if len(noclaret) != len(transits):
+            raise ValueError(
+                f"noclaret={noclaret!r} has {len(noclaret)} entries for "
+                f"{len(transits)} transit files; give one 0/1 per transit file "
+                "(sorted-filename order) or a scalar"
+            )
+        claret = {t["band"] for t, off in zip(transits, noclaret) if not off}
 
     # ---- thermal emission ----------------------------------------------
     fitthermal = take("fitthermal") or []
@@ -2062,6 +2121,8 @@ def _translate_ld_priors(ld_priors, param_entries):
 def _claret_bands(claret, bands, transits, param_entries):
     """{band: (star_constrains_ld or None, comment)} for the band blocks.
 
+    ``claret`` is the set of bands EXOFASTv2 tied to the tables.
+
     EXOFASTv2 applies the Claret prior to every transit band unless
     /noclaret, and so does EXOZIPPy's default; the choice is written out
     either way, so a converted config says what the EXOFASTv2 fit did
@@ -2074,12 +2135,12 @@ def _claret_bands(claret, bands, transits, param_entries):
     """
     from exozippy.models.Claret.claret_tables import BOX
 
-    if not claret:
+    untied = [b for b in bands if b not in claret]
+    if untied:
         info(
             "/noclaret: limb darkening fitted from the transit data alone "
-            "(star_constrains_ld: false written on every band)"
+            f"(star_constrains_ld: false written on band(s) {untied})"
         )
-        return {b: (False, "EXOFASTv2's /noclaret") for b in bands}
 
     # The host's starting (teff, feh): every band's limb darkening belongs
     # to the first star, the one the translator makes every planet's host.
@@ -2095,8 +2156,10 @@ def _claret_bands(claret, bands, transits, param_entries):
         and not BOX[ax][0] <= starts[ax] <= BOX[ax][1]
     ]
 
-    out = {}
+    out = {b: (False, "EXOFASTv2's /noclaret") for b in untied}
     for b in bands:
+        if b in out:
+            continue
         if outside:
             why = (
                 f"EXOFASTv2 used the Claret prior, but the host starts at "

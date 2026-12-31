@@ -605,6 +605,9 @@ def test_no_mode_report_leaves_the_seeds_unclassified(tmp_path):
         def distribute_posterior(self, idata):
             pass
 
+        def posterior_warnings(self):
+            return []
+
     idata = az.from_dict(
         {
             "posterior": {"toy.x_raw": np.zeros((2, 50))},
