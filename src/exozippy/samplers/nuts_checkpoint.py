@@ -53,7 +53,25 @@ _EXTRA_FIELDS = (
     "diverging",
 )
 
-CHECKPOINT_VERSION = 3
+CHECKPOINT_VERSION = 4
+
+# The signature of pymc's private _sample_numpyro_nuts this module replaces.
+# pymc can change a private function in any release; a mismatch raises at
+# the first numpyro fit (checkpointed_numpyro) instead of sampling through a
+# drop-in that no longer fits.
+_PYMC_SIGNATURE = (
+    "model",
+    "target_accept",
+    "tune",
+    "draws",
+    "chains",
+    "chain_method",
+    "progressbar",
+    "random_seed",
+    "initial_points",
+    "nuts_kwargs",
+    "logp_fn",
+)
 
 
 def fingerprint(structural, **settings):
@@ -120,21 +138,23 @@ def _load(path, fp):
     return payload
 
 
+class _GatheredFields:
+    """The chunks' extra fields, joined, in the one shape pymc's
+    _numpyro_stats_to_dict reads from an MCMC -- so the sample stats are
+    named and derived by pymc's own code, not a copy of it."""
+
+    def __init__(self, fields):
+        self._fields = fields
+
+    def get_extra_fields(self, group_by_chain=True):
+        return self._fields
+
+
 def _stats_to_dict(fields):
     """pymc's _numpyro_stats_to_dict, on extra fields gathered by chunk."""
-    rename_key = {
-        "potential_energy": "lp",
-        "adapt_state.step_size": "step_size",
-        "num_steps": "n_steps",
-        "accept_prob": "acceptance_rate",
-    }
-    data = {}
-    for stat, value in fields.items():
-        name = rename_key.get(stat, stat)
-        data[name] = np.asarray(value).copy()
-        if stat == "num_steps":
-            data["tree_depth"] = np.log2(value).astype(int) + 1
-    return data
+    from pymc.sampling.jax import _numpyro_stats_to_dict
+
+    return _numpyro_stats_to_dict(_GatheredFields(fields))
 
 
 def _concat(parts):
@@ -199,12 +219,14 @@ def _drop_compiled(jax):
     jax.clear_caches()
 
 
-def make_sampler(path, every, fp, direct_angles=None):
+def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
     """pymc.sampling.jax._sample_numpyro_nuts, checkpointed (a drop-in).
 
     ``direct_angles`` is the fit's direct-angle record (exozippy.angles,
-    JSON text, or None when every angle keeps its latents), saved with the
-    checkpoint so a resume can rebuild the model it was sampled in."""
+    JSON text, or None when every angle keeps its latents) and
+    ``build_choices`` its settled data-dependent build choices
+    (System.build_choices: the automatic exposure ninterp), both saved with
+    the checkpoint so a resume can rebuild the model it was sampled in."""
 
     def _sample_numpyro_nuts(
         model,
@@ -266,6 +288,7 @@ def make_sampler(path, every, fp, direct_angles=None):
                 "fingerprint": fp,
                 "seed": int(random_seed),
                 "direct_angles": direct_angles,
+                "build_choices": build_choices or {},
                 "state": None,
                 "warm": 0,
                 "done": 0,
@@ -378,13 +401,44 @@ def checkpoint_direct_angles(path):
         return pickle.load(fh).get("direct_angles")
 
 
+def checkpoint_build_choices(path):
+    """The build choices (System.build_choices) a saved checkpoint was
+    sampled under: run.py restores them BEFORE the build on a resume, as
+    the reuse path restores a trace's, because they are settled after the
+    polish, which a resume does not run."""
+    with open(path, "rb") as fh:
+        return pickle.load(fh)["build_choices"]
+
+
+def check_pymc_signature():
+    """Raise if pymc's _sample_numpyro_nuts no longer has the signature the
+    drop-in was written against."""
+    import inspect
+
+    import pymc.sampling.jax as pj
+
+    got = tuple(inspect.signature(pj._sample_numpyro_nuts).parameters)
+    if got != _PYMC_SIGNATURE:
+        raise RuntimeError(
+            f"pymc.sampling.jax._sample_numpyro_nuts now takes {got}, not "
+            f"{_PYMC_SIGNATURE}: the NUTS checkpoint "
+            f"(samplers/nuts_checkpoint.py) must be updated for this pymc. "
+            f"Set 'sampler: {{checkpoint_every: 0}}' to sample without it."
+        )
+
+
 @contextlib.contextmanager
-def checkpointed_numpyro(path, every, fp, direct_angles=None):
+def checkpointed_numpyro(
+    path, every, fp, direct_angles=None, build_choices=None
+):
     """Swap pymc's numpyro sampling function for the checkpointed one."""
     import pymc.sampling.jax as pj
 
+    check_pymc_signature()
     original = pj._sample_numpyro_nuts
-    pj._sample_numpyro_nuts = make_sampler(path, int(every), fp, direct_angles)
+    pj._sample_numpyro_nuts = make_sampler(
+        path, int(every), fp, direct_angles, build_choices
+    )
     try:
         yield
     finally:

@@ -972,14 +972,36 @@ def _run_fit(config, gui, user_params=None):
     else:
         seed = int(_seed_raw)
         seed_source = "config"
+    recompute_trace = sampler_cfg.get("recompute_trace", False)
     # A numpyro fit resuming from its NUTS checkpoint continues chains STARTED
     # under the checkpoint's seed, so that is the seed this run reports, stamps
-    # and tells the user to reuse (samplers/nuts_checkpoint.py).
-    _ckpt_seed = nuts_checkpoint.checkpoint_seed(f"{prefix}_nutsckpt.pkl")
-    if _ckpt_seed is not None:
-        seed = _ckpt_seed
-        seed_source = "from the NUTS checkpoint being resumed"
-    recompute_trace = sampler_cfg.get("recompute_trace", False)
+    # and tells the user to reuse (samplers/nuts_checkpoint.py).  Only a run
+    # that can resume it adopts it: numpyro (or a method still to be chosen),
+    # checkpointing on, and no trace about to be reused.  A run that cannot
+    # leaves the file alone and says so; one whose method turns out not to be
+    # numpyro raises below (resuming_nuts) rather than report a seed it never
+    # used.
+    ckpt_path = f"{prefix}_nutsckpt.pkl"
+    ckpt_every = int(sampler_cfg.get("checkpoint_every", 100))
+    ckpt_candidate = False
+    if os.path.exists(ckpt_path):
+        ckpt_candidate = (
+            method in (None, "numpyro")
+            and ckpt_every > 0
+            and not (
+                os.path.exists(str(prefix) + "_trace.nc")
+                and not recompute_trace
+            )
+        )
+        if ckpt_candidate:
+            seed = nuts_checkpoint.checkpoint_seed(ckpt_path)
+            seed_source = "from the NUTS checkpoint being resumed"
+        else:
+            logger.warning(
+                f"{ckpt_path} is not resumed by this run (method "
+                f"{method!r}, checkpoint_every {ckpt_every}, or a trace is "
+                f"being reused); it is left as it is."
+            )
     # Storage thinning: keep every nthin-th draw.  The PTDE samplers apply
     # it IN MEMORY (review 6.4.7: they used to hold every draw until the
     # save, ~190 kB/draw on a ~40-parameter fit); every other sampler is
@@ -1075,30 +1097,23 @@ def _run_fit(config, gui, user_params=None):
         # automatic exposure ninterp): the draws were scored under them.
         restore_build_choices(system, str(prefix) + "_trace.nc")
     # A NUTS checkpoint about to be resumed (samplers/nuts_checkpoint.py)
-    # holds chains sampled in the angle coordinates its fresh run chose, and
-    # its saved whitening describes that model; the choice is restored from
-    # the checkpoint BEFORE the build for the same reason.  The method may
-    # still be "auto" here, so whether this run really resumes the
-    # checkpoint is checked once it is known (resuming_nuts, below).
-    ckpt_angles_restored = False
-    if (
-        _ckpt_seed is not None
-        and int(sampler_cfg.get("checkpoint_every", 100)) > 0
-        and not (
-            os.path.exists(str(prefix) + "_trace.nc") and not recompute_trace
-        )
-    ):
-        ckpt_angles = nuts_checkpoint.checkpoint_direct_angles(
-            f"{prefix}_nutsckpt.pkl"
-        )
+    # holds chains sampled in the angle coordinates and under the build
+    # choices (the automatic exposure ninterp) its fresh run settled after
+    # its polish, which a resume does not run, and its saved whitening
+    # describes that model; both are restored from the checkpoint BEFORE the
+    # build for the same reason.  The method may still be "auto" here, so
+    # whether this run really resumes the checkpoint is checked once it is
+    # known (resuming_nuts, below).
+    if ckpt_candidate:
+        ckpt_angles = nuts_checkpoint.checkpoint_direct_angles(ckpt_path)
         if ckpt_angles is not None:
             apply_direct_angle_choices(
                 system,
-                direct_angle_choices_from_json(
-                    ckpt_angles, f"{prefix}_nutsckpt.pkl"
-                ),
+                direct_angle_choices_from_json(ckpt_angles, ckpt_path),
             )
-            ckpt_angles_restored = True
+        system.restore_build_choices(
+            nuts_checkpoint.checkpoint_build_choices(ckpt_path)
+        )
     gui.phase("compiling")  # build_model + get_mcmc_init compile the graph
     model = system.build_model()
 
@@ -1256,16 +1271,18 @@ def _run_fit(config, gui, user_params=None):
         # refused as a different fit.  The checkpoint's fingerprint still
         # checks the restored start's logp against the one it was made at.
         resuming_nuts = (
-            not reusing_trace
+            ckpt_candidate
             and method == "numpyro"
-            and int(sampler_cfg.get("checkpoint_every", 100)) > 0
-            and _ckpt_seed is not None
             and os.path.exists(whitening_path)
         )
-        if ckpt_angles_restored and not resuming_nuts:
+        # The seed, the direct angles and the build choices were all taken
+        # from the checkpoint above; a run that then does not resume it
+        # would report a seed it never used and build a model its own start
+        # did not choose.
+        if ckpt_candidate and not resuming_nuts:
             raise ValueError(
-                f"{prefix}_nutsckpt.pkl carries the direct-angle choice of "
-                f"the fit it checkpoints, but this run does not resume it "
+                f"{ckpt_path} was adopted for resuming (its seed, direct "
+                f"angles and build choices), but this run cannot resume it "
                 f"(method {method!r}, or no {whitening_path}).  Delete the "
                 f"checkpoint to start the fit over."
             )
@@ -1776,8 +1793,6 @@ def _run_fit(config, gui, user_params=None):
                 # every `checkpoint_every` draws are saved beside the trace, so
                 # a fit stopped mid-sampling resumes on a rerun instead of
                 # losing every draw.  0 turns it off.  numpyro only.
-                ckpt_every = int(sampler_cfg.get("checkpoint_every", 100))
-                ckpt_path = f"{prefix}_nutsckpt.pkl"
                 if method == "numpyro" and ckpt_every > 0:
                     ckpt = nuts_checkpoint.checkpointed_numpyro(
                         ckpt_path,
@@ -1808,6 +1823,7 @@ def _run_fit(config, gui, user_params=None):
                             if system.direct_angles
                             else None
                         ),
+                        build_choices=system.build_choices(),
                     )
                 else:
                     ckpt = contextlib.nullcontext()
@@ -1979,9 +1995,15 @@ def _run_fit(config, gui, user_params=None):
             )
             # The trace is on disk, so the NUTS checkpoint has done its job
             # (samplers/nuts_checkpoint.py); left behind, it would resume a
-            # later fit of a changed config only to be refused.
-            if os.path.exists(f"{prefix}_nutsckpt.pkl"):
-                os.remove(f"{prefix}_nutsckpt.pkl")
+            # later fit of a changed config only to be refused.  Only a run
+            # that checkpointed removes it: another method's run leaves a
+            # numpyro fit's checkpoint alone.
+            if (
+                method == "numpyro"
+                and ckpt_every > 0
+                and os.path.exists(ckpt_path)
+            ):
+                os.remove(ckpt_path)
 
     # Sampling is done (or the trace was reloaded); the rest is post-
     # processing + report/plot output, from a trace that is already on disk.

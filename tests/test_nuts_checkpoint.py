@@ -385,7 +385,7 @@ def test_a_resume_restores_the_saved_start_without_polishing_again(tmp_path):
     with open(tmp_path / "resume_nutsckpt.pkl", "wb") as fh:
         import pickle
 
-        pickle.dump({"seed": 123}, fh)
+        pickle.dump({"seed": 123, "build_choices": {}}, fh)
 
     # ACT
     resumed, lp_resumed = _drive_to_the_sampler(
@@ -559,6 +559,7 @@ def test_a_resume_restores_the_direct_angle_choice(tmp_path):
             {
                 "seed": 123,
                 "direct_angles": angles.choices_to_json(adopted[0]),
+                "build_choices": {},
             },
             fh,
         )
@@ -590,13 +591,106 @@ def test_the_checkpoint_carries_the_fits_direct_angle_record(
         raise _Stop()
 
     monkeypatch.setattr(nc, "_save", stop_at_first_save)
-    for name, given in (("with", record), ("without", None)):
+    choices = {"transit.f0": {"ninterp": 7}}
+    for name, given, chosen in (
+        ("with", record, choices),
+        ("without", None, None),
+    ):
         path = str(tmp_path / f"{name}_nutsckpt.pkl")
         fp = nc.fingerprint({"model": "x"}, draws=60)
         with (
-            nc.checkpointed_numpyro(path, 20, fp, direct_angles=given),
+            nc.checkpointed_numpyro(
+                path, 20, fp, direct_angles=given, build_choices=chosen
+            ),
             pytest.raises(_Stop),
         ):
             _sample(_model())
         assert nc.checkpoint_direct_angles(path) == given
+        assert nc.checkpoint_build_choices(path) == (chosen or {})
     assert nc.checkpoint_direct_angles(str(tmp_path / "absent.pkl")) is None
+
+
+def test_the_drop_in_still_fits_pymcs_function():
+    """
+    Given the installed pymc,
+    When its private _sample_numpyro_nuts is compared with what the drop-in
+      was written against,
+    Then the signature matches, and pymc still asks numpyro for exactly the
+      sample stats the drop-in collects, in the same order.
+
+    The drop-in replaces a private pymc function, so a pymc upgrade that
+    changes it must fail here, not in a fit.
+    """
+    import inspect
+
+    import pymc.sampling.jax as pj
+
+    nc.check_pymc_signature()
+    src = inspect.getsource(pj._sample_numpyro_nuts)
+    positions = [src.index(f'"{field}"') for field in nc._EXTRA_FIELDS]
+    assert positions == sorted(positions)
+
+
+def test_a_changed_pymc_signature_is_refused(monkeypatch):
+    """
+    Given a pymc whose _sample_numpyro_nuts takes other arguments,
+    When a checkpointed block is entered,
+    Then it raises, naming checkpoint_every: 0, and leaves pymc's function
+      in place.
+    """
+    import pymc.sampling.jax as pj
+
+    def changed(model, draws):
+        pass
+
+    monkeypatch.setattr(pj, "_sample_numpyro_nuts", changed)
+    with (
+        pytest.raises(RuntimeError, match="checkpoint_every: 0"),
+        nc.checkpointed_numpyro("unused.pkl", 10, "fp"),
+    ):
+        pass
+    assert pj._sample_numpyro_nuts is changed
+
+
+def test_a_checkpoint_this_run_cannot_resume_is_refused(tmp_path):
+    """
+    Given a NUTS checkpoint beside a numpyro config with no saved whitening
+      (the run that wrote it never got that far, or the file was removed),
+    When the config is run,
+    Then it raises naming the checkpoint, instead of reporting the
+      checkpoint's seed for a fit it does not resume.
+    """
+    import pickle
+
+    from exozippy import run as run_module
+
+    config = {
+        "name": "orphan",
+        "orbit": [{"name": "o"}],
+        "prefix": str(tmp_path / "orphan"),
+        "sampler": {
+            "method": "numpyro",
+            "tune": 10,
+            "draws": 10,
+            "chains": 1,
+            "cores": 1,
+            "seed_polish": 0,
+            "measure_scales": False,
+            "recompute_trace": True,
+        },
+    }
+    user_params = {
+        "orbit.o.logP": {"initval": 1.0},
+        "orbit.o.tc": {"initval": 0.0},
+    }
+    with open(tmp_path / "orphan_nutsckpt.pkl", "wb") as fh:
+        pickle.dump(
+            {"seed": 123, "direct_angles": None, "build_choices": {}}, fh
+        )
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="orphan_nutsckpt.pkl"):
+            run_module.run_fit(config, user_params=user_params)
+    finally:
+        os.chdir(cwd)
