@@ -270,8 +270,9 @@ class RVSpec(Spec):
             # epoch at the seed's: otherwise the epoch follows the data's
             # information-weighted centre, which moves with the simulated
             # data and changes the parameterization from one replicate to
-            # the next (measured: tc became DERIVED from tc_sampled on one
-            # of two pilot replicates).
+            # the next (measured: tc became DERIVED from the sampled
+            # conjunction, then `tc_sampled`, now `orbit.phase`, on one of
+            # two pilot replicates).
             "orbit.b.tc": {
                 "initval": T0,
                 "mu": T0,

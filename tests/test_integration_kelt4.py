@@ -400,8 +400,8 @@ KELT4_PUBLISHED_MSINI_SIGMA = 0.066  # the lower error; we sit below
 #
 # Review 2.14.9 moved the polished value again, 81.9 -> 82.3, with the build
 # value unchanged: this config's TESS-era tc seed is ~1164 periods from its
-# RVs, so the conjunction is now SAMPLED near them (`orbit.tc_sampled`;
-# orbit.md) -- the same model, in a different raw coordinate.  lp here is
+# RVs, so the conjunction is now SAMPLED near them (then `orbit.tc_sampled`,
+# now the same coordinate in periods, `orbit.phase`; orbit.md) -- the same model, in a different raw coordinate.  lp here is
 # the raw-space density, which carries the logit window's Jacobian, and on
 # `tc` at the user's epoch that Jacobian was NOT flat across the posterior
 # (tc's ~1 d width against its +/-1.49 d window); on `tc_sampled` (0.11 d

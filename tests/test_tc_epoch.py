@@ -1,4 +1,5 @@
-"""tc is SAMPLED near the data and REPORTED at two epochs (review 2.14.9).
+"""The conjunction is SAMPLED near the data, as a PHASE, and REPORTED at two
+epochs (review 2.14.9).
 
 JDE 2026-10-07: "sample tc near the data's center and report it at the
 user's epoch.  We also want to report it at the optimal epoch, as EXOFASTv2
@@ -7,17 +8,18 @@ seed is ~1160 periods after its RVs -- is correlated with the period almost
 perfectly (the item measured corr 0.94 and raw stds ~20 on kelt4_rvonly),
 which costs the sampler several times the gradient evaluations.  So:
 
-  * the SAMPLED conjunction is the one nearest the data's INFORMATION-
-    weighted epoch, where tc and P decorrelate (`Orbit._sampling_epochs`,
-    at stage 3, from `epochs_constraining`; JDE 2026-10-08), and an orbit
-    already there keeps exactly the graph it always had;
-  * `tc` stays the conjunction at the USER's epoch, derived from the sampled
-    one, so the period's uncertainty propagates into it;
+  * the sampler moves the conjunction PHASE, measured from the conjunction
+    nearest the data's INFORMATION-weighted epoch, where tc and P
+    decorrelate (`Orbit._sampling_epochs`, at stage 3, from
+    `epochs_constraining`; JDE 2026-10-08); its window is one period of the
+    SAMPLED period (orbit.md, "The sampled conjunction PHASE");
+  * `tc` stays the conjunction at the USER's epoch, derived from the phase,
+    so the period's uncertainty propagates into it;
   * `t0` is reported at the epoch the posterior itself prefers (EXOFASTv2's
     T_0, `Parameter.shift_to_optimal_epoch`);
   * the restart file writes `tc` at the user's epoch, so the next fit means
     the same thing (`restart_as`);
-  * the node-degeneracy fold moves the SAMPLED conjunction.
+  * the node-degeneracy fold moves the sampled phase.
 """
 
 import json
@@ -87,35 +89,32 @@ def test_a_seed_far_from_the_data_is_sampled_near_them():
     """
     Given a tc seed 500 periods after every data epoch,
     When the orbit registers its parameters,
-    Then it samples `tc_sampled`, the conjunction nearest the data's time
-      center, in a one-period window around it, and derives `tc` (at the
-      user's epoch) from it with no bound of its own.
+    Then it samples the phase about the conjunction nearest the data's
+      time center, and derives `tc` (at the user's epoch) from it with no
+      bound of its own.
     """
     t = np.linspace(TC_TRUE - 40.0, TC_TRUE + 40.0, 30)
-    orbit, cm = _registered(
+    orbit, _ = _registered(
         {"orbit.b.period": {"initval": P}, "orbit.b.tc": {"initval": TC_FAR}},
         data={0: t},
     )
 
     assert orbit.tc_epoch.tolist() == [-N_FAR]
     np.testing.assert_allclose(orbit.data_time_center, [t.mean()])
-    entry = orbit.manifest["tc_sampled"]
-    np.testing.assert_allclose(entry["lower"], [TC_TRUE - P / 2])
-    np.testing.assert_allclose(entry["upper"], [TC_TRUE + P / 2])
+    assert orbit.epoch_modes == ["phase"]
+    # The phase is measured from the user's orbit, moved.
+    np.testing.assert_allclose(orbit.tc_ref, [TC_TRUE])
     tc = orbit.manifest["tc"]
-    assert tc["expr_key"] == "from_sampled" and tc["force_node"]
+    assert tc["expr_key"] == "from_phase" and tc["force_node"]
     assert np.isneginf(tc["lower"]).all() and np.isposinf(tc["upper"]).all()
-    # The start of the moved conjunction is the user's orbit, moved.
-    assert cm.hints["orbit.0.tc_sampled"] == pytest.approx(TC_TRUE)
 
 
-def test_a_seed_near_the_data_keeps_the_manifest_it_always_had():
+def test_a_seed_near_the_data_is_its_own_reference():
     """
     Given a tc seed within half a period of the data's time center,
     When the orbit registers its parameters,
-    Then nothing moves: `tc` is sampled in the window it always had and
-      there is no `tc_sampled` -- which is why every shipped example seeded
-      near its data starts bit-identically.
+    Then nothing moves: the phase is measured from the seed itself, and
+      the graph is the same one a far seed gets -- there is no special case.
     """
     t = np.linspace(TC_TRUE - 40.0, TC_TRUE + 40.0, 30)
     orbit, _ = _registered(
@@ -127,12 +126,9 @@ def test_a_seed_near_the_data_keeps_the_manifest_it_always_had():
     )
 
     assert orbit.tc_epoch.tolist() == [0]
-    assert "tc_sampled" not in orbit.manifest
-    assert orbit.manifest["tc"] == {
-        "force_node": True,
-        "lower": pytest.approx([TC_TRUE + 1.0 - P / 2]),
-        "upper": pytest.approx([TC_TRUE + 1.0 + P / 2]),
-    }
+    assert orbit.epoch_modes == ["phase"]
+    np.testing.assert_allclose(orbit.tc_ref, [TC_TRUE + 1.0])
+    assert orbit.manifest["tc"]["expr_key"] == "from_phase"
 
 
 def test_a_seed_inside_the_data_span_is_moved_to_the_information_center():
@@ -155,7 +151,7 @@ def test_a_seed_inside_the_data_span_is_moved_to_the_information_center():
         data={0: t},
     )
     assert orbit.tc_epoch.tolist() == [-13]
-    assert "tc_sampled" in orbit.manifest
+    np.testing.assert_allclose(orbit.tc_ref, [TC_TRUE + 39.0 - 13 * P])
 
 
 def _rv_and_transits():
@@ -284,7 +280,7 @@ def test_a_periastron_seed_is_moved_like_a_conjunction_seed():
     t = np.linspace(TC_TRUE - 40.0, TC_TRUE + 40.0, 30)
     sc, ss = 0.3, 0.4
     tp = TC_FAR - 0.37
-    orbit, cm = _registered(
+    orbit, _ = _registered(
         {
             "orbit.b.period": {"initval": P},
             "orbit.b.tp": {"initval": tp},
@@ -304,7 +300,7 @@ def test_a_periastron_seed_is_moved_like_a_conjunction_seed():
     n = int(np.round((t.mean() - implied) / P))
     assert n != 0
     assert orbit.tc_epoch.tolist() == [n]
-    assert cm.hints["orbit.0.tc_sampled"] == pytest.approx(implied + n * P)
+    np.testing.assert_allclose(orbit.tc_ref, [implied + n * P])
 
 
 def test_an_orbit_no_data_times_is_not_moved():
@@ -318,7 +314,7 @@ def test_an_orbit_no_data_times_is_not_moved():
     )
     assert orbit.tc_epoch.tolist() == [0]
     assert np.isnan(orbit.data_time_center).all()
-    assert "tc_sampled" not in orbit.manifest
+    np.testing.assert_allclose(orbit.tc_ref, [TC_FAR])
 
 
 @pytest.mark.parametrize(
@@ -334,9 +330,9 @@ def test_a_user_pin_or_bound_on_tc_keeps_the_user_epoch(extra):
     """
     Given a user who pinned or bounded `tc` itself,
     When the orbit registers its parameters,
-    Then it is sampled at the user's epoch: a pin on a derived element is
-      dropped and a bound on one becomes a soft barrier, so moving the
-      sampled epoch would silently change what the user wrote.
+    Then `tc` itself is sampled, at the user's epoch: a pin on a derived
+      element is dropped and a bound on one becomes a soft barrier, so
+      sampling the phase would silently change what the user wrote.
     """
     t = np.linspace(TC_TRUE - 40.0, TC_TRUE + 40.0, 30)
     # The index spelling: a System standardizes every element name to it
@@ -349,34 +345,36 @@ def test_a_user_pin_or_bound_on_tc_keeps_the_user_epoch(extra):
         data={0: t},
     )
     assert orbit.tc_epoch.tolist() == [0]
-    assert "tc_sampled" not in orbit.manifest
+    assert orbit.epoch_modes == ["user"]
+    assert "phase" not in orbit.manifest
 
 
 def test_the_choice_is_per_orbit():
     """
-    Given two orbits, one seeded far from its data and one near,
+    Given two orbits, one whose tc the user pinned and one seeded far from
+      its data,
     When they register their parameters,
-    Then only the far one moves: `tc` is derived on that element alone and
-      `tc_sampled` is a parameter of that element alone.
+    Then only the second samples the phase: `tc` is derived on that element
+      alone and the phase is a parameter of that element alone.
     """
     t = np.linspace(TC_TRUE - 40.0, TC_TRUE + 40.0, 30)
+    # Index spelling for the pin, as in the test above.
     orbit, _ = _registered(
         {
-            "orbit.near.period": {"initval": P},
-            "orbit.near.tc": {"initval": TC_TRUE},
+            "orbit.0.period": {"initval": P},
+            "orbit.0.tc": {"initval": TC_TRUE, "sigma": 0},
             "orbit.far.period": {"initval": P},
             "orbit.far.tc": {"initval": TC_FAR},
         },
-        names=("near", "far"),
+        names=("pinned", "far"),
         data={0: t, 1: t},
     )
+    assert orbit.epoch_modes == ["user", "phase"]
     assert orbit.tc_epoch.tolist() == [0, -N_FAR]
     tc = orbit.manifest["tc"]
+    np.testing.assert_array_equal(tc["expr_key"]["from_phase"], [False, True])
     np.testing.assert_array_equal(
-        tc["expr_key"]["from_sampled"], [False, True]
-    )
-    np.testing.assert_array_equal(
-        orbit.manifest["tc_sampled"]["mask"], [False, True]
+        orbit.manifest["phase"]["mask"], [False, True]
     )
 
 
@@ -455,18 +453,56 @@ def test_the_build_start_is_the_orbit_the_user_seeded(far_seed):
     Given a tc seed 500 periods from the data,
     When the model is built,
     Then `tc` -- derived, at the user's epoch -- starts at the seed, and the
-      sampled `tc_sampled` at the same conjunction 500 periods earlier: the
+      sampled phase at zero (the same conjunction 500 periods earlier): the
       same physical orbit, so the start logp is the one the user's seed
-      always gave (measured on the shipped kelt4_rvonly: -601.0870105 vs
-      -601.0870104 before, the rounding of `tc_sampled - N P`).
+      always gave.
     """
     system, model, _, _ = far_seed
     assert system.orbit.tc_epoch.tolist() == [-N_FAR]
-    v = _start_values(system, model, ("tc", "tc_sampled", "t0"))
+    v = _start_values(system, model, ("tc", "phase", "t0"))
     np.testing.assert_allclose(v["tc"], [TC_FAR], rtol=0, atol=1e-7)
-    np.testing.assert_allclose(v["tc_sampled"], [TC_TRUE], rtol=0, atol=1e-7)
+    np.testing.assert_allclose(v["phase"], [0.0], rtol=0, atol=1e-9)
     # t0's NODE is the sampled epoch; its report moves after sampling.
     np.testing.assert_allclose(v["t0"], [TC_TRUE], rtol=0, atol=1e-7)
+
+
+def test_the_phase_window_is_one_period_of_the_sampled_period(far_seed):
+    """
+    Given the model built from a seed of period P,
+    When the period is moved to 10 P,
+    Then the phase's window [-1/2, 1/2) still spans exactly one period of
+      the period being sampled: tc runs over 10 P, not the P a window fixed
+      at the seed would allow.  A fixed window excluded most conjunction
+      times of every period longer than the seed's, which pulled a poorly
+      measured period short (examples/kelt4's B-C orbit).
+    """
+    import pytensor
+
+    system, model, _, _ = far_seed
+    orbit = system.orbit
+    start = system.get_raw_start(model)
+    fn = pytensor.function(
+        model.value_vars,
+        model.replace_rvs_by_values([orbit.tc.value, orbit.period.value]),
+        on_unused_input="ignore",
+    )
+
+    def tc_at(phase, logP):
+        point = dict(start)
+        point["orbit.phase_raw"] = np.atleast_1d(
+            orbit.phase.element_raw_from_phys(0, phase)
+        )
+        point["orbit.logP_raw"] = np.atleast_1d(
+            orbit.logP.element_raw_from_phys(0, logP)
+        )
+        tc, period = fn(*[point[v.name] for v in model.value_vars])
+        return float(np.ravel(tc)[0]), float(np.ravel(period)[0])
+
+    edge = 0.5 - 1e-6
+    lo, period = tc_at(-edge, np.log10(10 * P))
+    hi, _ = tc_at(edge, np.log10(10 * P))
+    assert period == pytest.approx(10 * P, rel=1e-9)
+    assert hi - lo == pytest.approx(2 * edge * 10 * P, rel=1e-9)
 
 
 def test_the_shifted_model_starts_where_a_near_seed_does(far_seed, tmp_path):
@@ -492,8 +528,8 @@ def test_the_fold_moves_the_sampled_conjunction(tmp_path):
     Given an astrometry-only (node-degenerate) orbit seeded 10 periods from
       its data, and a posterior with one draw in each node label,
     When the fold runs,
-    Then it rewrites `tc_sampled` -- the coordinate the sampler moved --
-      and both draws land on the same label inside its window.
+    Then it rewrites the phase -- the coordinate the sampler moved -- and
+      both draws land on the same label inside its window.
     """
     # tests/test_node_degeneracy.py's degenerate system, seeded 10 periods
     # before its data.
@@ -545,7 +581,7 @@ def test_the_fold_moves_the_sampled_conjunction(tmp_path):
         "ybigomega",
         "secosw",
         "sesinw",
-        "tc_sampled",
+        "phase",
         "logP",
     )
 
@@ -558,18 +594,18 @@ def test_the_fold_moves_the_sampled_conjunction(tmp_path):
     }
     ecc = phys["secosw"] ** 2 + phys["sesinw"] ** 2
     omega = np.arctan2(phys["sesinw"], phys["secosw"])
+    # In periods: the phase's shift.
     delta = (
         physics.mean_anomaly_at_conjunction(ecc, omega + np.pi)
         - physics.mean_anomaly_at_conjunction(ecc, omega)
-    ) * (10.0 ** phys["logP"] / (2.0 * np.pi))
-    tf = orbit.tc_sampled._raw_transform
+    ) / (2.0 * np.pi)
+    tf = orbit.phase._raw_transform
     lo, up = float(tf["lowers"][0]), float(tf["uppers"][0])
+    assert (lo, up) == (-0.5, 0.5)
     partner = dict(phys)
     for n in names[:4]:
         partner[n] = -phys[n]
-    partner["tc_sampled"] = lo + np.mod(
-        phys["tc_sampled"] + delta - lo, up - lo
-    )
+    partner["phase"] = lo + np.mod(phys["phase"] + delta - lo, up - lo)
 
     posterior = xr.Dataset(
         {
@@ -596,10 +632,10 @@ def test_the_fold_moves_the_sampled_conjunction(tmp_path):
     for n in names:
         got = posterior[f"orbit.{n}_raw"].values[0, :, 0]
         np.testing.assert_allclose(got[0], got[1], atol=1e-7)
-    tc_s = orbit.tc_sampled.element_phys_from_raw(
-        0, posterior["orbit.tc_sampled_raw"].values[0, :, 0]
+    ph = orbit.phase.element_phys_from_raw(
+        0, posterior["orbit.phase_raw"].values[0, :, 0]
     )
-    assert np.all((tc_s > lo) & (tc_s < up))
+    assert np.all((ph > lo) & (ph < up))
 
 
 # ---------------------------------------------------------------------------
@@ -708,18 +744,19 @@ def _one_draw_trace(system, model, path):
 
 def test_the_restart_file_writes_tc_at_the_users_epoch(far_seed):
     """
-    Given a finished fit that sampled `tc_sampled` near the data,
+    Given a finished fit that sampled the phase about a conjunction near
+      the data,
     When mkparam writes the restart file,
-    Then it carries `tc` at the USER's epoch and no `tc_sampled`, and the
-      next fit built from it chooses the same sampled epoch and starts at
-      the same sampled conjunction -- the file means what it meant.
+    Then it carries `tc` at the USER's epoch and no phase, and the next fit
+      built from it chooses the same reference epoch and starts at the same
+      conjunction -- the file means what it meant.
     """
     from exozippy.mkparam import write_param_file
 
     system, model, config, d = far_seed
     assert json.loads(
         trace_meta.structural_metadata(system)[trace_meta.RESTART_AS_ATTR]
-    ) == {"orbit.tc_sampled": "orbit.tc"}
+    ) == {"orbit.phase": "orbit.tc"}
 
     trace = _one_draw_trace(system, model, d / "fit_trace.nc")
 
@@ -731,26 +768,27 @@ def test_the_restart_file_writes_tc_at_the_users_epoch(far_seed):
     )
     written = yaml.safe_load(open(out))
 
-    assert "orbit.b.tc_sampled" not in written
+    assert "orbit.b.phase" not in written
     assert written["orbit.b.tc"]["initval"] == pytest.approx(TC_FAR, abs=1e-6)
 
     again = System(dict(config), written)
     again.prepare()
     again_model = again.build_model()
     assert again.orbit.tc_epoch.tolist() == [-N_FAR]
-    v = _start_values(again, again_model, ("tc", "tc_sampled"))
-    # tc reproduces exactly what was written; tc_sampled to the 8-decimal
-    # rounding mkparam applies to logP, times 500 periods.
+    v = _start_values(again, again_model, ("tc", "t0"))
+    # tc reproduces exactly what was written; the conjunction near the data
+    # (t0's node) to the 8-decimal rounding mkparam applies to logP, times
+    # 500 periods.
     np.testing.assert_allclose(
         v["tc"], [written["orbit.b.tc"]["initval"]], rtol=0, atol=1e-7
     )
-    np.testing.assert_allclose(v["tc_sampled"], [TC_TRUE], rtol=0, atol=1e-4)
+    np.testing.assert_allclose(v["t0"], [TC_TRUE], rtol=0, atol=1e-4)
 
 
 def test_a_trace_without_the_sampled_coordinate_is_refused(far_seed):
     """
     Given a trace that sampled `orbit.tc` (older code) for a model that now
-      samples `orbit.tc_sampled`,
+      samples `orbit.phase`,
     When it is reused,
     Then the reuse raises, naming the missing variable and the remedy,
       rather than decoding the model's raws from nothing.
@@ -759,5 +797,5 @@ def test_a_trace_without_the_sampled_coordinate_is_refused(far_seed):
     idata = SimpleNamespace(
         posterior=xr.Dataset({"orbit.tc_raw": ("x", np.zeros(1))})
     )
-    with pytest.raises(trace_meta.StaleTraceError, match="tc_sampled_raw"):
+    with pytest.raises(trace_meta.StaleTraceError, match="phase_raw"):
         trace_meta.check_trace_coordinates(idata, model, "old_trace.nc")

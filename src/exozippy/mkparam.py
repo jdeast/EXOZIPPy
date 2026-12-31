@@ -1026,10 +1026,10 @@ def write_param_file(
 
     # A sampled parameter whose start a restart file writes under a DERIVED
     # sibling's name (defaults.yaml `restart_as:`).  The one case is
-    # orbit.tc_sampled, the conjunction sampled near the data when the
-    # user's epoch is far from it: the file gets `tc` at the user's epoch --
-    # what the user wrote -- so the next fit re-reads the same epoch,
-    # chooses the same sampled one, and reports the same `tc` (run.md).  The
+    # orbit.phase, the conjunction phase every orbit samples: the file gets
+    # `tc` at the user's epoch -- what the user wrote -- so the next fit
+    # re-reads the same epoch, chooses the same reference one, and reports
+    # the same `tc` (run.md).  The
     # elements written are still the SAMPLED ones of the aliased variable.
     aliases = restart_aliases(idata)
 

@@ -1461,7 +1461,8 @@ _KELT4_DIR = Path(__file__).parent.parent / "examples" / "kelt4"
 # +/-0.023 raw = +/-5e-4 in cosi, and 2e-3 absolute sits above even that.
 #
 # Re-measured 2026-10-07 after review 2.14.9 moved this config's sampled
-# conjunction ~1164 periods to its RVs (`orbit.tc_sampled`; orbit.md):
+# conjunction ~1164 periods to its RVs (then `orbit.tc_sampled`, now the
+# same coordinate in periods, `orbit.phase`; orbit.md):
 # 16 seeds, lp full width 5.2e-6 nats, cosi 7.2e-4 absolute, 167-297
 # iterations.  The lp stopping set is wider in the new coordinates (the
 # |grad| < 1e-4 criterion is in raw units, and the raw axes changed), so

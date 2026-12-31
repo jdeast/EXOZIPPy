@@ -242,10 +242,10 @@ def _antipodal_point(system, point):
     """
     orbit = system.orbit
     out = {k: np.array(v) for k, v in point.items()}
-    # The SAMPLED conjunction (orbit.md, "tc is SAMPLED near the data"):
-    # `tc` here, whose seed lies inside its data's span, and `tc_sampled`
-    # on an orbit seeded outside it (tests/test_tc_epoch.py).
-    tc_param = getattr(orbit, orbit._sampled_tc_name(0))
+    # The SAMPLED epoch coordinate (orbit.md, "The sampled conjunction
+    # PHASE"): the phase, or `tc` where the user bounded it.
+    tc_name = orbit._sampled_tc_name(0)
+    tc_param = getattr(orbit, tc_name)
     phys = {
         name: getattr(orbit, name).element_phys_from_raw(
             0, _element_raw(getattr(orbit, name), point, 0)
@@ -265,13 +265,11 @@ def _antipodal_point(system, point):
     omega = np.arctan2(phys["sesinw"], phys["secosw"])
     period = 10.0 ** phys["logP"]
     delta = (
-        (
-            physics.mean_anomaly_at_conjunction(ecc, omega + np.pi)
-            - physics.mean_anomaly_at_conjunction(ecc, omega)
-        )
-        * period
-        / (2.0 * np.pi)
-    )
+        physics.mean_anomaly_at_conjunction(ecc, omega + np.pi)
+        - physics.mean_anomaly_at_conjunction(ecc, omega)
+    ) / (2.0 * np.pi)
+    if tc_name != "phase":
+        delta = delta * period
     tf = tc_param._raw_transform
     lo, up = float(tf["lowers"][0]), float(tf["uppers"][0])
     tc_new = lo + np.mod(phys["tc"] + delta - lo, up - lo)

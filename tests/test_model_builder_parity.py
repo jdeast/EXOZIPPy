@@ -416,7 +416,7 @@ def _kelt17_split(tmp_path, n_rm=40, dense=False, tc_epoch=None):
     different time center, so left alone it samples a conjunction a few
     periods from the main system's -- and one parameter vector would then
     name two different conjunctions, equal only to the rounding of
-    ``tc_sampled - N P``.  The sibling exists to evaluate THIS system's
+    ``tc_ref + (phase - N) P``.  The sibling exists to evaluate THIS system's
     point, so it takes this system's epochs."""
     exdir = os.path.join(_EXAMPLES, "kelt17")
     if not os.path.exists(os.path.join(exdir, "kelt17.yaml")):

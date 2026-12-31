@@ -202,7 +202,7 @@ def test_rv_only_orbit_has_no_tt(monkeypatch, tmp_path):
     system = _hat3(monkeypatch, tmp_path, drop_transits=True)
     orbit = system.active_components["orbit"]
     assert orbit.fittt == [False]
-    assert orbit.epoch_modes[0] in ("user", "shifted")
+    assert orbit.epoch_modes[0] == "phase"
     assert "tt" not in orbit.manifest
 
 
@@ -247,11 +247,34 @@ def _pin_tc(tmp_path):
     return edit
 
 
-def test_pinned_tc_keeps_tc_sampled(monkeypatch, tmp_path):
+def test_pinned_tc_samples_tc_directly(monkeypatch, tmp_path):
     system = _hat3(monkeypatch, edit=_pin_tc(tmp_path))
     orbit = system.active_components["orbit"]
     assert orbit.fittt == [False]
-    assert orbit.epoch_modes[0].endswith("_tc")
+    assert orbit.epoch_modes == ["user_tc"]
+    assert "phase" not in orbit.manifest
+
+
+def test_a_bounded_tt_samples_tt_directly(monkeypatch, tmp_path):
+    """A bound on `tt` is a statement about a SAMPLED coordinate, so a
+    `fittt` orbit whose user bounded `tt` samples it, at their epoch, with
+    their box, and derives `tc` from it."""
+    import yaml
+
+    def edit(config):
+        params = yaml.safe_load((HAT3 / config["parameter_file"]).read_text())
+        tc = float(params["orbit.b.tc"]["initval"])
+        params["orbit.b.tt"] = {"lower": tc - 0.1, "upper": tc + 0.1}
+        path = tmp_path / "bounded_tt.params.yaml"
+        path.write_text(yaml.safe_dump(params))
+        config["parameter_file"] = str(path)
+
+    system = _hat3(monkeypatch, edit=edit)
+    orbit = system.active_components["orbit"]
+    assert orbit.fittt == [True]
+    assert orbit.epoch_modes == ["user_tt"]
+    assert orbit.tc_epoch.tolist() == [0]
+    assert "phase" not in orbit.manifest
 
 
 def test_pinned_tc_with_explicit_fittt_raises(monkeypatch, tmp_path):
@@ -280,18 +303,17 @@ def _start(system, names):
 
 def test_tt_sits_the_offset_from_the_derived_tc(monkeypatch):
     """At the start, and at any point, the derived conjunction sits exactly
-    T_T - T_C before the sampled transit time.  (hat3's seed is ~1760
-    periods from its TESS data, so this is the shifted-epoch path:
-    tt_sampled sampled, tc_sampled and tc derived.)"""
+    T_T - T_C before the transit time the phase places.  (hat3's seed is
+    ~1760 periods from its TESS data, so the phase is measured from a
+    reference epoch that far away, and tt and tc are both derived.)"""
     system = _hat3(monkeypatch)
-    assert system.active_components["orbit"].epoch_modes == ["shifted_tt"]
-    tc, tt, tcs, tts, ecc, omega, cosi, period = _start(
+    assert system.active_components["orbit"].epoch_modes == ["phase_tt"]
+    assert system.active_components["orbit"].tc_epoch[0] != 0
+    tc, tt, ecc, omega, cosi, period = _start(
         system,
         [
             "orbit.tc",
             "orbit.tt",
-            "orbit.tc_sampled",
-            "orbit.tt_sampled",
             "orbit.ecc",
             "orbit.omega",
             "orbit.cosi",
@@ -299,7 +321,6 @@ def test_tt_sits_the_offset_from_the_derived_tc(monkeypatch):
         ],
     )
     expected = physics.tt_minus_tc(ecc, omega, cosi, period, xp=np)
-    assert tts - tcs == pytest.approx(expected, abs=1e-9)
     assert tt - tc == pytest.approx(expected, abs=1e-9)
     # ... and the start is the params file's seed: the tc seed survives
     # being re-expressed as a sampled tt.

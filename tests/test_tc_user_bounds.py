@@ -7,6 +7,10 @@ transform on T0 +/- P/2 and the user's box applied nowhere.  The window is a
 modelling default (the likelihood is finite a period away), so it is now an
 option WITH A GAP (config.md): the elements the user bounded keep the user's
 bound, tighter or looser, field by field; the rest keep the window exactly.
+
+A bound is also what makes the orbit sample `tc` at all: an orbit whose `tc`
+nobody bounded, pinned or linked samples the conjunction PHASE instead
+(orbit.md, "The sampled conjunction PHASE"), and `tc` is derived.
 """
 
 import numpy as np
@@ -86,23 +90,36 @@ def test_a_one_sided_user_bound_keeps_the_window_on_the_other_side(rv_file):
     assert (lo, hi) == (TC - 2.0, TC + P / 2.0)
 
 
-def test_with_no_user_bound_the_window_is_unchanged(rv_file):
+def test_with_no_user_bound_the_orbit_samples_the_phase(rv_file):
     """
     Given no user bound on tc,
     When the model is built,
-    Then the support is exactly T0 +/- P/2, the window it always had.
+    Then the orbit samples its conjunction phase on [-1/2, 1/2) and tc is
+      derived, with no window of its own.
     """
-    lo, hi = _tc_support(rv_file, _params())
-    assert (lo, hi) == (TC - P / 2.0, TC + P / 2.0)
+    config = {
+        "star": [{"name": "A", "mist": False}],
+        "planet": [{"name": "b"}],
+        "orbit": [{"name": "b"}],
+        "rvinstrument": [{"name": "inst", "file": rv_file}],
+    }
+    system = System(config, _params())
+    system.prepare()
+    system.build_model()
+    assert system.orbit.epoch_modes == ["phase"]
+    tf = system.orbit.phase._raw_transform
+    assert (float(tf["lowers"][0]), float(tf["uppers"][0])) == (-0.5, 0.5)
+    assert not system.orbit.tc.element_is_sampled(0)
 
 
 def test_the_manifest_gaps_only_the_elements_the_user_bounded():
     """
     Given two orbits, one bounded by the user (instance-name spelling),
     When the orbit registers its parameters,
-    Then the manifest window is NaN ("keep the resolved value") on that
-      element only, and the other element's window is the bit-identical
-      `tc_init +/- P/2` it always was.
+    Then the bounded one samples tc, with the manifest window NaN ("keep the
+      resolved value") on the field the user bounded and `tc_init - P/2` on
+      the other; the unbounded one samples the phase, and its derived tc
+      has no window (-inf/+inf, no barrier).
     """
     cm = ConfigManager(
         {
@@ -110,14 +127,16 @@ def test_the_manifest_gaps_only_the_elements_the_user_bounded():
             "orbit.c.period": {"initval": 2 * P},
             "orbit.b.tc": {"initval": TC, "upper": TC + 0.1},
             "orbit.c.tc": {"initval": TC + 1.0},
-        }
+        },
+        system_config={"orbit": [{"name": "b"}, {"name": "c"}]},
     )
     orbit = Orbit([{"name": "b"}, {"name": "c"}], cm)
     orbit.register_parameters(system=None)
+    assert orbit.epoch_modes == ["user", "phase"]
     entry = orbit.manifest["tc"]
-    np.testing.assert_array_equal(entry["lower"], [TC - P / 2, TC + 1.0 - P])
+    np.testing.assert_array_equal(entry["lower"], [TC - P / 2, -np.inf])
     assert np.isnan(entry["upper"][0])
-    assert entry["upper"][1] == TC + 1.0 + P
+    assert entry["upper"][1] == np.inf
 
 
 # ---------------------------------------------------------------------------

@@ -58,7 +58,7 @@
   "orbit.sesinw_raw": [
    0.0
   ],
-  "orbit.tc_raw": [
+  "orbit.phase_raw": [
    0.0
   ],
   "orbit.xbigomega_raw": [
@@ -126,7 +126,7 @@
   "POT:logit_uniform_prior.orbit.logP": -1.595167492716893,
   "POT:logit_uniform_prior.orbit.secosw": -1.615773075769958,
   "POT:logit_uniform_prior.orbit.sesinw": -1.4481143916299217,
-  "POT:logit_uniform_prior.orbit.tc": -1.3862943611198906,
+  "POT:logit_uniform_prior.orbit.phase": -1.3862943611198906,
   "POT:logit_uniform_prior.orbit.xbigomega": -1.386375747776938,
   "POT:logit_uniform_prior.orbit.ybigomega": -1.3863129779479393,
   "POT:logit_uniform_prior.rvinstrument.gamma": -2.772588759240864,
@@ -181,7 +181,7 @@
   "RV:orbit.logP_raw": -0.9189385332046727,
   "RV:orbit.secosw_raw": -0.9189385332046727,
   "RV:orbit.sesinw_raw": -0.9189385332046727,
-  "RV:orbit.tc_raw": -0.9189385332046727,
+  "RV:orbit.phase_raw": -0.9189385332046727,
   "RV:orbit.xbigomega_raw": -0.9189385332046727,
   "RV:orbit.ybigomega_raw": -0.9189385332046727,
   "RV:rvinstrument.gamma_raw": -1.8378770664093453,

@@ -1241,7 +1241,7 @@ class Parameter:
     # the tests; the reported posterior already carries the shift.
     optimal_epoch_shift: Any = field(default=None, init=False)
     # The DERIVED sibling a restart file writes this SAMPLED parameter's
-    # start value as (mkparam; `orbit.tc_sampled` -> `tc`).  Declared in
+    # start value as (mkparam; `orbit.phase` -> `tc`).  Declared in
     # defaults.yaml, never by a user.  See run.md.
     restart_as: Optional[str] = None
     # One of the (x, y) latents an angle is sampled through (defaults.yaml

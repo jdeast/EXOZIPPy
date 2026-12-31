@@ -2677,7 +2677,7 @@ class ConfigManager:
             # (mkparam) writes this SAMPLED parameter's start value as the
             # named derived sibling instead, because the sibling is what a
             # user writes and what the next fit must re-read to mean the same
-            # thing (orbit.tc_sampled -> tc).  See run.md.
+            # thing (orbit.phase -> tc).  See run.md.
             "restart_as": base.get("restart_as"),
             # Component-declared, defaults.yaml only: this parameter is one
             # of the (x, y) pair an angle names in its `direction_latents:`
