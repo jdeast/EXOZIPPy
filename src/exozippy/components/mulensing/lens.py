@@ -376,6 +376,7 @@ class Lens(Component):
             {
                 "key": "orbit",
                 "kind": "option",
+                "refers_to": ["orbit"],
                 "accepts": None,
                 "required": False,
                 "doc": (

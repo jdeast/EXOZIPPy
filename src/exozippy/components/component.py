@@ -496,6 +496,10 @@ class Component(ABC):
         Returns a JSON-serializable list of dicts, each with keys:
           key      : the YAML key name
           kind     : "datafile" | "ref" | "option"
+          refers_to: on an "option" whose value also names instances (a
+                     boolean or a list of star names), the component
+                     yaml_keys those are; the GUI's rename and delete
+                     rewrite them as they do a "ref"
           accepts  : for "ref", the list of component yaml_keys it may point
                      at; for "datafile", a glob pattern (string); for
                      "option", a list of allowed values or None (free-form)

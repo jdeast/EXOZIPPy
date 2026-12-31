@@ -1305,6 +1305,7 @@ class AstrometryInstrument(Instrument):
             {
                 "key": "psf_stars",
                 "kind": "option",
+                "refers_to": ["star"],
                 "accepts": None,
                 "required": False,
                 "doc": (

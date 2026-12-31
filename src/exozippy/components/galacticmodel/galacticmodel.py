@@ -526,6 +526,7 @@ class GalacticModel(Component):
             {
                 "key": "anchor_idx",
                 "kind": "option",
+                "refers_to": ["star"],
                 "accepts": None,
                 "required": False,
                 "doc": (
