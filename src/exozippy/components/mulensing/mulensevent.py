@@ -41,6 +41,7 @@ from exozippy.config import (
     PRECEDENCE_MULENS_LENS_PM,
     PRECEDENCE_MULENS_SOURCE,
     user_entry,
+    user_start_value,
 )
 from exozippy.constants import DAYS_PER_YEAR
 from exozippy.corner_utils import (
@@ -381,12 +382,7 @@ class MulensEvent(Component):
         at stage 1 (the peak finder's seeds arrive after this snapshot)."""
         if "t0_par" in event_config:
             return float(event_config["t0_par"])
-        entry = user_entry(config_manager.user_params, "source.0.t_0")
-        val = None if entry is None else entry.get("initval")
-        # List-valued initval (P4 multi-seed sampling): t0_par is just a
-        # numeric reference epoch, not a per-seed value, so use seed 0.
-        if isinstance(val, (list, tuple)):
-            val = val[0]
+        val = user_start_value(config_manager.user_params, "source.0.t_0")
         return float(val) if val is not None else 2450000.0
 
     @property

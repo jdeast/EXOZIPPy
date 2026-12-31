@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
@@ -11,6 +13,8 @@ from exozippy.components.relations import (
 )
 
 from ..star.physics import calc_absmag
+
+logger = logging.getLogger(__name__)
 
 # A_Ks / A_V of the tables' extinction law at 2.159 micron
 # (components/sed/extinction.py, a_lambda_over_av_table: CCM89 + O'Donnell
@@ -281,7 +285,15 @@ class Mann(StellarRelation, Component):
         # A_Ks ~ 0.24) -- comparable to several times the relations' own
         # scatter.  The ratio matches the SED's own extinction law, so what
         # is added by the BC grid is exactly what is removed here.
-        a_ks = KS_AV_RATIO * star.av.value[smap]
+        a_ks = 0.0
+        if "av" in star.manifest:
+            a_ks = KS_AV_RATIO * star.av.value[smap]
+        else:
+            logger.warning(
+                f"[{self.prefix}] the fit has no extinction (no sed: block "
+                f"and no star.av entry), so the observed Ks is used as "
+                f"unextincted.  Give star.<name>.av a prior to deredden it."
+            )
         absks = calc_absmag(appks, distance) - a_ks
         pm.Deterministic(f"{self.prefix}.absks", absks)
 

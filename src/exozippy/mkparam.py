@@ -25,6 +25,7 @@ from pathlib import Path
 import arviz as az
 import numpy as np
 import yaml
+from astropy import units as u
 
 from exozippy.config import validate_sigma_has_center
 from exozippy.outputs.modes import (
@@ -139,6 +140,16 @@ def _promoted_prior_center(initval):
     return initval
 
 
+def _start_value(value):
+    """A seed value as written to the restart file: 15 significant digits.
+
+    Significant, not decimal: 8 decimals (1 ms) are right for a BJD but
+    erase a photometric jitter variance of 1e-9, or round it outside its
+    bounds, so the next fit refuses to start.
+    """
+    return float(f"{float(value):.15g}")
+
+
 def _apply_existing_constraints(entry, existing_entry):
     """Layer an existing params entry's constraint fields onto a fresh entry.
 
@@ -176,6 +187,9 @@ def _apply_existing_constraints(entry, existing_entry):
     # catalog, or "email from XX 9/9/2026"), so it travels with them: a
     # restart file that kept the prior and dropped its source would leave
     # the next fit's table unable to say where the prior came from.
+    # `unit` is what every number above is IN, and the trace's draws too:
+    # without it `star.A.distance: {mu: 0.5, sigma: 0.01, unit: kpc}` restarts
+    # as a prior of 0.5 +/- 0.01 pc.
     for constraint_key in (
         "mu",
         "sigma",
@@ -183,6 +197,7 @@ def _apply_existing_constraints(entry, existing_entry):
         "upper",
         "bound_scale",
         "citation",
+        "unit",
     ):
         if constraint_key in existing_entry:
             entry[constraint_key] = existing_entry[constraint_key]
@@ -1061,7 +1076,7 @@ def write_param_file(
                 i < len(writable) and writable[i]
             ):
                 continue
-            mv_list = [float(np.round(seed_vals[k, i], 8)) for k in range(K)]
+            mv_list = [_start_value(seed_vals[k, i]) for k in range(K)]
             mv = mv_list[0]
             key_param = param
             key_idx = i
@@ -1159,10 +1174,21 @@ def write_param_file(
             xv, yv = output[x_key]["initval"], output[y_key]["initval"]
             # initval may be a scalar (single-seed) or a length-K list
             # (multi-seed): convert every seed's (x, y) to its own angle.
+            comp_key, idx, name = key_context.get(
+                x_key, (pair_prefix.split(".", 1)[0], 0, None)
+            )
+            existing_key, existing_entry = _find_existing(
+                existing_params, comp_key, idx, name, angle_name
+            )
+            # The angle is written in the unit its entry declares.
+            angle_unit = "deg"
+            if isinstance(existing_entry, dict):
+                angle_unit = existing_entry.get("unit") or angle_unit
+            per_rad = u.rad.to(u.Unit(angle_unit))
             xv_list = xv if isinstance(xv, list) else [xv]
             yv_list = yv if isinstance(yv, list) else [yv]
             angles = [
-                float(np.round(np.degrees(np.arctan2(y, x)), 8))
+                _start_value(np.arctan2(y, x) * per_rad)
                 for x, y in zip(xv_list, yv_list)
             ]
             del output[x_key]
@@ -1176,12 +1202,6 @@ def write_param_file(
             # survives, while the initval comes from the trace MAP.  Without
             # this the pass-through loop below would overwrite the fresh MAP
             # angle with the stale entry, breaking the restart contract.
-            comp_key, idx, name = key_context.get(
-                x_key, (pair_prefix.split(".", 1)[0], 0, None)
-            )
-            existing_key, existing_entry = _find_existing(
-                existing_params, comp_key, idx, name, angle_name
-            )
             if existing_key:
                 consumed_existing.add(existing_key)
             output[f"{pair_prefix}.{angle_name}"] = (

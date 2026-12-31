@@ -457,3 +457,13 @@ def test_a_catalog_with_no_isolated_stars_is_rejected_not_used_raw(
     out = gr.getroman(RA, DEC)
     assert out["rows"] == {}
     assert out["matches"][0].rejected.startswith("no aperture correction")
+
+
+def test_separations_cross_ra_zero():
+    """
+    Given a star at RA 359.99999 deg and a catalog source at 0.00001 deg,
+    When their separation is computed,
+    Then it is 0.072 arcsec, not a full turn.
+    """
+    sep = gr._sep_arcsec(359.99999, 0.0, np.array([1e-5]), 0.0)
+    assert sep[0] == pytest.approx(0.072, rel=1e-4)

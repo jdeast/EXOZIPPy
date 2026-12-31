@@ -470,6 +470,11 @@ def build_mode_reports(
         )
         logger.debug("Near-bound posterior check traceback", exc_info=True)
 
+    # The components' own posterior checks (Component.posterior_warnings):
+    # a model sized at build time for a region the posterior then left.
+    # Kept for run.py's results header, like the near-bound hits above.
+    system._posterior_warnings = system.posterior_warnings()
+
     # The ledger's rejected-seed rows are mode-keyed ('rejected-seed<k>'),
     # so the CSV must carry the mode columns even when the surviving
     # posterior is unimodal -- otherwise a 4-column header would sit over a

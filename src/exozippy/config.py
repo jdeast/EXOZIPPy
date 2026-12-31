@@ -576,6 +576,25 @@ def user_entry(user_params, key):
     return require_entry(key, user_params.get(key))
 
 
+def user_start_value(user_params, key):
+    """The start `key`'s user entry states, in the USER's unit, or None.
+
+    ``initval``, else the prior center ``mu`` -- the rule ``resolve()`` and
+    ``finalize_user_params`` start the parameter by.  A per-seed list gives
+    its seed-0 element.
+    """
+    entry = user_entry(user_params, key)
+    if entry is None:
+        return None
+    for field in ("initval", "mu"):
+        val = entry.get(field)
+        if isinstance(val, (list, tuple)):
+            val = val[0] if val else None
+        if val is not None:
+            return val
+    return None
+
+
 def require_entry(key, entry):
     """``entry`` itself if it is a field dict or None; TypeError otherwise.
 
@@ -668,7 +687,7 @@ def validate_sigma_has_center(user_params, links=None, source=None):
 # defaults.yaml-only declaration that a parameter's prior is STRUCTURAL --
 # part of the parameterization, not a statement a user may replace (review
 # 2.2.21, JDE 2026-09-30).  `structural_prior: true` closes these fields to
-# the params file.  The N(0, 1) on a direction latent (orbit xomega/yomega and
+# the params file.  The N(0, 1) on a direction latent (orbit xvcvephi/yvcvephi and
 # xbigomega/ybigomega, lens xalpha/yalpha) is what makes the angle
 # arctan2(y, x) uniform; on mann's non-centered ks_offset it IS the
 # Ks-uncertainty prior.  Re-centering or re-widening it changes the meaning of
@@ -2660,6 +2679,16 @@ class ConfigManager:
             # user writes and what the next fit must re-read to mean the same
             # thing (orbit.tc_sampled -> tc).  See run.md.
             "restart_as": base.get("restart_as"),
+            # Component-declared, defaults.yaml only: this parameter is one
+            # of the (x, y) pair an angle names in its `direction_latents:`
+            # block, so the whitening gives it its N(0, 1) prior's width
+            # instead of a probed one (whitening.md).  Derived from the
+            # angle's declaration, so the pair is spelled in one place.
+            "direction_latent": any(
+                param_name in spec["direction_latents"]["pair"]
+                for spec in comp_defaults.values()
+                if isinstance(spec, dict) and "direction_latents" in spec
+            ),
         }
 
         # The sub-key vocabulary is declared once at module scope (see

@@ -199,8 +199,8 @@ planet:
         func_name: "calc_b"
         deps: ["ar", "orbit.cosi", "orbit.ecc", "orbit.esinw"]
   # --- Transit and occultation geometry (review 8.8.7) --------------------
-  # Winn 2010 eqs 14-16 (see planet/physics.py for the algebra and for why
-  # EXOFASTv2's `tt` is deliberately absent).  These were bare Deterministics
+  # Winn 2010 eqs 14-16 (see planet/physics.py for the algebra; EXOFASTv2's
+  # `tt` is on the orbit, orbit.md "fittt").  These were bare Deterministics
   # built inside transit.py; as Parameters they get a table row, a LaTeX
   # macro, a unit -- and a user-settable Gaussian, which is the point:
   # a published duration and eclipse time CONSTRAIN e and omega, since

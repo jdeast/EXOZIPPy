@@ -1660,11 +1660,27 @@ def compile_conversions(model):
         )
         for v in model.free_RVs
     ]
+    # vectorize_graph adds the sample axis only to outputs that depend on a
+    # batched input: a deterministic no free RV reaches (a pinned planet
+    # mass, a constant) comes back WITHOUT it, and every caller indexes the
+    # outputs by sample.  So every output gets the axis here, broadcast from
+    # the batch size, rather than each caller guessing which are constant.
+    n_batch = batched_inputs[0].shape[0]
+    batched_outputs = [
+        out
+        if out.ndim == var.ndim + 1
+        else pt.broadcast_to(out, (n_batch,) + tuple(out.shape))
+        for var, out in zip(
+            output_vars,
+            vectorize_graph(
+                output_vars,
+                replace=dict(zip(model.free_RVs, batched_inputs)),
+            ),
+        )
+    ]
     raw_to_phys_batched = pytensor.function(
         inputs=batched_inputs,
-        outputs=vectorize_graph(
-            output_vars, replace=dict(zip(model.free_RVs, batched_inputs))
-        ),
+        outputs=batched_outputs,
         on_unused_input="ignore",
     )
     raw_var_names = [v.name for v in model.free_RVs]  # ordered input names

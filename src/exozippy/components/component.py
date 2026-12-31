@@ -1162,9 +1162,31 @@ class Component(ABC):
             if not hasattr(self, "_built_for_model"):
                 self._built_for_model = {}
             self._built_for_model[param_name] = weakref.ref(model)
+        self._wire_periodic_sibling(model, param_obj, param_name, system)
         node = param_obj.build_pymc()
         self._inherit_inactivity(param_obj, entry, selections, n_elements)
         return node
+
+    def _wire_periodic_sibling(self, model, param_obj, param_name, system):
+        """Give a `periodic: {param: ...}` parameter its period's node.
+
+        Only where something is stated about the parameter: its period is
+        then part of what that prior or bound means.
+        """
+        sibling = (param_obj.periodic or {}).get("param")
+        links = param_obj.element_links or {}
+        stated = (
+            any(
+                v is not None and np.any(np.isfinite(np.asarray(v, float)))
+                for v in (param_obj.sigma, param_obj.lower, param_obj.upper)
+            )
+            or "mu" in links
+        )
+        if sibling is None or not stated:
+            return
+        if not self._parameter_is_current(self, sibling, model):
+            self.add_parameter(model, sibling, system)
+        param_obj.periodic_node = getattr(self, sibling).value
 
     def _inherit_inactivity(self, param_obj, entry, selections, n_elements):
         """A derived element built from an INACTIVE local dependency is
@@ -1655,6 +1677,17 @@ class Component(ABC):
         """
         return []
 
+    def posterior_warnings(self, system):
+        """Plain-text warnings about the distributed posterior that only this
+        component can judge -- a model resolved for one region of parameter
+        space whose posterior went outside it, say.  Called after
+        ``System.distribute_posterior``; ``System.posterior_warnings``
+        logs each at WARNING and run.py's results header prints them, so a
+        result read without the log still carries them.  The default
+        returns [].
+        """
+        return []
+
     def summary_posterior(self, system):
         """Posterior overlays for this component's summary charts, keyed by
         chart id: ``{chart id: {"contours": [(label, x, y), ...], "marker":
@@ -1681,15 +1714,6 @@ class Component(ABC):
         """
         values = []
         for p in system.plot_params:
-            if p.label in system.plot_branch_labels and p.label not in point:
-                raise KeyError(
-                    f"Plotter input '{p.label}' is a branch-dependent node "
-                    f"(System.register_branch_alternative) and the point has "
-                    f"no value for it; its initval is not the branch any draw "
-                    f"was assigned.  Pass a point that carries the model's "
-                    f"Deterministics (a posterior draw, or "
-                    f"System.get_internal_point)."
-                )
             val = np.asarray(point.get(p.label, p.initval), dtype=np.float64)
             if getattr(p.value, "ndim", 0) == 0:
                 values.append(float(np.squeeze(val)))

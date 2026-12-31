@@ -1334,6 +1334,14 @@ class Engine:
 
         bnds = [((lo[c] - a[c]) / s[c], (hi[c] - a[c]) / s[c]) for c in cols]
         u0 = (x0[cols] - a[cols]) / s[cols]
+        # More equality checks than movable values: no exact solution exists
+        # in general, and the Gauss-Newton answer is already the least-squares
+        # one.  SLSQP needs meq <= n -- scipy 1.18's C SLSQP does not raise
+        # there but corrupts its heap and aborts the process ("double free or
+        # corruption"; the V_c/V_e ellipse relations put an n-body lens system
+        # at 22 checks on 4 values, tests/test_nbody_lens_motion.py).
+        if cons(u0).size > cols.size:
+            return x_gn, r_gn
         try:
             res = minimize(
                 lambda uc: 0.5 * float(uc @ uc),
