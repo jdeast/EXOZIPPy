@@ -102,3 +102,97 @@ def test_bounds_free_the_pinned_errscale(tmp_path):
     assert sampled == [False, True]
     assert prose_pinned == [True, False]
     assert float(np.ravel(system.sed.errscale.upper)[0]) == 5.0
+
+
+def _star_radius(params, names=("A", "B")):
+    """Resolve star.radius over two stars, star A pinned by a component."""
+    config = {"star": [{"name": n} for n in names]}
+    cm = ConfigManager(params, config)
+    cm.add_override("star.A.radius", sigma=0.0, initval=1.0)
+    return cm.resolve("star", "radius", shape=(2,), names=list(names))
+
+
+def test_bounds_naming_the_element_lift_a_component_pin():
+    """
+    Given a component pin (sigma 0) on star A's radius,
+    When the params file gives star A bounds,
+    Then the pin is lifted and the bounds apply.
+    """
+    # Act
+    out = _star_radius({"star.A.radius": {"lower": 0.5, "upper": 2.0}})
+
+    # Assert
+    assert np.isnan(out["sigma"][0])
+    assert out["lower"][0] == 0.5 and out["upper"][0] == 2.0
+
+
+def test_a_broadcast_bound_does_not_lift_a_component_pin():
+    """
+    Given a component pin on star A's radius only,
+    When the params file bounds every star's radius with the 2-part form,
+    Then A stays pinned -- the everyday "keep every star in range" must not
+      wake an element its component pinned -- and B takes the bounds.
+    """
+    # Act
+    out = _star_radius({"star.radius": {"lower": 0.5, "upper": 2.0}})
+
+    # Assert
+    assert out["sigma"][0] == 0.0
+    assert out["lower"][1] == 0.5
+
+
+def test_a_null_on_a_start_or_bound_warns(caplog):
+    """
+    Given `initval: null` or `lower: null`,
+    When the ConfigManager reads the params file,
+    Then it warns that the null states nothing, instead of silently
+      skipping it.
+    """
+    # Act
+    with caplog.at_level("WARNING", logger="exozippy.config"):
+        ConfigManager(
+            {"star.A.radius": {"initval": None, "lower": None}},
+            {"star": [{"name": "A"}]},
+        )
+
+    # Assert
+    text = caplog.text
+    assert "'initval: null' states nothing" in text
+    assert "'lower: null' states nothing" in text
+
+
+def test_bounds_free_the_jitter_pinned_on_a_short_file(tmp_path):
+    """
+    Given four relative-astrometry epochs, whose jitter is pinned at 0,
+    When the params file bounds that file's jitter -- the remedy the log
+      message now names --
+    Then the jitter is sampled, as with `sigma: null`.
+    """
+    # Arrange
+    t = 2458000.0 + np.arange(4) * 400.0
+    one = np.ones(4)
+    path = tmp_path / "rel.dat"
+    np.savetxt(
+        path, np.c_[t, 100 * one, 0.5 * one, 30 + 0.01 * (t - t[0]), one]
+    )
+    config = {
+        "star": [{"name": "A", "mist": False}, {"name": "B", "mist": False}],
+        "orbit": [{"name": "b", "primary": ["A"], "companion": ["B"]}],
+        "astrometryinstrument": [
+            {"name": "I", "file": str(path), "mode": "rel", "orbit": "b"}
+        ],
+    }
+    params = {
+        "orbit.b.period": {"initval": 5000.0},
+        "orbit.b.tc": {"initval": 2458100.0},
+        "astrometryinstrument.I.jitter_variance": {"lower": 0.0, "upper": 1.0},
+    }
+
+    # Act
+    system = System(config, params)
+    system.prepare()
+    system.build_model()
+
+    # Assert
+    jitter = system.astrometryinstrument.jitter_variance
+    assert jitter.element_is_sampled(0)

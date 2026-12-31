@@ -827,11 +827,11 @@ class SED(SightLineDust, Component):
         # DC2018 sweep shape) nothing reads errscale and it sampled its
         # U(0.001, 1000) prior: the "500x errscale inflation" once read off
         # those fits was this (review 2.9.11).  So it is pinned at 1.0
-        # through the overrides channel, which layers UNDER the params file,
-        # unless the user states a prior or bounds: a bound cannot undo a
-        # sigma: 0 from below, so the pin is not written at all then.
+        # through the overrides channel, which layers UNDER the params file:
+        # a user who states a prior or bounds on it lifts the pin
+        # (ConfigManager._user_lifts_pin, #687).
         inv = self.data_free_inventory(system)
-        if inv.pin_errscale and not self._errscale_user_stated():
+        if inv.pin_errscale:
             self.manifest["errscale"] = {
                 "overrides": {"sigma": [0.0], "initval": [1.0]}
             }
@@ -850,13 +850,6 @@ class SED(SightLineDust, Component):
                 f"'sed.errscale' a prior or bounds in the params file to fit "
                 f"it anyway."
             )
-
-    def _errscale_user_stated(self):
-        """Whether the params file states a prior or bounds on ``errscale``."""
-        return any(
-            self.user_wrote_field("errscale", f).any()
-            for f in ("mu", "sigma", "lower", "upper")
-        )
 
     # ------------------------------------------------------------------
     # 2) load_data — parse .sed file and build one BC interpolator
@@ -3862,10 +3855,13 @@ class SED(SightLineDust, Component):
 
         inv = self.data_free_inventory(system)
         prose = get_collector(system)
+        # Asked of the built parameter, not of the inventory: a params file
+        # that states a prior or bounds lifts the pin (#687), and then the
+        # paper must not say it was fixed.
         if (
             inv.pin_errscale
             and inv.n_rows > 0
-            and not self._errscale_user_stated()
+            and not self.errscale.element_is_sampled(0)
         ):
             prose.add(
                 f"With only {inv.n_rows} photometric measurements against "
