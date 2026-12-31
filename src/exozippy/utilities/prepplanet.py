@@ -309,6 +309,11 @@ DR4_SOURCE_COLUMNS = (
 )
 
 
+ALL_SOURCE_RVS_COLUMNS = (
+    "source_id, rv_nb_transits, rv_assumed_sb2, fraction_double_lined"
+)
+
+
 NSS_COLUMNS = (
     "source_id, solution_type, significance, ra, dec, pmra, pmra_error, "
     "pmdec, pmdec_error, period, period_error, "
@@ -345,13 +350,57 @@ def _row(table):
     return out
 
 
+def double_lined_evidence(source, all_source_rvs, orbits=()):
+    """Reasons to retrieve ``EPOCH_PARAMETERS_RVS_DOUBLE`` for a DR4 source.
+
+    Checks ``gaiadr4.gaia_source`` and ``gaiadr4.all_source_rvs`` for
+    ``rv_assumed_sb2`` or ``fraction_double_lined > 0``, plus any SB2 row in
+    ``nss_two_body_orbit`` / ``rvs_two_body_orbit``.
+    """
+    reasons = []
+    for table, row in (
+        ("gaiadr4.gaia_source", source),
+        ("gaiadr4.all_source_rvs", all_source_rvs),
+    ):
+        if not row:
+            continue
+        hits = []
+        if row.get("rv_assumed_sb2"):
+            hits.append("rv_assumed_sb2 = True")
+        frac = row.get("fraction_double_lined")
+        if _finite(frac) and frac > 0:
+            hits.append(f"fraction_double_lined = {float(frac):g}")
+        if hits:
+            reasons.append(f"{table} ({', '.join(hits)})")
+    sb2_orbits = sorted(
+        {
+            str(r.get("solution_type"))
+            for r in orbits
+            if "SB2" in str(r.get("solution_type") or "")
+        }
+    )
+    if sb2_orbits:
+        reasons.append(
+            f"NSS/RVS orbit solution_type ({', '.join(sb2_orbits)})"
+        )
+    return reasons
+
+
 def fetch_dr4_catalogue(archive, dr4_id, report):
-    """``{"source": dict|None, "nss": [rows], "rvs_orbit": [rows],
-    "accel": [rows]}`` from gaiadr4."""
-    out = {"source": None, "nss": [], "rvs_orbit": [], "accel": []}
+    """``{"source": dict|None, "all_source_rvs": dict|None, "nss": [rows],
+    "rvs_orbit": [rows], "accel": [rows]}`` from gaiadr4."""
+    out = {
+        "source": None,
+        "all_source_rvs": None,
+        "nss": [],
+        "rvs_orbit": [],
+        "accel": [],
+    }
     queries = {
         "source": f"SELECT {DR4_SOURCE_COLUMNS} FROM gaiadr4.gaia_source "
         f"WHERE source_id = {int(dr4_id)}",
+        "all_source_rvs": f"SELECT {ALL_SOURCE_RVS_COLUMNS} "
+        f"FROM gaiadr4.all_source_rvs WHERE source_id = {int(dr4_id)}",
         # Named columns, not *: the archive's VOTable declares
         # original_solution_types with arraysize '50x', which astropy's
         # parser rejects (2026-12-02), losing the whole answer.
@@ -369,9 +418,9 @@ def fetch_dr4_catalogue(archive, dr4_id, report):
         except Exception as e:
             report.miss(f"{table} ({_why(e)})")
             continue
-        if key == "source":
+        if key in ("source", "all_source_rvs"):
             if rows:
-                out["source"] = rows[0]
+                out[key] = rows[0]
                 report.ok(f"{table} row of Gaia DR4 {dr4_id}")
             else:
                 report.miss(f"{table}: no row for Gaia DR4 {dr4_id}")
@@ -1558,7 +1607,13 @@ def prepplanet(
                 report.miss(f"ExoFOP TOI entries (none for TIC {ids['tic']})")
         except Exception as e:
             report.miss(f"the ExoFOP TOI table ({_why(e)})")
-    cat = {"source": None, "nss": [], "rvs_orbit": [], "accel": []}
+    cat = {
+        "source": None,
+        "all_source_rvs": None,
+        "nss": [],
+        "rvs_orbit": [],
+        "accel": [],
+    }
     neighbours = []
     if dr4 is not None:
         cat = fetch_dr4_catalogue(archive, dr4, report)
@@ -1572,16 +1627,12 @@ def prepplanet(
 
     # Double-lined epoch RVs: one file per component.
     rv_double = {}
-    src0 = cat["source"] or {}
-    if (
-        gaia_epoch
-        and dr4 is not None
-        and (
-            src0.get("rv_assumed_sb2")
-            or (src0.get("fraction_double_lined") or 0) > 0
-            or "SB2" in str((sol or {}).get("solution_type") or "")
-        )
-    ):
+    sb2_reasons = double_lined_evidence(
+        cat["source"],
+        cat["all_source_rvs"],
+        cat["nss"] + cat["rvs_orbit"],
+    )
+    if sb2_reasons and gaia_epoch and dr4 is not None:
         try:
             rv_double = getdata.get_gaia_epoch_rvs_double(
                 dr4, str(path), archive, overwrite
@@ -1597,6 +1648,15 @@ def prepplanet(
 
     planets, companion_stars, starts, comments = [], [], [], []
     body_notes = []
+    if sb2_reasons:
+        sb2_note = (
+            f"Gaia DR4 flags double-lined RVs ({'; '.join(sb2_reasons)}): "
+            "the single-lined file blends both components."
+        )
+        if not rv_double:
+            sb2_note += " Double-lined epoch RVs were not retrieved."
+        comments.append(sb2_note)
+        report.ok(sb2_note) if rv_double else report.miss(sb2_note)
     modeled = [r for r in toi_rows if r["disposition"] not in TOI_REJECTED]
     for r in toi_rows:
         if r["disposition"] in TOI_REJECTED:
@@ -1848,12 +1908,20 @@ def prepplanet(
                 }
             )
         else:
+            notes = list(blend_notes)
+            if sb2_reasons:
+                notes.append(
+                    "WARNING: double-lined source "
+                    f"({'; '.join(sb2_reasons)}): the single-lined file "
+                    "blends both components (double-lined epoch RVs were "
+                    "not retrieved)."
+                )
             rv_entries.append(
                 {
                     "name": RVS_INSTRUMENT,
                     "file": Path(rv_file).name,
                     "active": not blend_drop,
-                    "notes": blend_notes,
+                    "notes": notes,
                 }
             )
     live_rv = [e["name"] for e in rv_entries if e["active"]]
