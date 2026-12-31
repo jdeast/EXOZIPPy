@@ -466,18 +466,18 @@ orbit:
         deps: ["chord", "p", "ar", "ecc", "esinw", "chord_sign"]
   # The transit chord, sqrt((1 + p)^2 - b^2) in units of R_*: the length of
   # the planet's sky-projected path across the stellar disc, and with V_c/V_e
-  # the pair a transit DURATION actually constrains (Eastman 2024).  Sampled
-  # where `fitchord: true`, REPORTED from cos i otherwise, and INACTIVE on an
-  # orbit with no single transiting planet -- a chord needs a radius ratio, so
-  # a star-star orbit (or a body group holding two planets, where "the" radius
-  # ratio is ambiguous) has none.  See Orbit.INC_MODE_TABLE.
+  # the pair a transit DURATION actually constrains (Eastman 2024).  Derived
+  # from `chordfrac` where `fitchord: true`, REPORTED from cos i otherwise,
+  # and INACTIVE on an orbit with no single transiting planet -- a chord
+  # needs a radius ratio, so a star-star orbit (or a body group holding two
+  # planets, where "the" radius ratio is ambiguous) has none.  See Orbit.INC_MODE_TABLE.
   #
   # Bounds: non-negative by construction, and the upper bound is the image of
   # the radius-ratio cap the way vcve's is the image of MAX_ECC -- chord is at
   # most 1 + p, and p > 1 is a companion larger than its star, which this
   # component does not model as a planet.  Past 1 + p there is no transiting
-  # geometry at all, and the soft `chord_geometry` bound is what pushes back,
-  # with a gradient, rather than this hard bound.
+  # geometry at all; the chord is DERIVED from `chordfrac` below, which maps
+  # onto [chord_min, 1 + p], so it never gets there.
   #
   # The 1.0 start is a central transit of a small planet.  It is a backstop:
   # the relaxation engine derives the real one from a seeded cos i through the

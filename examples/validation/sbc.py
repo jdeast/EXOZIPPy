@@ -406,11 +406,13 @@ class TransitSpec(Spec):
             },
             # p = Rp/R* in [0.051, 0.154].
             "planet.b.radius": {"initval": 1.0, "lower": 0.5, "upper": 1.5},
-            # chord = sqrt((1+p)^2 - b^2).  Upper 1.05 < 1 + p_min, so the
-            # chord can never pass the central-transit value (the region the
-            # radicand floor and the chord_geometry soft bound handle);
-            # lower 0.5 keeps the truth away from grazing geometries.
-            "orbit.b.chord": {"initval": 0.9, "lower": 0.5, "upper": 1.05},
+            # The SAMPLED chord coordinate is chordfrac, the chord as a
+            # fraction of 1 + p (chord_min is ~0 on these orbits), so the
+            # bounds go on it, not on the derived chord.  With p in
+            # [0.051, 0.154], [0.45, 0.9] keeps the chord in ~[0.47, 1.04]:
+            # away from the central transit, where the isotropic prior's
+            # 1/b is infinite, and from grazing geometries.
+            "orbit.b.chordfrac": {"initval": 0.8, "lower": 0.45, "upper": 0.9},
             "transit.SYNTH.baseline": {
                 "initval": 1.0,
                 "lower": 0.99,
