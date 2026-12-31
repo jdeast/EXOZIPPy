@@ -95,12 +95,14 @@ class FakeArchive:
         rvs=(),
         pairs=(),
         source=None,
+        all_source_rvs=None,
         double=None,
     ):
         """``neighbours``: (source_id, sep [arcsec], G, PA [deg]) of
         gaia_source rows near the target; ``pairs``: nss_resolved_pair rows
         (their other member's G from ``neighbours``)."""
         self.source = dict(SOURCE_585, **(source or {}))
+        self.all_source_rvs = all_source_rvs
         self.pairs = list(pairs)
         self.double = double
         self.neighbours = list(neighbours)
@@ -152,6 +154,10 @@ class FakeArchive:
                 rows=[list(r.values()) for r in self.pairs],
                 names=list(self.pairs[0]),
             )
+        if "gaiadr4.all_source_rvs" in adql:
+            if not self.all_source_rvs:
+                return Table({"source_id": np.array([], dtype=np.int64)})
+            return _table(self.all_source_rvs)
         if "gaiadr4.gaia_source" in adql:
             for n in self.neighbours:
                 if f"source_id = {n[0]}" in adql:
@@ -675,6 +681,82 @@ def test_a_double_lined_source_gets_both_components(offline, tmp_path):
     assert "jdeast/EXOZIPPy#499" in fit_text
     assert '  #   star_ndx: "B"' in fit_text
     assert params["rvinstrument.GaiaRVS_1.gamma"]["initval"] == -4723.0
+
+
+def test_all_source_rvs_flags_sb2_when_gaia_source_is_null(offline, tmp_path):
+    """
+    Given a gaia_source row whose double-lined flags are NULL and an
+      all_source_rvs row flagging SB2,
+    When prepplanet runs (both with double-lined RVs returned and when
+      double-lined retrieval returns nothing),
+    Then double_lined_evidence reports all_source_rvs, double-lined epoch
+      RVs are requested, and the single-lined blended warning appears in
+      the summary even if the fetch fails.
+    """
+    calls, toi = offline
+    null_src = dict(
+        source_id=SB2,
+        rv_assumed_sb2=None,
+        fraction_double_lined=None,
+    )
+    asr = {
+        "source_id": SB2,
+        "rv_nb_transits": 0,
+        "rv_assumed_sb2": True,
+        "fraction_double_lined": 0.5090909,
+    }
+    assert pp.double_lined_evidence(null_src, asr) == [
+        "gaiadr4.all_source_rvs (rv_assumed_sb2 = True, "
+        "fraction_double_lined = 0.509091)"
+    ]
+    assert pp.double_lined_evidence(null_src, None) == []
+
+    # 1. Double-lined fetch succeeds.
+    archive = FakeArchive(
+        nss=[],
+        source=null_src,
+        all_source_rvs=asr,
+        double=RVS2.read_bytes(),
+        dr4=SB2,
+    )
+    rep = _run(tmp_path, toi, archive)
+    assert "EPOCH_PARAMETERS_RVS_DOUBLE" in archive.datalinks
+    assert any(
+        "gaiadr4.all_source_rvs" in m and "blends both" in m for m in rep.got
+    )
+    assert any("GaiaRVS_1.rv" in m and "GaiaRVS_2.rv" in m for m in rep.got)
+
+    # 2. Double-lined fetch fails (returns None) with valid single-lined RVs:
+    #    blended warning still appears in summary, params, and starter fit.
+    d2 = tmp_path / "fail"
+    d2.mkdir()
+    null_src_585 = dict(
+        source_id=TOI585,
+        rv_assumed_sb2=None,
+        fraction_double_lined=None,
+    )
+    asr_585 = dict(asr, source_id=TOI585)
+    archive_fail = FakeArchive(
+        nss=[],
+        source=null_src_585,
+        all_source_rvs=asr_585,
+        double=None,
+        dr4=TOI585,
+    )
+    rep_fail = pp.prepplanet(
+        "TOI-585",
+        path=d2,
+        toi_table=toi,
+        archive=archive_fail,
+        lightcurves=False,
+    )
+    assert "EPOCH_PARAMETERS_RVS_DOUBLE" in archive_fail.datalinks
+    assert any(
+        "gaiadr4.all_source_rvs" in m and "blends both" in m
+        for m in rep_fail.missed
+    )
+    assert "blends both components" in (d2 / "fail.params.yaml").read_text()
+    assert "blends both components" in (d2 / "fail.yaml").read_text()
 
 
 def test_gaia_g_epochs_outside_every_transit_stay_out(offline, tmp_path):
