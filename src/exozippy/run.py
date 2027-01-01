@@ -410,9 +410,12 @@ def _effective_sampler_branch(method):
 # wall clock at all, and run.py forwards neither -- found while re-verifying
 # review 2.3.6's consumer table, and silent until then.
 _MAXTIME_UNSUPPORTED_REASONS = {
+    # numpyro honors maxtime between the chunks of its checkpointed
+    # sampler (samplers/nuts_checkpoint.py), so it is unsupported only with
+    # checkpointing off.
     "numpyro": (
-        "external NUTS samplers run the chain outside Python's per-draw "
-        "loop and invoke no callback, so there is nothing to interrupt"
+        "with checkpoint_every: 0 the chain runs in one jitted call with no "
+        "point to stop at (set checkpoint_every > 0 to stop between chunks)"
     ),
     "blackjax": (
         "external NUTS samplers run the chain outside Python's per-draw "
@@ -431,7 +434,7 @@ _MAXTIME_UNSUPPORTED_REASONS = {
 MAXTIME_UNSUPPORTED_METHODS = tuple(_MAXTIME_UNSUPPORTED_REASONS)
 
 
-def warn_maxtime_unsupported(method, maxtime):
+def warn_maxtime_unsupported(method, maxtime, checkpoint_every=0):
     """Say so when `maxtime:` cannot be honored by the selected sampler.
 
     A key that is silently ignored is worse than one that is refused: the
@@ -446,6 +449,8 @@ def warn_maxtime_unsupported(method, maxtime):
     """
     reason = _MAXTIME_UNSUPPORTED_REASONS.get(method)
     if maxtime is None or reason is None:
+        return False
+    if method == "numpyro" and checkpoint_every > 0:
         return False
     logger.warning(
         f"{method}: maxtime={float(maxtime):.0f}s is IGNORED -- {reason}. "
@@ -1613,7 +1618,9 @@ def _run_fit(config, gui, user_params=None):
             # numpyro on a box without it -- which lands on PyMC NUTS, where
             # maxtime IS honored -- is not warned about a limit that will be
             # applied.
-            warn_maxtime_unsupported(method, maxtime)
+            warn_maxtime_unsupported(
+                method, maxtime, checkpoint_every=ckpt_every
+            )
 
             # Say what the seed is, and say honestly what it buys on THIS
             # path.  One generic sentence would be true for one sampler and
@@ -1824,6 +1831,11 @@ def _run_fit(config, gui, user_params=None):
                             else None
                         ),
                         build_choices=system.build_choices(),
+                        # The PTDE samplers' early stop after every chunk
+                        # of draws, and maxtime between chunks.
+                        min_ess=min_ess,
+                        max_rhat=max_rhat,
+                        maxtime=maxtime,
                     )
                 else:
                     ckpt = contextlib.nullcontext()

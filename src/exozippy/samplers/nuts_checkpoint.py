@@ -38,8 +38,11 @@ import json
 import logging
 import os
 import pickle
+import time
 
 import numpy as np
+
+from exozippy.samplers import convergence
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +56,10 @@ _EXTRA_FIELDS = (
     "diverging",
 )
 
-CHECKPOINT_VERSION = 4
+CHECKPOINT_VERSION = 5
+
+# The clock maxtime is measured on (a seam for the tests).
+_clock = time.monotonic
 
 # The signature of pymc's private _sample_numpyro_nuts this module replaces.
 # pymc can change a private function in any release; a mismatch raises at
@@ -97,8 +103,18 @@ _NOT_CHAIN_KEYS = frozenset(
         "polish_timeout",
         "eval_timeout",
         "maxtime",
+        # the early stop's thresholds: they decide when drawing ends, not
+        # what any draw is
+        "min_ess",
+        "max_rhat",
     }
 )
+
+
+class MaxtimeInWarmupError(RuntimeError):
+    """`maxtime` ran out before the first draw.  There are no draws to
+    return -- warmup states come from a kernel still adapting -- but the
+    checkpoint holds the warmup, so a rerun resumes it."""
 
 
 def chain_settings(sampler_cfg):
@@ -219,14 +235,52 @@ def _drop_compiled(jax):
     jax.clear_caches()
 
 
-def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
+def _check_convergence(model, ck, min_ess, max_rhat):
+    """The PTDE samplers' live early-stop test (convergence.converged_on_tail:
+    rank Rhat, bulk ESS and a stationary ensemble mean on the last half of
+    the draws so far, stuck chains dropped) on the chunks drawn so far.
+
+    The draws are the raw value variables, in pymc's order; rank Rhat and
+    ESS are transform-invariant.  numpyro's potential energy is pymc's
+    NEGATIVE log posterior (get_jaxified_logp(negative_logp=False) returns
+    -logp), so lp is its negation."""
+    samples = _concat(ck["samples"])
+    posterior = {
+        v.name: np.asarray(arr)
+        for v, arr in zip(model.value_vars, samples, strict=True)
+    }
+    lp = -np.concatenate(
+        [np.asarray(f["potential_energy"]) for f in ck["fields"]], axis=1
+    )
+    return convergence.converged_on_tail(posterior, lp, min_ess, max_rhat)
+
+
+def make_sampler(
+    path,
+    every,
+    fp,
+    direct_angles=None,
+    build_choices=None,
+    min_ess=None,
+    max_rhat=None,
+    maxtime=None,
+):
     """pymc.sampling.jax._sample_numpyro_nuts, checkpointed (a drop-in).
 
     ``direct_angles`` is the fit's direct-angle record (exozippy.angles,
     JSON text, or None when every angle keeps its latents) and
     ``build_choices`` its settled data-dependent build choices
     (System.build_choices: the automatic exposure ninterp), both saved with
-    the checkpoint so a resume can rebuild the model it was sampled in."""
+    the checkpoint so a resume can rebuild the model it was sampled in.
+
+    After every chunk of draws the PTDE samplers' early-stop test runs
+    (``min_ess``/``max_rhat``, None = no limit on that statistic; both None
+    = no test), and drawing stops once it passes.  ``maxtime`` (seconds
+    since this call, None = none) stops the run before a chunk that would
+    end past it, forecast from the last chunk's duration: in the draws it
+    returns the draws so far; in the warmup it raises MaxtimeInWarmupError,
+    leaving the checkpoint for a rerun to resume."""
+    check_every_chunk = min_ess is not None or max_rhat is not None
 
     def _sample_numpyro_nuts(
         model,
@@ -297,9 +351,14 @@ def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
                 # per-chunk sample stats of the warmup, which pymc's own
                 # path discards: where a slow chain spent its leapfrogs
                 "warm_fields": [],
+                # "converged" once the early stop has fired: a resume of a
+                # run that died before its trace was saved draws no more
+                "stopped": None,
             }
 
         runners = {}  # one MCMC per chunk length, so each compiles once
+        t_start = _clock()
+        last_chunk_s = None
         if ck["state"] is None:
             # The first chunk starts the chains from pymc's initial points.
             # numpyro's own warmup() runs without collecting through this
@@ -308,6 +367,7 @@ def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
             key = jax.random.PRNGKey(random_seed)
             if chains > 1:
                 key = jax.random.split(key, chains)
+            t_chunk = _clock()
             first = _mcmc(n)
             # Collect its n steps (as warmup(collect_warmup=True) would), for
             # the warmup stats below.
@@ -315,6 +375,7 @@ def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
             first.run(
                 key, init_params=initial_points, extra_fields=_EXTRA_FIELDS
             )
+            last_chunk_s = _clock() - t_chunk
             ck["state"] = jax.device_get(first.last_state)
             ck["warm"] = n
             ck["warm_fields"].append(_fields(jax, first))
@@ -329,8 +390,36 @@ def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
             )
 
         state = jax.tree_util.tree_map(jax.numpy.asarray, ck["state"])
-        while ck["warm"] < tune or ck["done"] < draws:
+        while (ck["warm"] < tune or ck["done"] < draws) and not ck["stopped"]:
             warming = ck["warm"] < tune
+            # Stop BEFORE a chunk that would end past maxtime, forecast from
+            # the last chunk (its compile included): a scheduler's limit is
+            # why maxtime is set, so overshooting it by a chunk is the
+            # failure it exists to prevent.
+            if maxtime is not None and last_chunk_s is not None:
+                elapsed = _clock() - t_start
+                if elapsed + last_chunk_s > maxtime:
+                    if ck["done"] == 0:
+                        raise MaxtimeInWarmupError(
+                            f"NUTS: maxtime {maxtime:.0f}s would be passed "
+                            f"by the next chunk after {ck['warm']} of {tune} "
+                            f"warmup steps and no draws ({elapsed:.0f}s so "
+                            f"far, "
+                            f"{last_chunk_s:.0f}s per chunk); there are no "
+                            f"draws yet.  {path} keeps the warmup: rerun the "
+                            f"same command to resume it."
+                        )
+                    logger.info(
+                        "NUTS: maxtime %.0fs: stopping at %d of %d draws "
+                        "(%.0fs so far, %.0fs per chunk).",
+                        maxtime,
+                        ck["done"],
+                        draws,
+                        elapsed,
+                        last_chunk_s,
+                    )
+                    break
+            t_chunk = _clock()
             if warming:
                 n = int(min(every, tune - ck["warm"]))
             else:
@@ -345,6 +434,7 @@ def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
                 state.rng_key, init_params=state.z, extra_fields=_EXTRA_FIELDS
             )
             state = run.last_state
+            last_chunk_s = _clock() - t_chunk
             fields = _fields(jax, run)
             if warming:
                 ck["warm"] += n
@@ -355,6 +445,22 @@ def make_sampler(path, every, fp, direct_angles=None, build_choices=None):
                 )
                 ck["fields"].append(fields)
                 ck["done"] += n
+                if check_every_chunk:
+                    converged, rhat_val, ess_val, drift = _check_convergence(
+                        model, ck, min_ess, max_rhat
+                    )
+                    logger.info(
+                        f"NUTS convergence @ {ck['done']} draws: "
+                        f"max_rhat={rhat_val:.4f}  min_ess={ess_val:.1f}  "
+                        f"{convergence.format_drift(drift)}"
+                    )
+                    if converged and ck["done"] < draws:
+                        ck["stopped"] = "converged"
+                        logger.info(
+                            "NUTS: converged at %d of %d draws; stopping.",
+                            ck["done"],
+                            draws,
+                        )
             ck["state"] = jax.device_get(state)
             _save(path, ck)
             _drop_compiled(jax)
@@ -429,7 +535,14 @@ def check_pymc_signature():
 
 @contextlib.contextmanager
 def checkpointed_numpyro(
-    path, every, fp, direct_angles=None, build_choices=None
+    path,
+    every,
+    fp,
+    direct_angles=None,
+    build_choices=None,
+    min_ess=None,
+    max_rhat=None,
+    maxtime=None,
 ):
     """Swap pymc's numpyro sampling function for the checkpointed one."""
     import pymc.sampling.jax as pj
@@ -437,7 +550,14 @@ def checkpointed_numpyro(
     check_pymc_signature()
     original = pj._sample_numpyro_nuts
     pj._sample_numpyro_nuts = make_sampler(
-        path, int(every), fp, direct_angles, build_choices
+        path,
+        int(every),
+        fp,
+        direct_angles,
+        build_choices,
+        min_ess=min_ess,
+        max_rhat=max_rhat,
+        maxtime=maxtime,
     )
     try:
         yield
