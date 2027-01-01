@@ -60,7 +60,7 @@ dependencies = [
     # upstream pytensor release breaking us.
     "pytensor>=3.3.8",
     "pandas>=1.3.6,<3.0.0",
-    "arviz>=1.3.0,<2.0.0",
+    "arviz>=1.4.0,<2.0.0",
     "dm-tree>=0.1.8",
     # The upper cap is Intel-Mac only, and follows from the numba cap below
     # rather than from anything we need: numba 0.62.1 requires numpy<2.4.
@@ -76,7 +76,7 @@ dependencies = [
     # a local coercion for it until 2026-08 and deleted it because of this
     # pin (see samplers/de_metropolis.py).
     "pymc>=6.4.0,<7.0.0",
-    "pyyaml>=6.0.4,<7.0.0",
+    "pyyaml>=6.0.5,<7.0.0",
     # NESTED SAMPLING BACKENDS.  Both were UNDECLARED until 2026-09-04
     # while run.py:801 makes `method: nested` a first-class sampler and
     # run.py:820 defaults `nested_backend` to DYNESTY -- so on a clean
@@ -170,7 +170,7 @@ dependencies = [
     # numpyro and blackjax do not.
     "jax>=0.12.0.1,<1.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "jaxlib>=0.12.0.1,<1.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "numpyro>=0.21.0,<1.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "numpyro>=0.23.0,<1.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "blackjax>=1.7.1,<2.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "nutpie>=0.13.0",
     # OS specific dependencies -- PyTensor's BLAS on Windows.
@@ -183,12 +183,12 @@ dependencies = [
     # `poetry install` IMPOSSIBLE on Windows -- "Unable to find installation
     # candidates for mkl (2023.2.2)". Every release from 2024.2.1 to 2026.1.0
     # ships win_amd64. Do not re-cap below 2024.2 without checking PyPI first.
-    "mkl>=2026.2.2,<2027.0; sys_platform == 'win32'",
-    "mkl-include>=2026.2.2,<2027.0; sys_platform == 'win32'",
+    "mkl>=2026.3.0,<2027.0; sys_platform == 'win32'",
+    "mkl-include>=2026.3.0,<2027.0; sys_platform == 'win32'",
     # NetCDF write backend for idata.to_netcdf(); arviz/xarray no longer pull
     # one in by default (it's an optional "io" extra), but we need it to save
     # traces.
-    "h5netcdf>=1.8.3,<2.0.0",
+    "h5netcdf>=1.9.0,<2.0.0",
     "lxml>=6.2.1",
     # Parquet engine for the MIST EEP track grid (src/exozippy/models/MIST);
     # pandas.read_parquet needs one and does not ship it. Was `pyarrow =
@@ -203,8 +203,8 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = [
-    "fastapi>=0.165.1,<1.0.0",
-    "uvicorn[standard]>=0.55.0,<1.0.0",
+    "fastapi>=0.170.9,<1.0.0",
+    "uvicorn[standard]>=0.58.0,<1.0.0",
     "websockets>=13.0,<16.0",
     "pywebview>=5.0,<6.0",
     "ruamel-yaml>=0.18.0,<1.0.0",
@@ -279,7 +279,7 @@ dev = [
     "scipy-stubs>=1.18.1.0,<2.0.0.0",
     "pandas-stubs==3.0.5.260730",
     "pytest-timeout>=2.4.0,<3.0.0",
-    "pytest-xdist>=3.0",
+    "pytest-xdist>=3.9.0",
     # pydl.pydlutils.bspline is what the vendored reference
     # tests/third_party/keplersplinev2.py fits its spline with; test-only.
     "pydl>=1.0.1,<2.0.0",
@@ -295,7 +295,7 @@ dev = [
     # it wants a whole-suite run with per-test coverage contexts (about +33% on
     # top of the suite, measured), which is not something to do on every
     # commit.
-    "coverage>=7.18.0,<8.0",
+    "coverage>=7.18.1,<8.0",
     "pytest-cov>=6.0,<8.0",
 ]
 
