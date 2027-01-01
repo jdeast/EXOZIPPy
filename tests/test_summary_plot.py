@@ -1631,11 +1631,20 @@ def test_the_wrapup_nea_file_matches_the_results_csv(kelt4_fit):
       -- the real planet/star archive_objects hooks, end to end.
     """
     results = kelt4_fit.parent / "fitresults" / "KELT-4A_results.csv"
-    rows = {
-        ln.split(",")[0]: ln.split(",")[1:]
-        for ln in results.read_text().splitlines()
-        if not ln.startswith("#")
-    }
+    lines = results.read_text().splitlines()
+    header = [c.strip() for c in lines[0][2:].split(",")]
+    rows = {}
+    for ln in lines:
+        if ln.startswith("#"):
+            continue
+        row = dict(zip(header, ln.split(",")))
+        # the mode-keyed layout: the combined posterior is mode 'all'
+        if row.get("mode", "all") == "all":
+            rows[row["parname"]] = (
+                row["value"],
+                row["up_err"],
+                row["low_err"],
+            )
     objs = _nea_objects(kelt4_fit.parent / "fitresults" / "KELT-4A_nea.csv")
 
     planet, star = objs["KELT-4A b"], objs["KELT-4A"]
