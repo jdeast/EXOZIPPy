@@ -58,6 +58,22 @@ def test_a_supporting_sampler_is_not_warned_about(method, caplog):
     assert caplog.text == ""
 
 
+def test_checkpointed_numpyro_is_not_warned_about(caplog):
+    """
+    Given maxtime set and numpyro with checkpointing on,
+    When the check runs,
+    Then nothing is said: the checkpointed sampler stops between chunks
+      (samplers/nuts_checkpoint.py).
+    """
+    with caplog.at_level(logging.WARNING):
+        warned = run.warn_maxtime_unsupported(
+            "numpyro", 3600.0, checkpoint_every=100
+        )
+
+    assert warned is False
+    assert caplog.text == ""
+
+
 def test_no_warning_when_maxtime_is_unset(caplog):
     """
     Given no maxtime,
@@ -82,7 +98,9 @@ def test_the_check_runs_after_the_missing_backend_fallback():
     """
     source = inspect.getsource(run._run_fit)
     fallback = source.index('method = "nuts"')
-    check = source.index("warn_maxtime_unsupported(method, maxtime)")
+    check = source.index(
+        "warn_maxtime_unsupported(\n                method, maxtime"
+    )
 
     assert fallback < check
 

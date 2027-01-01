@@ -694,3 +694,163 @@ def test_a_checkpoint_this_run_cannot_resume_is_refused(tmp_path):
             run_module.run_fit(config, user_params=user_params)
     finally:
         os.chdir(cwd)
+
+
+def _sample_sized(model, draws, tune, seed=7):
+    from pymc.sampling.jax import sample_jax_nuts
+
+    with model:
+        return sample_jax_nuts(
+            draws=draws,
+            tune=tune,
+            chains=2,
+            chain_method="vectorized",
+            random_seed=seed,
+            progressbar=False,
+            compute_convergence_checks=False,
+            nuts_sampler="numpyro",
+        )
+
+
+@pytest.mark.slow
+def test_a_converged_fit_stops_drawing_early(tmp_path, caplog):
+    """
+    Given a checkpointed numpyro fit of an easy posterior with a draws budget
+      far above what the early-stop thresholds need,
+    When it samples,
+    Then it logs the PTDE samplers' convergence line after each chunk,
+      stops at a chunk boundary once the test passes, returns only the draws
+      it took, and a rerun of the saved checkpoint draws no more.
+    """
+    import logging
+    import pickle
+
+    path = str(tmp_path / "fit_nutsckpt.pkl")
+    fp = nc.fingerprint({"model": "x"}, draws=2000)
+    kw = dict(min_ess=100, max_rhat=1.05)
+    with (
+        caplog.at_level(logging.INFO),
+        nc.checkpointed_numpyro(path, 100, fp, **kw),
+    ):
+        idata = _sample_sized(_model(), draws=2000, tune=100)
+
+    n = idata.posterior.sizes["draw"]
+    assert n < 2000 and n % 100 == 0
+    assert "NUTS convergence @ 100 draws" in caplog.text
+    assert f"converged at {n} of 2000 draws" in caplog.text
+    with open(path, "rb") as fh:
+        ck = pickle.load(fh)
+    assert ck["stopped"] == "converged" and ck["done"] == n
+
+    caplog.clear()
+    with (
+        caplog.at_level(logging.INFO),
+        nc.checkpointed_numpyro(path, 100, fp, **kw),
+    ):
+        again = _sample_sized(_model(), draws=2000, tune=100)
+    assert again.posterior.sizes["draw"] == n
+    assert "NUTS convergence" not in caplog.text
+
+
+def test_the_early_stop_reads_the_log_posterior_not_its_negation(tmp_path):
+    """
+    Given numpyro's potential energy, which pymc sets to MINUS the log
+      posterior,
+    When the early stop builds its lp,
+    Then lp is the model's log posterior at each draw (the stuck-chain mask
+      keeps the chains with the HIGHEST lp).
+    """
+    model = _model()
+    path = str(tmp_path / "fit_nutsckpt.pkl")
+    fp = nc.fingerprint({"model": "x"}, draws=20)
+    with nc.checkpointed_numpyro(path, 10, fp):
+        _sample_sized(model, draws=20, tune=10)
+    import pickle
+
+    with open(path, "rb") as fh:
+        ck = pickle.load(fh)
+    samples = nc._concat(ck["samples"])
+    pe = nc._concat(ck["fields"])["potential_energy"]
+    logp = model.compile_logp()
+    name = model.value_vars[0].name
+    x = np.asarray(samples[0])[0, 3]
+    np.testing.assert_allclose(-pe[0, 3], logp({name: x}), rtol=1e-6)
+
+
+class _Clock:
+    """The sampler's clock: every reading is 10 s after the last,
+    so each chunk 'takes' 10 s and the maxtime arithmetic is exact."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        self.t += 10.0
+        return self.t
+
+
+def test_maxtime_stops_between_draw_chunks(tmp_path, monkeypatch):
+    """
+    Given a checkpointed numpyro fit whose chunks take 10 s each and a
+      maxtime that leaves room for the warmup and one chunk of draws,
+    When it samples,
+    Then it stops before the chunk that would end past maxtime and returns
+      the draws it has.
+    """
+    monkeypatch.setattr(nc, "_clock", _Clock())
+    path = str(tmp_path / "fit_nutsckpt.pkl")
+    fp = nc.fingerprint({"model": "x"}, draws=40)
+    # readings: start 10; first (warmup) chunk 20 -> 30, so 10 s per chunk;
+    # check 40 (+10 = 50 <= 55): draw chunk 50 -> 60; check 70 (+10 > 55)
+    with nc.checkpointed_numpyro(path, 10, fp, maxtime=55.0):
+        idata = _sample_sized(_model(), draws=40, tune=10)
+    assert idata.posterior.sizes["draw"] == 10
+
+
+def test_maxtime_in_the_warmup_keeps_the_checkpoint(tmp_path, monkeypatch):
+    """
+    Given a checkpointed numpyro fit whose maxtime runs out inside the
+      warmup,
+    When it samples,
+    Then it raises MaxtimeInWarmupError naming the rerun, and the checkpoint
+      holds the warmup steps taken, for the rerun to resume.
+    """
+    import pickle
+
+    monkeypatch.setattr(nc, "_clock", _Clock())
+    path = str(tmp_path / "fit_nutsckpt.pkl")
+    fp = nc.fingerprint({"model": "x"}, draws=20)
+    with (
+        nc.checkpointed_numpyro(path, 10, fp, maxtime=25.0),
+        pytest.raises(nc.MaxtimeInWarmupError, match="rerun"),
+    ):
+        _sample_sized(_model(), draws=20, tune=30)
+    with open(path, "rb") as fh:
+        ck = pickle.load(fh)
+    assert ck["warm"] == 10 and ck["done"] == 0
+
+
+def test_maxtime_before_the_first_draw_keeps_the_checkpoint(
+    tmp_path, monkeypatch
+):
+    """
+    Given a checkpointed numpyro fit whose warmup ends exactly when maxtime
+      leaves no room for a chunk of draws,
+    When it samples,
+    Then it raises MaxtimeInWarmupError (there is nothing to return) rather
+      than postprocess zero draws, and the checkpoint holds the warmup.
+    """
+    import pickle
+
+    monkeypatch.setattr(nc, "_clock", _Clock())
+    path = str(tmp_path / "fit_nutsckpt.pkl")
+    fp = nc.fingerprint({"model": "x"}, draws=20)
+    # readings: start 10; warmup chunk 20 -> 30; check 40 (+10 > 35)
+    with (
+        nc.checkpointed_numpyro(path, 10, fp, maxtime=35.0),
+        pytest.raises(nc.MaxtimeInWarmupError, match="no draws"),
+    ):
+        _sample_sized(_model(), draws=20, tune=10)
+    with open(path, "rb") as fh:
+        ck = pickle.load(fh)
+    assert ck["warm"] == 10 and ck["done"] == 0

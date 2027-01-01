@@ -1406,8 +1406,10 @@ test was made and whether it passed.
 **Rope, not gates.** The test changes only WHEN the early stop fires. It
 never kills a run or discards draws; a run it holds simply continues to its
 `draws` budget or `maxtime`, and the wrap-up reports the drift. Per sampler:
-`ptde` and `ptde_async` are the only callers of `converged_on_tail` (the
-early stop); `nuts`/`numpyro`/`blackjax`/`nutpie`, `demc`/`demcz` and
+`ptde`, `ptde_async` and checkpointed `numpyro` are the callers of
+`converged_on_tail` (the early stop; numpyro runs it after every chunk of
+`checkpoint_every` draws, `samplers/nuts_checkpoint.py`, and not at all
+with `checkpoint_every: 0`); `nuts`/`blackjax`/`nutpie`, `demc`/`demcz` and
 `nested` have no early stop, so only the wrap-up report applies to them
 (for independent chains the ensemble mean is just a less noisy view of each
 chain's own trend, and the test is valid there too). Tests:
