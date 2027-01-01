@@ -770,7 +770,7 @@ def test_gradients_are_finite_on_both_backends(example):
         "star.pm_ra",
         "star.distance",
         "star.rv",
-        "orbit.tc",
+        "orbit.phase",
     ):
         assert any(n.startswith(want) for n in names), want
     scale = max(float(np.max(np.abs(g))) for g in g_c)
@@ -830,10 +830,10 @@ def test_a_map_fit_recovers_the_injected_planet_and_zero_points(example):
 
     x0 = np.concatenate([np.ravel(start[v.name]) for v in rvs]).astype(float)
     k_msini = names.index("planet.msini_raw")
-    k_tc = names.index("orbit.tc_raw")
+    k_phase = names.index("orbit.phase_raw")
     off = np.cumsum([0] + sizes)
     x0[off[k_msini]] += 0.05
-    x0[off[k_tc]] += 0.05
+    x0[off[k_phase]] += 0.05
     res = minimize(
         lambda x: -logp(unpack(x)),
         x0,

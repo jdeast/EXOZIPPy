@@ -50,15 +50,14 @@ def get_symbol_map(config, system_config):
         "inc": "inc",
         "sini": "sini",
         "tc": "tc",
-        # The conjunction SAMPLED near the data when the user's epoch is far
-        # from it (Orbit.tc_epoch); seeded by a stage-3 hint and in no
-        # relation, but mapped so each orbit has its own leaf symbol.
-        "tc_sampled": "tc_sampled",
-        # The transit time and its sampled-epoch twin (`fittt`), mapped for
-        # the same reason: a stage-3 hint seeds them, and an unmapped name
-        # would be one leaf symbol shared by every orbit.
+        # The sampled conjunction PHASE; solved from the resolved tc/tt by a
+        # solver the orbit registers at stage 3 and in no relation, but
+        # mapped so each orbit has its own leaf symbol.
+        "phase": "phase",
+        # The transit time (`fittt`), mapped for the same reason: a solver
+        # seeds it, and an unmapped name would be one leaf symbol shared by
+        # every orbit.
         "tt": "tt",
-        "tt_sampled": "tt_sampled",
         # `tp` appears in no relation -- sympy hangs on the Kepler equation,
         # which is exactly why the tc solver below is a one-way channel -- but
         # it MUST be mapped anyway (review 8.1.1).  A mapped path becomes a
@@ -383,7 +382,7 @@ def register_solvers(config_manager):
 
     def _tt_solver(source):
         def solver(resolved, system_config, index):
-            """orbit.tt (or tt_sampled) from the resolved conjunction: the
+            """orbit.tt from the resolved conjunction: the
             time of minimum projected separation is `tc + (T_T - T_C)` at the
             resolved e, omega, cos i and P (`physics.tt_minus_tc`, the same
             function the model evaluates, with xp=np).  One-way and
@@ -413,9 +412,6 @@ def register_solvers(config_manager):
 
     config_manager.register_custom_solver(
         "orbit.tt", _tt_solver("tc"), standalone=True
-    )
-    config_manager.register_custom_solver(
-        "orbit.tt_sampled", _tt_solver("tc_sampled"), standalone=True
     )
 
     # ------------------------------------------------------------------

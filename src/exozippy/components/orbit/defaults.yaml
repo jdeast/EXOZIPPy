@@ -36,20 +36,19 @@ orbit:
       default:
         func_name: "calc_n"
         deps: [ "period" ]
-  # The sampled conjunction time is the OBSERVED one, in BJD_TDB -- the frame
-  # every published mid-transit time is quoted in, so a literature seed or
-  # prior lands on the right quantity.  The Kepler solves run in the TARGET
-  # frame (components/ltt.py retards the observation times), and take their
-  # epoch from tc_target below, never from here.  JDE 2026-09-22: the plain
-  # names carry BJD_TDB; the target frame is `*_target`.
+  # The conjunction time is the OBSERVED one, in BJD_TDB -- the frame every
+  # published mid-transit time is quoted in, so a literature seed or prior
+  # lands on the right quantity.  The Kepler solves run in the TARGET frame
+  # (components/ltt.py retards the observation times), and take their epoch
+  # from tc_target below, never from here.  JDE 2026-09-22: the plain names
+  # carry BJD_TDB; the target frame is `*_target`.
   #
   # `tc` is the conjunction at the USER's epoch -- the one their seed (or
-  # prior) names.  It is SAMPLED directly when that epoch already lies within
-  # half a period of the data's time center, and otherwise DERIVED from
-  # `tc_sampled`, the same conjunction a whole number of periods later, near
-  # the data, where it is nearly uncorrelated with the period (JDE
-  # 2026-10-07; orbit.md, "tc is SAMPLED near the data").  debug_print
-  # because the startup table should show it in both roles.
+  # prior) names.  It is DERIVED from the sampled `phase` (below), except on
+  # an orbit whose `tc` the user pinned, bounded or linked, where it is
+  # sampled directly inside a one-period window around the seed (orbit.md,
+  # "The sampled conjunction PHASE").  debug_print because the startup table
+  # should show it in both roles.
   tc:
     lower: 2000000.0
     upper: 3000000.0
@@ -61,45 +60,44 @@ orbit:
     description: "Time of Conjunction"
     debug_print: true
     expressions:
-      from_sampled:
-        func_name: "calc_tc_from_sampled"
-        deps: [ "tc_sampled", "period", "_tc_epoch" ]
-      # `fittt` at the user's epoch: the conjunction from the sampled time
-      # of minimum projected separation (orbit.md, "Sampling the transit
-      # time").
+      from_phase:
+        func_name: "calc_time_from_phase"
+        deps: [ "phase", "period", "_tc_ref", "_tc_epoch" ]
+      # `fittt`: the conjunction from the time of minimum projected
+      # separation (orbit.md, "Sampling the transit time").
       from_tt:
         func_name: "calc_tc_from_tt"
         deps: [ "tt", "ecc", "omega", "cosi", "period" ]
-  # The conjunction the sampler actually moves on an orbit whose user epoch
-  # is far from the data: `_tc_epoch` (Orbit.tc_epoch) whole periods after
-  # the user's, so within half a period of the data's time center.  INTERNAL:
-  # not reported (the user-epoch `tc` and the optimal-epoch `t0` are), and a
-  # restart file writes it back as `tc` at the user's epoch (`restart_as`),
-  # so the next fit chooses the same sampled epoch and means the same thing.
-  tc_sampled:
-    lower: 2000000.0
-    upper: 3000000.0
-    initval: 2460000.0
-    init_scale: 0.001
-    unit: "d"
-    internal_unit: "d"
-    latex: "T_{C,\\rm sampled}"
-    description: "Time of Conjunction (sampled epoch)"
+  # The conjunction PHASE the sampler moves, in [-1/2, 1/2): the sampled time
+  # (tc, or tt on a `fittt` orbit) is `_tc_ref + (phase - _tc_epoch) P`, where
+  # `_tc_ref` is the seeded time moved `_tc_epoch` whole periods to the data's
+  # information-weighted epoch.  The window is one period of the SAMPLED
+  # period, whatever it is, so a period the data barely constrain is neither
+  # truncated nor duplicated, and uniform in phase is uniform in the
+  # conjunction time over one period.  INTERNAL: not reported, and a restart
+  # file writes it back as `tc` at the user's epoch (`restart_as`).  Its
+  # start is solved from the resolved tc/tt and period
+  # (Orbit._register_phase_solver), so a user's seed is reproduced exactly.
+  phase:
+    lower: -0.5
+    upper: 0.5
+    initval: 0.0
+    init_scale: 0.0001
+    unit: ""
+    internal_unit: ""
+    latex: "\\phi_C"
+    description: "Conjunction Phase (sampled)"
     print_to_table: false
     restart_as: "tc"
-    expressions:
-      # `fittt` on a shifted orbit: from the transit time at the same epoch.
-      from_tt_sampled:
-        func_name: "calc_tc_from_tt"
-        deps: [ "tt_sampled", "ecc", "omega", "cosi", "period" ]
   # The time of MINIMUM PROJECTED SEPARATION, EXOFASTv2's T_T: the center
   # of the transit, which on an inclined eccentric orbit is not the
   # conjunction (Csizmadia 2020 eq 14; physics.tt_minus_tc).  An observed
-  # BJD_TDB time like `tc`.  SAMPLED by default on a transit-timed orbit
-  # (`fittt`), with `tc` derived from it, because a transit pins T_T almost
-  # independently of e, omega and i while T_C has to move with them;
-  # REPORTED where `tc` is sampled.  Absent on an orbit no transit times.
-  # Bounds and start come from the orbit's stage 3, as tc's do.
+  # BJD_TDB time like `tc`.  On a transit-timed orbit (`fittt`, the
+  # default there) the phase drives `tt` and `tc` is derived from it,
+  # because a transit pins T_T almost independently of e, omega and i while
+  # T_C has to move with them; REPORTED where the phase drives `tc`.
+  # Sampled directly only where the user pinned, bounded or linked it.
+  # Absent on an orbit no transit times.
   tt:
     lower: 2000000.0
     upper: 3000000.0
@@ -111,23 +109,12 @@ orbit:
     description: "Time of Minimum Projected Separation"
     debug_print: true
     expressions:
+      from_phase:
+        func_name: "calc_time_from_phase"
+        deps: [ "phase", "period", "_tc_ref", "_tc_epoch" ]
       from_tc:
         func_name: "calc_tt"
         deps: [ "tc", "ecc", "omega", "cosi", "period" ]
-  # The transit time the sampler moves on a `fittt` orbit whose user epoch
-  # is far from the data -- `tc_sampled`'s twin, internal like it, and
-  # written back by a restart file as `tt` at the user's epoch.
-  tt_sampled:
-    lower: 2000000.0
-    upper: 3000000.0
-    initval: 2460000.0
-    init_scale: 0.001
-    unit: "d"
-    internal_unit: "d"
-    latex: "T_{T,\\rm sampled}"
-    description: "Time of Minimum Projected Separation (sampled epoch)"
-    print_to_table: false
-    restart_as: "tt"
   # EXOFASTv2's T_0: the conjunction at the integer epoch that minimizes its
   # covariance with the period, so its uncertainty is the smallest any
   # epoch's is.  The node is the conjunction at the SAMPLED epoch; the

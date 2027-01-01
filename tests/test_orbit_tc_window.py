@@ -1,7 +1,11 @@
-"""The hard tc window must be one full period of the period the USER set.
+"""The hard window of a `tc` the user fixes must be one full period of the
+period the USER set.
 
-`tc` is periodic (tc and tc + P are the same solution), so `tc_init +/- P/2`
-is the right hard bound.  The trap is *which* P: the window is computed in
+Every orbit samples its conjunction PHASE, whose window is one period of the
+sampled period by construction (orbit.md, "The sampled conjunction PHASE").
+An orbit whose `tc` the user pinned, bounded or linked samples `tc` itself,
+and `tc` is periodic (tc and tc + P are the same solution), so `tc_init +/-
+P/2` is its hard bound -- these tests pin `tc` to reach that path.  The trap is *which* P: the window is computed in
 stage 3 (`Orbit.register_parameters`), which runs BEFORE the relaxation
 engine reconciles `period:` with `logP:`.  Reading `logP`'s resolved initval
 alone therefore returned its defaults.yaml value (1.0 -> 10 d) for every fit
@@ -20,7 +24,15 @@ TC = 2460000.0
 
 def _window(user_params, names=("b",)):
     """Return the per-orbit half-width of the manifest's tc window, in days."""
-    cm = ConfigManager(dict(user_params))
+    # Pin every tc: a fixed tc is sampled directly, in this window.
+    user_params = {
+        k: (dict(v, sigma=0) if k.endswith(".tc") else v)
+        for k, v in user_params.items()
+    }
+    cm = ConfigManager(
+        dict(user_params),
+        system_config={"orbit": [{"name": n} for n in names]},
+    )
     orbit = Orbit([{"name": n} for n in names], cm)
     orbit.register_parameters(system=None)
     entry = orbit.manifest["tc"]

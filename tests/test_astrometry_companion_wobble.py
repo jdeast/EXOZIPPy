@@ -713,14 +713,19 @@ def test_companion_target_orbit_is_recovered_from_a_displaced_start(
     ]
     start = _start(fit_sys, fit_model)
     bigom0 = float(_at(fit_model, nodes, start)[0])
+    # BFGS can stop early on this ridge (Omega, omega, tc) -- L-BFGS-B
+    # always does -- and where it stops depends on rounding along the path,
+    # so one restart from its own stopping point finishes the climb.
+    best = start
     with fit_model:
-        best = pm.find_MAP(
-            start=start,
-            method="BFGS",  # L-BFGS-B stalls on this ridge (Omega, omega, tc)
-            progressbar=False,
-            maxeval=20000,
-            tol=1e-12,
-        )
+        for _ in range(2):
+            best = pm.find_MAP(
+                start={v.name: best[v.name] for v in fit_model.value_vars},
+                method="BFGS",
+                progressbar=False,
+                maxeval=20000,
+                tol=1e-12,
+            )
     bigom, cosi, ecc, period = (float(x) for x in _at(fit_model, nodes, best))
 
     # Assert: the start really was displaced, and the fit came back.

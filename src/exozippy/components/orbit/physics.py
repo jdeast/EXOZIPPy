@@ -588,17 +588,20 @@ def calc_same(value):
 
 
 @register_physics
-def calc_tc_from_sampled(tc_sampled, period, _tc_epoch):
-    """The conjunction at the USER's epoch from the one SAMPLED near the data.
+def calc_time_from_phase(phase, period, _tc_ref, _tc_epoch):
+    """The sampled time (``tc``, or ``tt`` on a `fittt` orbit) at the USER's
+    epoch, from the conjunction PHASE the sampler moves.
 
-    ``tc_sampled`` is the conjunction ``_tc_epoch`` (an integer per orbit,
-    fixed at stage 3) whole periods after the user's seed, chosen so it lies
-    at the information-weighted epoch of the data (``Orbit._sampling_epochs``); this
-    walks it back, so the period's uncertainty propagates into ``tc`` exactly
-    as it does into any conjunction quoted away from the data.  orbit.md, "tc
-    is SAMPLED near the data".
+    ``_tc_ref`` is the seeded time moved ``_tc_epoch`` (an integer per orbit,
+    fixed at stage 3) whole periods to the data's information-weighted epoch
+    (``Orbit._sampling_epochs``); the phase places the time within one period
+    of it, ``_tc_ref + phase * P``, and the ``- _tc_epoch * P`` walks it back to
+    the user's epoch, so the period's uncertainty propagates into ``tc``
+    exactly as it does into any conjunction quoted away from the data.  The
+    window is one period of the SAMPLED period, whatever it is.  orbit.md,
+    "The sampled conjunction PHASE".
     """
-    return tc_sampled - _tc_epoch * period
+    return _tc_ref + (phase - _tc_epoch) * period
 
 
 @register_physics

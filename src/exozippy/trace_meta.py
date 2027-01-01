@@ -99,7 +99,7 @@ REPORT_ONLY_ATTR = "exozippy_report_only_vars"
 
 # {sampled variable: derived variable} for the SAMPLED parameters a restart
 # file writes as a derived sibling instead (defaults.yaml `restart_as:`;
-# orbit.tc_sampled -> orbit.tc, the conjunction at the user's epoch).  Read
+# orbit.phase -> orbit.tc, the conjunction at the user's epoch).  Read
 # by mkparam, which has no System.  Absent on a trace with no such
 # parameter, and on every trace written before they existed -- which has no
 # such variable to alias, so "absent" is the truth about it.
@@ -782,9 +782,9 @@ def check_trace_coordinates(idata, model, trace_path) -> None:
 
     The structural hash covers the config and the params file, never the
     code, so newer code can choose different sampled coordinates for the same
-    files -- the one case so far is the conjunction sampled near the data
-    (orbit.md, "tc is SAMPLED near the data"), which turns an orbit's sampled
-    ``orbit.tc`` into ``orbit.tc_sampled``.  Such a trace has nothing to
+    files -- e.g. the conjunction PHASE (orbit.md, "The sampled conjunction
+    PHASE"), which turns an orbit's sampled ``orbit.tc`` or
+    ``orbit.tc_sampled`` into ``orbit.phase``.  Such a trace has nothing to
     decode this model's raw draws from, and every later step would fail far
     from the cause (or worse, regenerate the deterministics from start
     values).  Raised here, naming what is missing and the remedy.
@@ -797,8 +797,8 @@ def check_trace_coordinates(idata, model, trace_path) -> None:
             f"STALE TRACE: {trace_path} has no draws of {missing}, which "
             f"this model SAMPLES. It was written by code that sampled "
             f"different coordinates for the same config and params file "
-            f"(e.g. an orbit's conjunction, now sampled near the data's time "
-            f"center as `tc_sampled`).\n"
+            f"(e.g. an orbit's conjunction, now sampled as the phase "
+            f"`orbit.phase`).\n"
             f"REMEDY: re-sample with 'sampler: {{recompute_trace: true}}'."
             f"\n{_BANNER}"
         )

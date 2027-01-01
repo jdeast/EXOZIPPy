@@ -62,7 +62,7 @@ poetry run exozippy hd114762.yaml
 `hd114762.yaml` was sampled once (2026-11-04; the config's numpyro
 settings, 4 chains x (1000 tune + 3000 draws)).  It did NOT converge to the
 code's thresholds: 250 divergences after tuning, max Rhat 1.014
-(`planet.bs`), min ESS 312 (`orbit.tc_sampled`).  The reason is physical:
+(`planet.bs`), min ESS 312 (`orbit.tc_sampled`, since renamed `orbit.phase`).  The reason is physical:
 without RVs the orbit is nearly face-on (cos i = 0.966 +/- 0.027, against
 its bound) and e and omega are then barely constrained (secosw, sesinw =
 0.00 +/- 0.41, -0.03 +/- 0.38).  The well-measured quantities:

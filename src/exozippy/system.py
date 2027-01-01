@@ -1951,7 +1951,7 @@ class System(Component):
 
     def restart_aliases(self):
         """``{sampled label: derived label}`` for every built Parameter whose
-        defaults.yaml declares ``restart_as:`` (``orbit.tc_sampled`` ->
+        defaults.yaml declares ``restart_as:`` (``orbit.phase`` ->
         ``orbit.tc``).  Stamped on the trace (``trace_meta.RESTART_AS_ATTR``)
         for mkparam, which writes the restart file's start value under the
         derived name -- what a user writes, and what the next fit re-reads to

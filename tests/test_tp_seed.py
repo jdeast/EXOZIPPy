@@ -149,30 +149,31 @@ def test_no_tp_seed_leaves_tc_at_its_backstop():
 
 
 # ---------------------------------------------------------------------------
-# 3. The stage-3 tc window has to move with it
+# 3. The phase's stage-3 reference conjunction has to move with it
 # ---------------------------------------------------------------------------
 
 
 def _window(user_params):
-    """(centre, half-width) of the manifest's tc window, in days."""
+    """The phase's reference conjunction and its window's half-width in
+    days (half a seeded period: the phase spans [-1/2, 1/2))."""
     cm = ConfigManager(dict(user_params), system_config=dict(_CONFIG))
     orbit = Orbit(_CONFIG["orbit"], cm)
     orbit.register_parameters(system=None)
-    entry = orbit.manifest["tc"]
-    lo = np.atleast_1d(entry["lower"])
-    up = np.atleast_1d(entry["upper"])
-    return (lo + up) / 2.0, (up - lo) / 2.0
+    assert orbit.epoch_modes == ["phase"]
+    return np.asarray(orbit.tc_ref), np.asarray(
+        [orbit._seeded_period((1,))[0] / 2.0]
+    )
 
 
-def test_the_tc_window_is_centred_on_the_tp_implied_conjunction():
+def test_the_phase_is_measured_from_the_tp_implied_conjunction():
     """
     Given a params file that seeds `tp` and not `tc`,
     When the orbit declares its parameters at stage 3 -- BEFORE the engine
       has solved anything,
-    Then the hard tc window is centred on the conjunction tp implies.
-      Centring it on the defaults.yaml backstop instead put the solved tc
-      ~5000 d outside its own bounds, which is a fatal start-value error
-      naming a parameter the user never wrote.
+    Then the phase's reference conjunction is the one tp implies.
+      Measuring it from the defaults.yaml backstop instead put the solved
+      start phase ~5000 d / P outside its own [-1/2, 1/2) window, which is a
+      fatal start-value error naming a parameter the user never wrote.
     """
     centre, half = _window(_params(**{"orbit.b.tp": {"initval": TP}}))
 
@@ -181,12 +182,12 @@ def test_the_tc_window_is_centred_on_the_tp_implied_conjunction():
     np.testing.assert_allclose(half, [PERIOD / 2.0])
 
 
-def test_a_user_tc_still_centres_the_window():
+def test_a_user_tc_is_still_the_reference():
     """
     Given both tc and tp seeded,
-    When the window is declared,
-    Then it is centred on the user's tc -- the window must agree with the
-      solver about which value wins, or the two disagree by a period.
+    When the phase's reference is chosen,
+    Then it is the user's tc -- the reference must agree with the solver
+      about which value wins, or the two disagree by a period.
     """
     centre, _ = _window(
         _params(

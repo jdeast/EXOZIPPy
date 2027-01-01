@@ -41,7 +41,7 @@
   "orbit.sesinw_raw": [
    0.0
   ],
-  "orbit.tc_sampled_raw": [
+  "orbit.phase_raw": [
    0.0
   ],
   "orbit.xbigomega_raw": [
@@ -110,7 +110,7 @@
   "POT:logit_uniform_prior.orbit.logP": -1.6085843940399494,
   "POT:logit_uniform_prior.orbit.secosw": -2.051021223381771,
   "POT:logit_uniform_prior.orbit.sesinw": -1.5247083064863947,
-  "POT:logit_uniform_prior.orbit.tc_sampled": -1.3862943611198906,
+  "POT:logit_uniform_prior.orbit.phase": -1.3862943611198906,
   "POT:logit_uniform_prior.orbit.xbigomega": -1.3863031568263726,
   "POT:logit_uniform_prior.orbit.ybigomega": -1.3863855696114586,
   "POT:logit_uniform_prior.planet.log_q": -1.6336116906951328,
@@ -170,7 +170,7 @@
   "RV:orbit.logP_raw": -0.9189385332046727,
   "RV:orbit.secosw_raw": -0.9189385332046727,
   "RV:orbit.sesinw_raw": -0.9189385332046727,
-  "RV:orbit.tc_sampled_raw": -0.9189385332046727,
+  "RV:orbit.phase_raw": -0.9189385332046727,
   "RV:orbit.xbigomega_raw": -0.9189385332046727,
   "RV:orbit.ybigomega_raw": -0.9189385332046727,
   "RV:planet.log_q_raw": -0.9189385332046727,

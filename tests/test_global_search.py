@@ -323,19 +323,19 @@ def test_blind_transit_fit_seeds_period_epoch_and_radius_ratio(tmp_path):
     assert cm.initval_source("orbit", "tc", 0) == "data"
 
 
-def test_the_seeded_tc_window_is_the_seeded_period(tmp_path):
+def test_the_phase_is_measured_from_the_searched_epoch(tmp_path):
     """Given a blindly seeded transit fit,
-    when the orbit declares tc's hard window at stage 2,
-    then it is the SEARCHED epoch +/- half the SEARCHED period.
+    when the orbit chooses its phase's reference conjunction at stage 3,
+    then it is the SEARCHED epoch, moved by whole SEARCHED periods.
 
     The stage-1a placement exists for exactly this: a seed pushed at stage 2
-    would race the orbit component, and a window built around the
-    defaults.yaml 2460000 would make the searched epoch unreachable (and
-    fatal, per Parameter.build_pymc).
+    would race the orbit component, and a reference built around the
+    defaults.yaml 2460000 would put the searched epoch thousands of periods
+    outside the phase's one-period window (fatal, per Parameter.build_pymc).
 
-    A transit fit samples the time of minimum projected separation by
-    default (`fittt`), so the window sits on `tt`, around the searched tc;
-    the derived tc carries none."""
+    A transit fit samples the phase of the time of minimum projected
+    separation by default (`fittt`), so both `tt` and `tc` are derived and
+    carry no window."""
     # Arrange
     config = transit_config(tmp_path)
 
@@ -345,14 +345,12 @@ def test_the_seeded_tc_window_is_the_seeded_period(tmp_path):
     # Assert
     tc = initval(system, "orbit", "tc")
     period = initval(system, "orbit", "period")
-    assert np.isneginf(np.atleast_1d(system.orbit.manifest["tc"]["lower"])[0])
-    window = system.orbit.manifest["tt"]
-    assert float(np.atleast_1d(window["lower"])[0]) == pytest.approx(
-        tc - 0.5 * period
-    )
-    assert float(np.atleast_1d(window["upper"])[0]) == pytest.approx(
-        tc + 0.5 * period
-    )
+    orbit = system.orbit
+    assert orbit.epoch_modes == ["phase_tt"]
+    assert np.isneginf(np.atleast_1d(orbit.manifest["tc"]["lower"])[0])
+    assert np.isneginf(np.atleast_1d(orbit.manifest["tt"]["lower"])[0])
+    k = int(orbit.tc_epoch[0])
+    assert float(orbit.tc_ref[0]) == pytest.approx(tc + k * period)
 
 
 def test_blind_rv_fit_seeds_period_epoch_and_semi_amplitude(tmp_path):

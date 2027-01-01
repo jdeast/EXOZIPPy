@@ -280,7 +280,7 @@ guessed shift here would move the reported epoch. The integer it chose is on
 
 `restart_as: "<sibling>"` is the third declaration of this kind: a SAMPLED
 parameter whose start value the restart file writes under a DERIVED sibling's
-name (`orbit.tc_sampled` -> `tc`). See `src/exozippy/run.md`.
+name (`orbit.phase` -> `tc`). See `src/exozippy/run.md`.
 
 ## Structural priors: a prior that is part of the parameterization (review 2.2.21)
 

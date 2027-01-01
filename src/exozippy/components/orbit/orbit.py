@@ -1275,6 +1275,28 @@ class Orbit(Component):
             [cm.to_internal(f"{prefix}.{i}.{name}", val[i]) for i in range(n)]
         )
 
+    def _resolve_scale(self, name, shape):
+        """This orbit's stage-3 ``init_scale`` for ``name`` in INTERNAL
+        units, one per element: `_seed_internal`'s reading of the scale.  A
+        scale converts with the same factor as the value."""
+        cm = self.config_manager
+        n = int(np.prod(shape))
+        val = cm.resolve(self.prefix, name, shape=(n,), names=self.names)[
+            "init_scale"
+        ]
+        if val is None:
+            raise ValueError(
+                f"[{self.prefix}] '{name}' resolves no init_scale; "
+                f"defaults.yaml declares one."
+            )
+        val = np.broadcast_to(np.atleast_1d(val).astype(float), (n,))
+        return np.array(
+            [
+                cm.to_internal(f"{self.prefix}.{i}.{name}", val[i])
+                for i in range(n)
+            ]
+        )
+
     def _seeded_period(self, shape):
         """The per-orbit period in days implied by the stage-2 seeds.
 
@@ -1382,42 +1404,89 @@ class Orbit(Component):
             out = np.where(use_tt, implied, out)
         return out
 
-    # Which conjunction the sampler moves, per orbit (orbit.md, "tc is
-    # SAMPLED near the data").  `user`: the one the user's seed names, which
-    # is already within half a period of the data's information-weighted epoch -- exactly
-    # the graph every orbit had before (JDE 2026-10-07).  `shifted`: the
-    # conjunction `tc_epoch` whole periods later, near the data, with `tc` at
-    # the user's epoch derived from it.
+    def _register_phase_solver(self, phased, fittt):
+        """Solve each phased orbit's START phase from the resolved time.
+
+        The phase is the inverse of `physics.calc_time_from_phase` at the
+        engine's own resolved period: `(t - tc_ref) / P + tc_epoch`, with `t`
+        the resolved `tt` on a `fittt` orbit and `tc` elsewhere.  So the
+        derived time at the build start IS the resolved one -- a user's `tc`
+        (or `tt`, or the `tc` a `tp` seed implies) is reproduced exactly,
+        whatever the engine did to the period.  A stage-3 hint could not do
+        that: the period and the `tp`/`tt` implications are not resolved yet.
+
+        One-way and standalone like the `tc` and `tt` solvers
+        (symbolic_physics.py), and registered here rather than there because
+        it needs stage 3's reference epochs.  KeyError, the engine's "not
+        yet" signal, for a time not resolved yet and for an orbit that does
+        not sample the phase.
+        """
+        prefix = self.prefix
+        tc_ref = np.asarray(self.tc_ref, dtype=float)
+        tc_epoch = np.asarray(self.tc_epoch, dtype=float)
+        phased = np.asarray(phased, dtype=bool)
+        fittt = np.asarray(fittt, dtype=bool)
+
+        def solver(resolved, system_config, index):
+            index = int(index)
+            if not phased[index]:
+                raise KeyError(
+                    f"{prefix}.{index} samples its time directly, not a phase"
+                )
+            name = "tt" if fittt[index] else "tc"
+            t = resolved.get(f"{prefix}.{index}.{name}")
+            period = resolved.get(f"{prefix}.{index}.period")
+            if t is None or period is None:
+                raise KeyError(
+                    f"Missing {name} or period for {prefix}.{index}"
+                )
+            return float(
+                (float(t) - tc_ref[index]) / float(period) + tc_epoch[index]
+            )
+
+        self.config_manager.register_custom_solver(
+            f"{prefix}.phase", solver, standalone=True
+        )
+
+    # What the sampler moves for each orbit's epoch (orbit.md, "The sampled
+    # conjunction PHASE").  `phase`: the conjunction phase in [-1/2, 1/2),
+    # one period of the SAMPLED period around the seed moved to the data's
+    # information-weighted epoch, with the time at the user's epoch derived
+    # from it -- every orbit, unless the user wrote something about the time
+    # itself.  `user`: the user pinned, bounded or linked `tc`, each a
+    # statement about a SAMPLED coordinate, so `tc` is sampled directly in a
+    # one-period window around their seed.
     #
-    # Crossed with WHICH time is sampled (`fittt`; orbit.md, "Sampling the
-    # transit time"): on a transit-timed orbit the `_tt` modes sample the
-    # time of minimum projected separation instead and DERIVE the
-    # conjunction from it, and the `_tc` modes REPORT it.  An orbit no
-    # transit times has no `tt` row at all (`user`/`shifted`).
+    # Crossed with WHICH time the phase (or the user's coordinate) is
+    # (`fittt`; orbit.md, "Sampling the transit time"): on a transit-timed
+    # orbit the `_tt` modes take it to be the time of minimum projected
+    # separation and DERIVE the conjunction from it, and the `_tc` modes
+    # REPORT it.  `user_tt` is the user pinning, bounding or linking `tt` on
+    # such an orbit.  An orbit no transit times has no `tt` row at all
+    # (`phase`/`user`).
     EPOCH_MODE_TABLE = {
+        "phase": {
+            "phase": None,
+            "tc": {"expr_key": "from_phase", "force_node": True},
+        },
         "user": {"tc": None},
-        "shifted": {
-            "tc_sampled": None,
-            "tc": {"expr_key": "from_sampled", "force_node": True},
+        "phase_tc": {
+            "phase": None,
+            "tc": {"expr_key": "from_phase", "force_node": True},
+            "tt": {"output_expr_key": "from_tc"},
         },
         "user_tc": {
             "tc": None,
             "tt": {"output_expr_key": "from_tc"},
         },
-        "shifted_tc": {
-            "tc_sampled": None,
-            "tc": {"expr_key": "from_sampled", "force_node": True},
-            "tt": {"output_expr_key": "from_tc"},
+        "phase_tt": {
+            "phase": None,
+            "tt": {"expr_key": "from_phase", "force_node": True},
+            "tc": {"expr_key": "from_tt", "force_node": True},
         },
         "user_tt": {
             "tt": None,
             "tc": {"expr_key": "from_tt", "force_node": True},
-        },
-        "shifted_tt": {
-            "tt_sampled": None,
-            "tc_sampled": {"expr_key": "from_tt_sampled", "force_node": True},
-            "tc": {"expr_key": "from_sampled", "force_node": True},
-            "tt": {"output_expr_key": "from_tc"},
         },
     }
 
@@ -1508,19 +1577,25 @@ class Orbit(Component):
 
     def _user_fixes_tc_support(self):
         """Per orbit: did the user pin, bound or link `tc` itself?
+        (`_user_fixes_support` for `tc`.)"""
+        return self._user_fixes_support("tc")
+
+    def _user_fixes_support(self, name):
+        """Per orbit: did the user pin, bound or link `name` (`tc` or `tt`)?
 
         Each of those is a statement about the SAMPLED coordinate -- `sigma:
         0` holds it, `lower`/`upper` are its hard support, a link ties its
-        value -- and each would silently lose its meaning on a derived `tc`
-        (a pin on a derived element is dropped, a bound becomes a soft
-        barrier, a link refuses an expression).  Such an orbit keeps the
-        user's epoch as the sampled one.  A Gaussian `mu`/`sigma` is not in
-        this list: it means the same thing on the derived `tc`.
+        value -- and each would silently lose its meaning on a time derived
+        from the phase (a pin on a derived element is dropped, a bound
+        becomes a soft barrier, a link refuses an expression).  Such an
+        orbit samples that time directly, at the user's epoch.  A Gaussian
+        `mu`/`sigma` is not in this list: it means the same thing on the
+        derived time.
         """
         user = getattr(self.config_manager, "user_params", None) or {}
         fixed = np.zeros(self.n_elements, dtype=bool)
         for i in range(self.n_elements):
-            for key in (f"{self.prefix}.{i}.tc", f"{self.prefix}.tc"):
+            for key in (f"{self.prefix}.{i}.{name}", f"{self.prefix}.{name}"):
                 entry = user_entry(user, key)
                 if entry is None:
                     continue
@@ -1531,7 +1606,7 @@ class Orbit(Component):
                 ):
                     fixed[i] = True
         for per_elem in self.config_manager.get_element_links(
-            self.prefix, "tc"
+            self.prefix, name
         ).values():
             for i in per_elem:
                 fixed[int(i)] = True
@@ -1838,147 +1913,103 @@ class Orbit(Component):
         self._refuse_static_readers(system)
 
         # 1. Peer into the config (Pre-flight windows)
-        # tc is periodic (tc and tc + P are the same solution), so one full
-        # period is the right hard window -- but it must be centred on the tc
-        # the user actually seeded and scaled by the period they actually
-        # seeded, in every legal spelling of each.  See _seeded_tc (which
-        # covers a `tp:` seed) and _seeded_period.
+        # The seeded conjunction and period, in every legal spelling of each
+        # (_seeded_tc covers a `tp:` or `tt:` seed; _seeded_period a `logP:`
+        # one).  They place the reference epoch of the phase, and the
+        # one-period window of a time the user fixed.
         tc_init = self._seeded_tc(shape)
         period_init = self._seeded_period(shape)
         half_period = period_init / 2.0
 
-        # WHICH conjunction is sampled (JDE 2026-10-07): the one nearest the
-        # data's information-weighted epoch, `tc_epoch` whole periods from the user's seed.
-        # An orbit already within half a period of it (tc_epoch == 0) keeps
-        # exactly the manifest it always had; a shifted one samples
-        # `tc_sampled` in the same one-period window around the moved seed,
-        # and derives `tc` at the user's epoch from it.  orbit.md, "tc is
-        # SAMPLED near the data".
+        # WHICH conjunction the phase is measured from (JDE 2026-10-07): the
+        # one nearest the data's information-weighted epoch, `tc_epoch` whole
+        # periods from the user's seed.  orbit.md, "tc is SAMPLED near the
+        # data".
         self.tc_epoch, self.data_time_center = self._sampling_epochs(
             system, tc_init, period_init
         )
-        shifted = self.tc_epoch != 0
-        tc_sampled_init = tc_init + self.tc_epoch * period_init
 
-        # WHICH TIME is sampled (`fittt`; orbit.md, "Sampling the transit
-        # time"): on a transit-timed orbit, the time of minimum projected
-        # separation by default, with the conjunction derived from it.  Its
-        # START comes from the engine (`orbit.tt` solver: the resolved tc
-        # moved by T_T - T_C at the resolved geometry, which stage 3 does
-        # not have yet -- a params file seeds `inc`, not `cosi`).  Its
-        # one-period WINDOW is centered on the seeded conjunction: T_T - T_C
-        # is minutes against a half-period half-width.
+        # WHICH TIME the epoch coordinate is (`fittt`; orbit.md, "Sampling
+        # the transit time"): on a transit-timed orbit, the time of minimum
+        # projected separation by default, with the conjunction derived from
+        # it.  T_T - T_C is minutes, so the same reference epoch serves both.
         self.tt_timed = self._transit_timed_orbits(system)
         self.fittt = self._resolve_fittt(system)
-        tt_init = tc_init
-        tt_sampled_init = tc_sampled_init
         fittt = np.asarray(self.fittt, dtype=bool)
+
+        # A time the user pinned, bounded or linked is sampled directly, at
+        # their epoch; every other orbit samples the phase (orbit.md, "The
+        # sampled conjunction PHASE").
+        user_tc = self._user_fixes_support("tc")
+        user_tt = fittt & self._user_fixes_support("tt")
+        direct = user_tc | user_tt
+        self.tc_epoch = np.where(direct, 0, self.tc_epoch).astype(int)
+        # The phase's reference time: the seed moved to the data's epoch.
+        self.tc_ref = tc_init + self.tc_epoch * period_init
         self.epoch_modes = [
-            ("shifted" if s else "user")
+            ("user" if d else "phase")
             + ("" if not timed else ("_tt" if on else "_tc"))
-            for s, timed, on in zip(shifted, self.tt_timed, fittt)
+            for d, timed, on in zip(direct, self.tt_timed, fittt)
         ]
 
-        # The window is a MODELLING default, not a validity limit (the
-        # likelihood is finite a period away), so it is an option WITH A GAP
-        # (config.md): NaN on every element whose bound the user wrote, which
-        # `layer_options` reads as "keep the resolved value".  A bare option
-        # replaced the user's box outright -- `tc: {lower: T0 - 0.3, upper:
-        # T0 + 0.3}` built its transform on T0 +/- P/2 (review 1.8.17).  The
-        # user may tighten OR loosen it.  An orbit whose tc the user bounded
-        # is never shifted (`_user_fixes_tc_support`), so the -inf/+inf of a
-        # derived tc is never gapped.
+        # A directly sampled time's window is a MODELLING default, not a
+        # validity limit (the likelihood is finite a period away), so it is
+        # an option WITH A GAP (config.md): NaN on every element whose bound
+        # the user wrote, which `layer_options` reads as "keep the resolved
+        # value".  A bare option replaced the user's box outright -- `tc:
+        # {lower: T0 - 0.3, upper: T0 + 0.3}` built its transform on T0 +/-
+        # P/2 (review 1.8.17).  -inf/+inf on a DERIVED element: no barrier (a
+        # bound nobody stated is no bound), where NaN would fall through to
+        # the defaults.yaml range and add one.  A derived time is never
+        # user-bounded (a bound is what makes it direct), so its -inf/+inf is
+        # never gapped.
         def _gap(param, field, values):
             return np.where(
                 self.user_wrote_field(param, field), np.nan, values
             )
+
+        def _window(param, sampled):
+            return {
+                "lower": _gap(
+                    param,
+                    "lower",
+                    np.where(sampled, tc_init - half_period, -np.inf),
+                ),
+                "upper": _gap(
+                    param,
+                    "upper",
+                    np.where(sampled, tc_init + half_period, np.inf),
+                ),
+            }
 
         epoch_entries = mode_manifest(
             self.epoch_modes,
             self.EPOCH_MODE_TABLE,
             n_elements=self.n_elements,
             options={
-                # -inf/+inf on a DERIVED element: no barrier (a bound nobody
-                # stated is no bound), where NaN would fall through to the
-                # defaults.yaml range and add one.
-                # A `fittt` orbit never has a user-fixed tc
-                # (`_resolve_fittt` refuses one), so its -inf/+inf is never
-                # gapped either.
-                "tc": {
-                    "force_node": True,
-                    "lower": _gap(
-                        "tc",
-                        "lower",
-                        np.where(
-                            shifted | fittt, -np.inf, tc_init - half_period
-                        ),
-                    ),
-                    "upper": _gap(
-                        "tc",
-                        "upper",
-                        np.where(
-                            shifted | fittt, np.inf, tc_init + half_period
-                        ),
-                    ),
-                },
-                "tc_sampled": {
-                    "lower": _gap(
-                        "tc_sampled",
-                        "lower",
-                        np.where(
-                            fittt, -np.inf, tc_sampled_init - half_period
-                        ),
-                    ),
-                    "upper": _gap(
-                        "tc_sampled",
-                        "upper",
-                        np.where(fittt, np.inf, tc_sampled_init + half_period),
-                    ),
-                },
-                # The same one-period windows, around the transit time.
-                "tt": {
-                    "lower": _gap(
-                        "tt",
-                        "lower",
-                        np.where(
-                            fittt & ~shifted, tt_init - half_period, -np.inf
-                        ),
-                    ),
-                    "upper": _gap(
-                        "tt",
-                        "upper",
-                        np.where(
-                            fittt & ~shifted, tt_init + half_period, np.inf
-                        ),
-                    ),
-                },
-                "tt_sampled": {
-                    "lower": _gap(
-                        "tt_sampled", "lower", tt_sampled_init - half_period
-                    ),
-                    "upper": _gap(
-                        "tt_sampled", "upper", tt_sampled_init + half_period
-                    ),
-                },
+                "tc": {"force_node": True, **_window("tc", user_tc)},
+                "tt": _window("tt", user_tt),
             },
             where=f"{self.prefix} sampled epoch",
         )
-        for i in np.flatnonzero(shifted):
-            # The start of the moved conjunction: the same physical orbit as
-            # the seed (tc_sampled - tc_epoch * P == tc_seed at the seeded
-            # P), so the build start is the model the user seeded.
-            self.config_manager.add_hint(
-                f"{self.prefix}.{i}.tc_sampled", float(tc_sampled_init[i])
+        phased = ~direct
+        if phased.any():
+            self._register_phase_solver(phased, fittt)
+        # The phase's own scale: tc's, in periods.
+        tc_scale = self._resolve_scale("tc", shape)
+        for i in np.flatnonzero(phased):
+            self.config_manager.add_scale_hint(
+                f"{self.prefix}.{i}.phase",
+                float(tc_scale[i]) / float(period_init[i]),
             )
-
             logger.debug(
-                "%s tc is sampled %d period(s) from the seeded epoch, "
-                "at %.6f (the data's information-weighted epoch is %.6f); tc is reported "
-                "at the seeded epoch and t0 at the epoch the posterior "
-                "prefers.",
+                "%s samples the conjunction phase about %.6f, %d period(s) "
+                "from the seeded epoch (the data's information-weighted "
+                "epoch is %.6f); tc is reported at the seeded epoch and t0 "
+                "at the epoch the posterior prefers.",
                 self.log_tag(i),
+                float(self.tc_ref[i]),
                 int(self.tc_epoch[i]),
-                float(tc_sampled_init[i]),
                 float(self.data_time_center[i]),
             )
 
@@ -1987,7 +2018,7 @@ class Orbit(Component):
             "period": {"force_node": True, "expr_key": "default"},
             "n": "default",
         }
-        for key in ("tt_sampled", "tt", "tc_sampled"):
+        for key in ("phase", "tt"):
             if key in epoch_entries:
                 self.manifest[key] = epoch_entries[key]
         self.manifest["tc"] = epoch_entries["tc"]
@@ -3519,10 +3550,9 @@ class Orbit(Component):
                     self.log_tag(i),
                 )
                 continue
-            # The conjunction that moves is the SAMPLED one: `tc` itself on
-            # an orbit sampled at the user's epoch, `tc_sampled` on one
-            # sampled nearer the data (tc_epoch != 0; `tc` is then derived
-            # and regenerated with every other Deterministic).
+            # The conjunction that moves is the SAMPLED coordinate: the
+            # phase, or `tc` itself where the user fixed it (`tc` is then
+            # derived and regenerated with every other Deterministic).
             tc_name = self._sampled_tc_name(i)
             params = {}
             skip = None
@@ -3600,18 +3630,17 @@ class Orbit(Component):
             # The reflected orbit transits at the OTHER conjunction, so tc
             # moves by the difference of the two mean anomalies -- the same
             # `mean_anomaly_at_conjunction` the tp seed solver uses, at omega
-            # and at omega + pi.  Then wrapped by whole periods back into tc's
-            # own window, which is exactly one period wide: tc and tc + P are
-            # the same solution, so there is always exactly one
-            # representative inside and the folded draw stays encodable.
+            # and at omega + pi -- and the phase by that in periods.  Then
+            # wrapped back into the sampled coordinate's own window, which is
+            # exactly one period wide: tc and tc + P are the same solution,
+            # so there is always exactly one representative inside and the
+            # folded draw stays encodable.
             delta = (
-                (
-                    physics.mean_anomaly_at_conjunction(ecc, omega + np.pi)
-                    - physics.mean_anomaly_at_conjunction(ecc, omega)
-                )
-                * period
-                / (2.0 * np.pi)
-            )
+                physics.mean_anomaly_at_conjunction(ecc, omega + np.pi)
+                - physics.mean_anomaly_at_conjunction(ecc, omega)
+            ) / (2.0 * np.pi)
+            if tc_name != "phase":
+                delta = delta * period
             tc_param = params["tc"][0]
             lower, upper = self._tc_window(tc_param, i)
             tc_new = phys["tc"] + delta
@@ -3668,7 +3697,7 @@ class Orbit(Component):
                 f"conjunction; _resolve_fittt should have kept it off this "
                 f"node-degenerate orbit."
             )
-        return "tc_sampled" if self.tc_epoch[index] != 0 else "tc"
+        return "tc" if self.epoch_modes[index].startswith("user") else "phase"
 
     @staticmethod
     def _raw_slot(param, index):
@@ -3688,7 +3717,8 @@ class Orbit(Component):
         return idx.index(index)
 
     def _tc_window(self, tc_param, index):
-        """`tc`'s hard bounds for element `index`, in internal units."""
+        """The sampled epoch coordinate's (`phase` or `tc`) hard bounds for
+        element `index`, in internal units."""
         tf = getattr(tc_param, "_raw_transform", None)
         if tf is None or not tf["use_logit"][index]:
             return np.nan, np.nan
@@ -3847,15 +3877,16 @@ class Orbit(Component):
     # the orbit could not consume them elementwise anyway).  `_ltt_mask` is
     # the same idiom for a different reason: it is a CONFIG fact (which
     # orbits some consumer retards, see _ltt_reporting_mask), not a
-    # parameter of any component (see _ltt_mask_context).  `_tc_epoch` is a
-    # config fact too: the integer number of periods between the user's
-    # conjunction and the sampled one, fixed at stage 3 (_sampling_epochs).
+    # parameter of any component (see _ltt_mask_context).  `_tc_epoch` and
+    # `_tc_ref` are config facts too: the integer number of periods between
+    # the user's conjunction and the one the phase is measured from, and that
+    # reference time, both fixed at stage 3 (_sampling_epochs).
     context_dep_names = frozenset(
-        {"p", "ar", "chord_sign", "_ltt_mask", "_tc_epoch"}
+        {"p", "ar", "chord_sign", "_ltt_mask", "_tc_epoch", "_tc_ref"}
     )
 
     # ...and these are built per ORBIT, so Component._element_expression may
-    # slice them to a per-element mask (`tc` is derived on the shifted orbits
+    # slice them to a per-element mask (`tc` is derived on the phased orbits
     # only).  The group masses (W @ mass, one row per orbit) and `_ltt_mask`
     # are per orbit too, which a Taylor orbit's restriction of every
     # Keplerian entry needs: those expressions are then sliced to the
@@ -3866,6 +3897,7 @@ class Orbit(Component):
             "ar",
             "chord_sign",
             "_tc_epoch",
+            "_tc_ref",
             "star.mass",
             "planet.mass",
             "_ltt_mask",
@@ -4022,12 +4054,18 @@ class Orbit(Component):
                     np.asarray(self.tc_epoch, dtype="float64")
                 ),
             )
+            context_nodes.setdefault(
+                "_tc_ref",
+                pt.as_tensor_variable(
+                    np.asarray(self.tc_ref, dtype="float64")
+                ),
+            )
         return super().add_parameter(model, param_name, system, context_nodes)
 
-    # The two expressions that read `_tc_epoch`: `tc` derived from the
-    # sampled conjunction (calc_tc_from_sampled) and `t0` built at the
+    # The expressions that read `_tc_epoch`/`_tc_ref`: `tc` and `tt` derived
+    # from the sampled phase (calc_time_from_phase) and `t0` built at the
     # sampled epoch (calc_t0).
-    _EPOCH_PARAMS = ("tc", "t0")
+    _EPOCH_PARAMS = ("tc", "tt", "t0")
 
     # tc_target, and the observed ts/tp (defaults.yaml), all consume the one
     # `_ltt_mask` context node -- see _ltt_mask_context and
