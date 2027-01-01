@@ -207,6 +207,12 @@ and use it as a template. Generically:
 
    `--help` lists the other options, such as binning the transits.
 
+   It also includes `<prefix>_nea.csv`, the planet and host-star parameters
+   in the NASA Exoplanet Archive's delivery template (median and 1-sigma
+   errors, in the archive's units). Replace the placeholder object names
+   with the catalog names and keep only what the paper reports.
+   `exozippy-nea toi1234.yaml` rewrites it from the saved trace.
+
 ### Step 5 -- Helper commands for Step 4
 
 EXOZIPPy installs commands that do much of items 1-3 of Step 4 for you. Run each

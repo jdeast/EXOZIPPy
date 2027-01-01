@@ -1681,6 +1681,22 @@ class Component(ABC):
         """
         return []
 
+    def archive_objects(self, system):
+        """The objects this component contributes to an archive delivery
+        (``outputs/nea.py``, the NASA Exoplanet Archive template), one dict
+        per object::
+
+            {"kind": "planet", "name": "b",
+             "elements": {"planet": 0, "orbit": 0}, "host": "A"}
+
+        ``kind`` is a section of ``outputs/nea_map.yaml``; ``elements`` maps
+        a Parameter label prefix to the element of that vector that belongs
+        to this object; ``host`` (planets only) names the host star's
+        object.  The default -- a component that is no such object --
+        returns [].
+        """
+        return []
+
     def posterior_warnings(self, system):
         """Plain-text warnings about the distributed posterior that only this
         component can judge -- a model resolved for one region of parameter

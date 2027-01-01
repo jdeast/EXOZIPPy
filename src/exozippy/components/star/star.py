@@ -194,6 +194,13 @@ class Star(Component):
     def prefix(self):
         return "star"
 
+    def archive_objects(self, system):
+        """One archive object per star (``Component.archive_objects``)."""
+        return [
+            {"kind": "star", "name": str(name), "elements": {self.prefix: i}}
+            for i, name in enumerate(self.names)
+        ]
+
     @classmethod
     def config_schema(cls):
         return [

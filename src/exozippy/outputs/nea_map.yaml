@@ -1,0 +1,70 @@
+# EXOZIPPy Parameter -> NASA Exoplanet Archive (NEA) delivery-template column.
+#
+# Read by outputs/nea.py, which writes <prefix>_nea.csv.  Ported from
+# EXOFASTv2's nea_map.txt (csv2nea.pro); the differences are listed in
+# outputs/outputs.md, "<prefix>_nea.csv".
+#
+# One section per archive object KIND.  A component declares its objects
+# through Component.archive_objects (the planet and star components do); each
+# object names, per label prefix, the element of the vector that belongs to
+# it -- a planet's "planet" element and the "orbit" element it sits on.  An
+# entry here is read at that element of `parameter`.
+#
+#   column:    the NEA column; <column>err1 / <column>err2 follow it.
+#   parameter: the Parameter label, <prefix>.<name>.
+#   unit:      the NEA unit, an astropy unit string ("" = dimensionless).
+#              The value is converted from the Parameter's own user unit
+#              (which a user may override per element) through astropy,
+#              never through a hand-written factor.  A logarithmic target
+#              (dex(solLum)) is exact: every conversion here is monotone
+#              increasing, so the median and the interval ends map onto the
+#              converted posterior's median and interval ends.
+#   label:     optional {column: text} rows written after the value when it
+#              is filled (st_metratio says what st_met is).
+#
+# Not mapped (no per-object EXOZIPPy quantity): pl_occdep (eclipse depths are
+# per band), st_vsin (vsini is fitted per orbit), pl_trueobliq, st_rotp.
+
+planet:
+  - {column: pl_orbper, parameter: orbit.period, unit: "d"}
+  - {column: pl_orbsmax, parameter: planet.a, unit: "AU"}
+  - {column: pl_rade, parameter: planet.radius, unit: "earthRad"}
+  - {column: pl_radj, parameter: planet.radius, unit: "jupiterRad"}
+  - {column: pl_masse, parameter: planet.mass, unit: "earthMass"}
+  - {column: pl_massj, parameter: planet.mass, unit: "jupiterMass"}
+  - {column: pl_msinie, parameter: planet.msini, unit: "earthMass"}
+  - {column: pl_msinij, parameter: planet.msini, unit: "jupiterMass"}
+  - {column: pl_dens, parameter: planet.density, unit: "g/cm3"}
+  - {column: pl_orbeccen, parameter: orbit.ecc, unit: ""}
+  # planet.fave is declared dimensionless but IS in units of the Earth's
+  # insolation, which is the NEA unit: no conversion.
+  - {column: pl_insol, parameter: planet.fave, unit: ""}
+  - {column: pl_eqt, parameter: planet.teq, unit: "K"}
+  - {column: pl_orbincl, parameter: orbit.inc, unit: "deg"}
+  # The time of minimum projected separation (the transit midpoint), BJD_TDB,
+  # reported on transit-timed orbits.  EXOFASTv2 delivered its optimal-epoch
+  # T0, a time of CONJUNCTION; orbit.t0 is that quantity here.
+  - {column: pl_tranmid, parameter: orbit.tt, unit: "d"}
+  - {column: pl_imppar, parameter: planet.b, unit: ""}
+  - {column: pl_trandep, parameter: planet.delta, unit: "%"}
+  - {column: pl_trandur, parameter: planet.t14, unit: "h"}
+  - {column: pl_ratdor, parameter: planet.ar, unit: ""}
+  - {column: pl_ratror, parameter: planet.p, unit: ""}
+  - {column: pl_orbtper, parameter: orbit.tp, unit: "d"}
+  - {column: pl_orblper, parameter: orbit.omega, unit: "deg"}
+  - {column: pl_rvamp, parameter: planet.K, unit: "m/s"}
+  - {column: pl_projobliq, parameter: orbit.lam, unit: "deg"}
+
+star:
+  - {column: st_teff, parameter: star.teff, unit: "K"}
+  - {column: st_rad, parameter: star.radius, unit: "solRad"}
+  - {column: st_mass, parameter: star.mass, unit: "solMass"}
+  - {column: st_met, parameter: star.feh, unit: "dex", label: {st_metratio: "[Fe/H]"}}
+  - {column: st_lum, parameter: star.luminosity, unit: "dex(solLum)"}
+  - {column: st_logg, parameter: star.logg, unit: "dex(cm/s2)"}
+  - {column: st_age, parameter: star.age, unit: "Gyr"}
+  - {column: st_dens, parameter: star.density, unit: "g/cm3"}
+  # The star's absolute radial velocity.  EXOFASTv2 mapped an RV
+  # instrument's relative offset (gamma) here, which is not the systemic
+  # velocity.
+  - {column: st_radv, parameter: star.rv, unit: "km/s"}

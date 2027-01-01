@@ -1607,6 +1607,75 @@ def test_create_summary_plot_writes_the_default_file(kelt4_fit):
     assert out.stat().st_size > 0
 
 
+def _nea_objects(path):
+    """{object name: {column: value}} of a <prefix>_nea.csv."""
+    objects, current = {}, None
+    for line in Path(path).read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, value = line.split(",", 1)
+        if key in ("pl_defaultname", "st_name"):
+            current = objects.setdefault(value, {})
+        else:
+            current[key] = value
+    return objects
+
+
+@pytest.mark.slow
+def test_the_wrapup_nea_file_matches_the_results_csv(kelt4_fit):
+    """
+    Given a finished kelt4 fit (one planet on one orbit, one star),
+    When its wrap-up has written <prefix>_nea.csv,
+    Then the planet and its host are named from run: name:, the host is
+      flagged, and the identity-unit cells are results.csv's exact numbers
+      -- the real planet/star archive_objects hooks, end to end.
+    """
+    results = kelt4_fit.parent / "fitresults" / "KELT-4A_results.csv"
+    lines = results.read_text().splitlines()
+    header = [c.strip() for c in lines[0][2:].split(",")]
+    rows = {}
+    for ln in lines:
+        if ln.startswith("#"):
+            continue
+        row = dict(zip(header, ln.split(",")))
+        # the mode-keyed layout: the combined posterior is mode 'all'
+        if row.get("mode", "all") == "all":
+            rows[row["parname"]] = (
+                row["value"],
+                row["up_err"],
+                row["low_err"],
+            )
+    objs = _nea_objects(kelt4_fit.parent / "fitresults" / "KELT-4A_nea.csv")
+
+    planet, star = objs["KELT-4A b"], objs["KELT-4A"]
+    assert star["host_star"] == "1"
+    value, up, low = rows["orbit.period"]
+    assert planet["pl_orbper"] == value
+    assert planet["pl_orbpererr1"] == up
+    assert planet["pl_orbpererr2"] == "-" + low
+    value, up, low = rows["star.teff"]
+    assert star["st_teff"] == value
+    assert planet["pl_radj"] == rows["planet.radius"][0]
+
+
+@pytest.mark.slow
+def test_exozippy_nea_rewrites_the_wrapup_file(kelt4_fit, tmp_path):
+    """
+    Given the finished fit,
+    When exozippy-nea rebuilds it from the config and trace,
+    Then it writes the same cells the wrap-up wrote.
+    """
+    from exozippy import cli_nea
+
+    out = tmp_path / "again_nea.csv"
+    result = CliRunner().invoke(cli_nea.main, [str(kelt4_fit), "-o", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert _nea_objects(out) == _nea_objects(
+        kelt4_fit.parent / "fitresults" / "KELT-4A_nea.csv"
+    )
+
+
 @pytest.mark.slow
 def test_median_draw_point_is_a_valid_draw_in_internal_units(
     kelt4_posterior,

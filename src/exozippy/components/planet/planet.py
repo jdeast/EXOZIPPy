@@ -543,6 +543,30 @@ class Planet(Component):
                 lines.append(prefix + "   |   ".join(parts))
         return lines
 
+    def archive_objects(self, system):
+        """One archive object per planet: its own element and, when it has
+        one, the element of the orbit it sits on (``orbit_ndx``), plus its
+        host star's name (``star_map``).  See
+        ``Component.archive_objects``."""
+        star_names = component_instance_names(
+            self.config_manager.system_config, "star"
+        )
+        out = []
+        for p_idx, pname in enumerate(self.names):
+            elements = {self.prefix: p_idx}
+            o_idx = self.orbit_ndx[p_idx]
+            if o_idx is not None:
+                elements["orbit"] = int(o_idx)
+            out.append(
+                {
+                    "kind": "planet",
+                    "name": str(pname),
+                    "elements": elements,
+                    "host": str(star_names[int(self.star_map[p_idx])]),
+                }
+            )
+        return out
+
     def keplerian_geometry(self, system):
         """Do this system's planets have Keplerian orbital GEOMETRY?
 
