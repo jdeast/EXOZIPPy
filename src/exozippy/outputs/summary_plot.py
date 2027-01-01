@@ -1946,6 +1946,49 @@ def write_summary_plot(
     return path
 
 
+def load_finished_fit(config_name, what):
+    """Rebuild a finished fit from its config and saved trace, with the
+    reported posterior distributed onto its Parameters.
+
+    Call with the working directory at the config's own directory (the fit
+    resolved its data files and prefix there).  Returns ``(config, prefix,
+    system, posterior)``.  ``what`` completes the missing-trace message
+    ("The <what> from a finished fit").  The trace must belong to the model
+    the config builds (``check_trace_freshness``; a mismatch raises
+    ``StaleTraceError``).  Shared by ``create_summary_plot`` and
+    ``exozippy-nea``.
+    """
+    import arviz as az
+
+    from ..angles import restore_from_trace as restore_direct_angles
+    from ..system import System
+    from ..trace_meta import check_trace_freshness, restore_build_choices
+    from ..yamlio import load_system_config
+
+    config = load_system_config(config_name)
+    prefix = Path(config.get("prefix", DEFAULT_PREFIX))
+    trace_path = Path(f"{prefix}_trace.nc")
+    if not trace_path.exists():
+        raise FileNotFoundError(
+            f"No saved trace at {trace_path.resolve()}.  The {what} "
+            f"from a finished fit; run `exozippy {config_name}` first."
+        )
+
+    system = System(config)
+    system.prepare()
+    # The trace's raw draws decode only in the angle coordinates they
+    # were sampled in (exozippy.angles), which the automatic switch chose
+    # from a start this path never computes.
+    restore_direct_angles(system, trace_path)
+    restore_build_choices(system, trace_path)
+    model = system.build_model()
+
+    idata = az.from_netcdf(str(trace_path))
+    check_trace_freshness(idata, system, trace_path)
+    posterior = reported_posterior(system, model, idata)
+    return config, prefix, system, posterior
+
+
 def create_summary_plot(
     config_file,
     output=None,
@@ -1980,13 +2023,6 @@ def create_summary_plot(
 
         create_summary_plot("toi5432.yaml", transit_bin={"TESS 120 s": 10})
     """
-    import arviz as az
-
-    from ..angles import restore_from_trace as restore_direct_angles
-    from ..system import System
-    from ..trace_meta import check_trace_freshness, restore_build_choices
-    from ..yamlio import load_system_config
-
     config_path = Path(config_file).expanduser().resolve()
     out = None if output is None else Path(output).expanduser().resolve()
 
@@ -1994,28 +2030,9 @@ def create_summary_plot(
     # directory, which is where its config lives in every documented
     # workflow; resolving them there again makes the call site irrelevant.
     with contextlib.chdir(config_path.parent):
-        config = load_system_config(config_path.name)
-        prefix = Path(config.get("prefix", DEFAULT_PREFIX))
-        trace_path = Path(f"{prefix}_trace.nc")
-        if not trace_path.exists():
-            raise FileNotFoundError(
-                f"No saved trace at {trace_path.resolve()}.  The summary "
-                f"plot is drawn from a finished fit; run `exozippy "
-                f"{config_path.name}` first."
-            )
-
-        system = System(config)
-        system.prepare()
-        # The trace's raw draws decode only in the angle coordinates they
-        # were sampled in (exozippy.angles), which the automatic switch chose
-        # from a start this path never computes.
-        restore_direct_angles(system, trace_path)
-        restore_build_choices(system, trace_path)
-        model = system.build_model()
-
-        idata = az.from_netcdf(str(trace_path))
-        check_trace_freshness(idata, system, trace_path)
-        posterior = reported_posterior(system, model, idata)
+        config, prefix, system, posterior = load_finished_fit(
+            config_path.name, "summary plot is drawn"
+        )
         if title is None:
             title = (config.get("run") or {}).get("name")
         if out is None:

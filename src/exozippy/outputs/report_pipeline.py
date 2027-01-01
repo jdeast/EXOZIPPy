@@ -116,7 +116,8 @@ def build_mode_reports(
     """Identify posterior modes, distribute the posterior, write tables.
 
     Writes ``<prefix>_modes.txt``, ``<prefix>_definitions.tex``,
-    ``<prefix>_table.tex``, and ``<prefix>_results.csv``.
+    ``<prefix>_table.tex``, ``<prefix>_results.csv`` and, for a system
+    with planets, ``<prefix>_nea.csv`` (``outputs/nea.py``).
 
     A mode-pass failure PROPAGATES (review 2.11.8).  It used to be caught
     and logged, and the tables then described the POOLED posterior of a
@@ -547,6 +548,42 @@ def build_mode_reports(
                 exc,
             )
             logger.debug("write_reports traceback", exc_info=True)
+    # The NASA Exoplanet Archive delivery template (outputs/nea.py), as
+    # EXOFASTv2 writes one at the end of every fit.  Caught like the
+    # per-component files: a failure loses this file, never the table or CSV.
+    try:
+        from .nea import build_nea_output
+
+        run_name = (system.config_manager.system_config.get("run") or {}).get(
+            "name"
+        )
+        written = build_nea_output(
+            system,
+            str(prefix) + "_nea.csv",
+            system_name=run_name or Path(str(prefix)).name,
+        )
+        if (
+            written is not None
+            and mode_report is not None
+            and mode_report.n_modes > 1
+        ):
+            logger.warning(
+                "%s quotes the COMBINED posterior of %d modes; the per-mode "
+                "values are in %s_results.csv.\nEdit it to the values of "
+                "the mode the paper reports.",
+                written,
+                mode_report.n_modes,
+                prefix,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Writing %s_nea.csv failed (%s: %s); the main table and results "
+            "CSV are unaffected. The traceback is in the log file.",
+            prefix,
+            type(exc).__name__,
+            exc,
+        )
+        logger.debug("NEA export traceback", exc_info=True)
     if ledger_rows:
         try:
             from .ledger import append_ledger_csv
