@@ -276,7 +276,7 @@ dev = [
     "pytest>=9.0.3,<10.0.0",
     "pre-commit>=4.6.2,<5.0.0",
     "ipykernel>=7.2.0,<8.0.0",
-    "scipy-stubs>=1.18.1.0,<2.0.0.0",
+    "scipy-stubs>=1.18.1.3,<2.0.0.0",
     "pandas-stubs==3.0.5.260730",
     "pytest-timeout>=2.4.0,<3.0.0",
     "pytest-xdist>=3.9.0",

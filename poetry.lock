@@ -4492,23 +4492,24 @@ test = ["flax (>=0.5.3)", "scikit-learn", "scipy (>=1.7.1)"]
 
 [[package]]
 name = "optype"
-version = "0.18.0"
+version = "0.20.1"
 description = "Building Blocks for Precise & Flexible Type Hints"
 optional = false
 python-versions = ">=3.12"
 groups = ["dev"]
 files = [
-    {file = "optype-0.18.0-py3-none-any.whl", hash = "sha256:91822ed8516e7a4f225ba53d30f291776c35f31553fb952d7cda98286679c5a6"},
-    {file = "optype-0.18.0.tar.gz", hash = "sha256:ea10dee61b15ca299ed0d97025d362585c4dfc5481159bb999a1d0d414bbcb04"},
+    {file = "optype-0.20.1-py3-none-any.whl", hash = "sha256:f0bb30a49ae4fba6e812a6aa76154abf40a96a25cc7e31e906b5579e6542364d"},
+    {file = "optype-0.20.1.tar.gz", hash = "sha256:12057464110118b0dfcf7a98987a6abcecb1d7fda8f1bc2643db7355b2ba0531"},
 ]
 
 [package.dependencies]
 numpy = {version = ">=2.0,<2.8", optional = true, markers = "extra == \"numpy\""}
-numpy-typing-compat = {version = ">=20260602.2.0,<20260603", optional = true, markers = "extra == \"numpy\""}
+numpy-typing-compat = {version = ">=20260602.2.0,<20261210", optional = true, markers = "extra == \"numpy\""}
 typing-extensions = {version = ">=4.10", markers = "python_full_version < \"3.13.0\""}
 
 [package.extras]
-numpy = ["numpy (>=2.0,<2.8)", "numpy-typing-compat (>=20260602.2.0,<20260603)"]
+beartype = ["beartype (>=0.23.1,<1)"]
+numpy = ["numpy (>=2.0,<2.8)", "numpy-typing-compat (>=20260602.2.0,<20261210)"]
 
 [[package]]
 name = "packaging"
@@ -6339,18 +6340,18 @@ test = ["Cython", "array-api-strict (>=2.3.1)", "asv", "gmpy2", "hypothesis (>=6
 
 [[package]]
 name = "scipy-stubs"
-version = "1.18.1.1"
+version = "1.18.1.3"
 description = "The official type stubs for SciPy"
 optional = false
 python-versions = ">=3.12"
 groups = ["dev"]
 files = [
-    {file = "scipy_stubs-1.18.1.1-py3-none-any.whl", hash = "sha256:1a48be1702cad1ae9aa850c62ed157c988d990305880511d0e38994d502664f4"},
-    {file = "scipy_stubs-1.18.1.1.tar.gz", hash = "sha256:87995ba945f04a3c3fb9cdb5c06d093cf3637ca1271ae6799eb8030b63fb2263"},
+    {file = "scipy_stubs-1.18.1.3-py3-none-any.whl", hash = "sha256:d88ad213942f1ae57983461aa39e27258f3382a9845b2d0d76f792b698bf381d"},
+    {file = "scipy_stubs-1.18.1.3.tar.gz", hash = "sha256:48700a94b04f1f7cba9d666f1b1705826a7da29c6154dabea0411aef212e5a2d"},
 ]
 
 [package.dependencies]
-optype = {version = ">=0.15.0,<0.20", extras = ["numpy"]}
+optype = {version = ">=0.19.0,<0.22", extras = ["numpy"]}
 
 [package.extras]
 scipy = ["scipy (>=1.18.1,<1.19)"]
@@ -7390,4 +7391,4 @@ gui = ["fastapi", "pyqt6", "pyqt6-webengine", "pywebview", "qtpy", "ruamel-yaml"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.15"
-content-hash = "f2c1f72a668ffb377fb59d672cfcce8b5f64a154fd3497190c73feccf80b9f38"
+content-hash = "8ff107ff76268245bddce75131dc0f11d6cd7f0a4f5293b496d9d374cbdb0622"
