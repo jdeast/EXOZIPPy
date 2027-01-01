@@ -263,7 +263,7 @@ The sibling of `periodic:`, and also declared in defaults.yaml only:
 `optimal_epoch: {param: "period"}` says the parameter is an EPOCH of an event
 repeating with that sibling's period, and that its REPORTED posterior is the
 one at the integer epoch minimizing `|corr(T + E P, P)|` -- EXOFASTv2's `T_0`
-(`derivepars.pro`). `orbit.t0` is the one user (review 2.14.9;
+(`derivepars.pro`). `orbit.t0` is the one that measures its own (review 2.14.9;
 `components/orbit/orbit.md`, "tc is SAMPLED near the data").
 `shift_to_optimal_epoch` runs in a THIRD pass of
 `System.distribute_posterior`, after the periodic recentering, on the
@@ -277,6 +277,14 @@ spread moves nothing, and a missing or mis-shaped sibling posterior raises,
 naming it -- unlike `periodic:`, whose fallback is reporting the old way, a
 guessed shift here would move the reported epoch. The integer it chose is on
 `optimal_epoch_shift` and in the log.
+
+`optimal_epoch: {param: "period", epoch_of: "<sibling epoch>"}` moves the
+draws by that sibling's recorded integer, element by element, instead of
+measuring one: `orbit.tt0` (the transit midpoint) rides `orbit.t0`, so the
+pair is quoted at one epoch and `tt0 - t0 == tt - tc` per draw (orbit.md,
+"What is reported"). `System.shift_to_optimal_epochs` runs the `epoch_of`
+parameters after every measured one, and a sibling with no recorded shift
+raises, naming it.
 
 `restart_as: "<sibling>"` is the third declaration of this kind: a SAMPLED
 parameter whose start value the restart file writes under a DERIVED sibling's

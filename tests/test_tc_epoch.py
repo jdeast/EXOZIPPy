@@ -17,10 +17,14 @@ which costs the sampler several times the gradient evaluations.  So:
     T_0, `Parameter.shift_to_optimal_epoch`);
   * the restart file writes `tc` at the user's epoch, so the next fit means
     the same thing (`restart_as`);
-  * the node-degeneracy fold moves the SAMPLED conjunction.
+  * the node-degeneracy fold moves the SAMPLED conjunction;
+  * on a transit-timed orbit `tt0`, the transit midpoint, is reported at
+    t0's optimal epoch (the same integer, so tt0 - t0 == tt - tc).
 """
 
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -761,3 +765,169 @@ def test_a_trace_without_the_sampled_coordinate_is_refused(far_seed):
     )
     with pytest.raises(trace_meta.StaleTraceError, match="tc_sampled_raw"):
         trace_meta.check_trace_coordinates(idata, model, "old_trace.nc")
+
+
+# ---------------------------------------------------------------------------
+# 5. The transit midpoint at the optimal epoch (`tt0`)
+# ---------------------------------------------------------------------------
+
+HAT3 = Path(__file__).resolve().parent.parent / "examples" / "hat3"
+
+
+@pytest.fixture(scope="module", params=[True, False], ids=["fittt", "fittc"])
+def hat3_built(request):
+    """examples/hat3 (seeded ~1760 periods from its TESS data, so a shifted
+    orbit), built with the transit time sampled (`fittt`, the default) and
+    with the conjunction sampled and T_T reported."""
+    from exozippy.yamlio import load_system_config
+
+    cwd = os.getcwd()
+    os.chdir(HAT3)
+    try:
+        config = load_system_config("hat3.yaml")
+        config["orbit"][0]["fittt"] = request.param
+        system = System(config)
+        system.prepare()
+        model = system.build_model()
+    finally:
+        os.chdir(cwd)
+    return system, model, request.param
+
+
+def test_tt0_is_declared_on_a_transit_timed_orbit(hat3_built):
+    """
+    Given a transit-timed orbit, with either time sampled,
+    When the orbit registers its parameters,
+    Then `tt0` is a derived row at the sampled epoch, moved after sampling
+      by t0's shift (`epoch_of: "t0"`), not one of its own.
+    """
+    system, _, fittt = hat3_built
+    orbit = system.orbit
+    assert orbit.epoch_modes == ["shifted_tt" if fittt else "shifted_tc"]
+    assert orbit.manifest["tt0"] == "default"
+    assert orbit.tt0.optimal_epoch == {"param": "period", "epoch_of": "t0"}
+
+
+def test_tt0_starts_at_the_transit_midpoint_at_the_sampled_epoch(hat3_built):
+    """
+    Given a shifted transit-timed orbit, with either time sampled,
+    When the model is built,
+    Then `tt0`'s node is `tt` moved to the sampled epoch -- `tt_sampled`
+      itself where that is sampled -- and `tt0 - t0 == tt - tc`.
+    """
+    system, model, fittt = hat3_built
+    names = ("tc", "tt", "t0", "tt0", "period")
+    if fittt:
+        names += ("tt_sampled",)
+    v = _start_values(system, model, names)
+    n = system.orbit.tc_epoch[0]
+    assert n != 0
+    np.testing.assert_allclose(
+        v["tt0"], v["tt"] + n * v["period"], rtol=0, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        v["tt0"] - v["t0"], v["tt"] - v["tc"], rtol=0, atol=1e-6
+    )
+    if fittt:
+        np.testing.assert_allclose(
+            v["tt0"], v["tt_sampled"], rtol=0, atol=1e-6
+        )
+
+
+def _eccentric_draws(rng, n, far):
+    """Posterior draws of a conjunction `far` periods from its optimum and a
+    T_T - T_C that covaries with the period (as e and omega do)."""
+    dper = 2e-6 * rng.standard_normal(n)
+    per = P + dper
+    t_opt = TC_TRUE + 1e-4 * rng.standard_normal(n)
+    tc = t_opt - far * per
+    offset = 0.01 + 1e-3 * (0.3 * dper / 2e-6 + rng.standard_normal(n))
+    return per, tc, offset
+
+
+def test_tt0_is_quoted_at_t0s_epoch(hat3_built):
+    """
+    Given draws of t0 far from its optimal epoch and tt0 = t0 + (T_T - T_C)
+      with an offset that covaries with the period,
+    When the posterior is moved to the optimal epoch (the two passes of
+      System.distribute_posterior),
+    Then tt0 moves by exactly t0's integer -- even though its own optimum
+      would be a different one -- so tt0 - t0 == T_T - T_C per draw, and
+      the move removes almost all of tt0's correlation with the period.
+    """
+    system, _, _ = hat3_built
+    orbit = system.orbit
+    lookup = system.get_parameter_lookup()
+    per, t0, offset = _eccentric_draws(np.random.default_rng(5), 4000, 3000)
+    tt0 = t0 + offset
+    orbit.period.posterior = per[None, :]
+    orbit.t0.posterior = t0[None, :]
+    orbit.tt0.posterior = tt0[None, :]
+    own = _exofast_scan(tt0, per, lo=0, hi=4000)
+
+    orbit.t0.shift_to_optimal_epoch(lookup)
+    orbit.tt0.shift_to_optimal_epoch(lookup)
+
+    shift = orbit.t0.optimal_epoch_shift.tolist()
+    assert shift == [3000]
+    assert orbit.tt0.optimal_epoch_shift.tolist() == shift
+    assert own != shift[0]  # measured alone, it would pick another epoch
+    got_t0 = np.asarray(orbit.t0.posterior)[0]
+    got_tt0 = np.asarray(orbit.tt0.posterior)[0]
+    np.testing.assert_allclose(got_tt0 - got_t0, offset, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(got_tt0, tt0 + 3000 * per, rtol=0, atol=1e-6)
+    before = abs(np.corrcoef(tt0, per)[0, 1])
+    after = abs(np.corrcoef(got_tt0, per)[0, 1])
+    assert before > 0.95 and after < 0.5 * before
+
+
+def test_tt0_before_t0_is_refused(hat3_built):
+    """
+    Given tt0 draws but a t0 that was never shifted,
+    When tt0 is moved to the optimal epoch,
+    Then it raises naming t0 rather than measuring a shift of its own.
+    """
+    system, _, _ = hat3_built
+    orbit = system.orbit
+    per, t0, offset = _eccentric_draws(np.random.default_rng(6), 100, 10)
+    orbit.period.posterior = per[None, :]
+    orbit.t0.posterior = t0[None, :]
+    orbit.t0.optimal_epoch_shift = None
+    orbit.tt0.posterior = (t0 + offset)[None, :]
+    with pytest.raises(ValueError, match=r"orbit\.t0"):
+        orbit.tt0.shift_to_optimal_epoch(system.get_parameter_lookup())
+
+
+def test_t0_is_shifted_before_tt0_in_any_order(hat3_built):
+    """
+    Given the pass System.distribute_posterior runs every shift through,
+    When the lookup iterates tt0 before t0,
+    Then t0 is measured first and tt0 reuses its integer.
+    """
+    system, _, _ = hat3_built
+    orbit = system.orbit
+    per, t0, offset = _eccentric_draws(np.random.default_rng(7), 2000, 40)
+    orbit.period.posterior = per[None, :]
+    orbit.t0.posterior = t0[None, :]
+    orbit.tt0.posterior = (t0 + offset)[None, :]
+    orbit.t0.optimal_epoch_shift = None
+    lookup = system.get_parameter_lookup()
+    # tt0 FIRST in the iteration order, the case a single pass would fail.
+    ordered = {"orbit.tt0": lookup["orbit.tt0"]}
+    ordered.update(lookup)
+    System.shift_to_optimal_epochs(ordered)
+    assert orbit.t0.optimal_epoch_shift.tolist() == [40]
+    assert orbit.tt0.optimal_epoch_shift.tolist() == [40]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [{"param": "period", "epoch": "t0"}, {"param": "period", "epoch_of": ""}],
+)
+def test_a_malformed_epoch_of_is_refused(spec):
+    """An `optimal_epoch:` with an unknown key or an empty `epoch_of` fails
+    at construction, not at wrap-up."""
+    from exozippy.components.parameter import Parameter
+
+    with pytest.raises(ValueError, match="optimal_epoch"):
+        Parameter(label="orbit.tt0", optimal_epoch=spec)

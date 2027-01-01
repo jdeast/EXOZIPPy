@@ -105,7 +105,7 @@ def fit():
         [_skewed(10.0, 0.001, 0.004), _skewed(3.0, 0.0002, 0.0001)]
     )
     ecc = np.vstack([_skewed(0.10, 0.02, 0.05), _skewed(0.30, 0.04, 0.01)])
-    tt = np.vstack(
+    tt0 = np.vstack(
         [_skewed(2459000.5, 0.001, 0.002), _skewed(2459100.25, 0.0004, 0.0003)]
     )
     radius = np.vstack([_skewed(1.2, 0.05, 0.11), _skewed(2.0, 0.3, 0.1)])
@@ -119,7 +119,8 @@ def fit():
     params = {
         "orbit.period": _param("orbit.period", "d", period, names=["c", "b"]),
         "orbit.ecc": _param("orbit.ecc", "", ecc, names=["c", "b"]),
-        "orbit.tt": _param("orbit.tt", "d", tt, names=["c", "b"]),
+        # the transit midpoint at the optimal epoch (orbit.md)
+        "orbit.tt0": _param("orbit.tt0", "d", tt0, names=["c", "b"]),
         # planet c's radius is in earthRad: a per-element unit override
         "planet.radius": _param(
             "planet.radius",
@@ -227,7 +228,7 @@ def test_each_planet_reads_its_own_orbit_element(fit, tmp_path):
     _assert_cell(c, "pl_orbper", p["orbit.period"].posterior[0], "d", "d")
     _assert_cell(b, "pl_orbeccen", p["orbit.ecc"].posterior[1], "", "")
     _assert_cell(c, "pl_orbeccen", p["orbit.ecc"].posterior[0], "", "")
-    _assert_cell(b, "pl_tranmid", p["orbit.tt"].posterior[1], "d", "d")
+    _assert_cell(b, "pl_tranmid", p["orbit.tt0"].posterior[1], "d", "d")
     _assert_cell(
         b,
         "pl_radj",

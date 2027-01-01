@@ -42,9 +42,12 @@ planet:
   - {column: pl_eqt, parameter: planet.teq, unit: "K"}
   - {column: pl_orbincl, parameter: orbit.inc, unit: "deg"}
   # The time of minimum projected separation (the transit midpoint), BJD_TDB,
-  # reported on transit-timed orbits.  EXOFASTv2 delivered its optimal-epoch
-  # T0, a time of CONJUNCTION; orbit.t0 is that quantity here.
-  - {column: pl_tranmid, parameter: orbit.tt, unit: "d"}
+  # at the optimal epoch (the one orbit.t0 is quoted at, where the epoch
+  # decorrelates from the period), reported on transit-timed orbits.
+  # EXOFASTv2 delivered its optimal-epoch T0, a time of CONJUNCTION;
+  # orbit.t0 is that quantity here, and orbit.tt the midpoint at the
+  # user's epoch.
+  - {column: pl_tranmid, parameter: orbit.tt0, unit: "d"}
   - {column: pl_imppar, parameter: planet.b, unit: ""}
   - {column: pl_trandep, parameter: planet.delta, unit: "%"}
   - {column: pl_trandur, parameter: planet.t14, unit: "h"}
