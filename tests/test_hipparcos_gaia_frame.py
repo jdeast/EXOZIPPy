@@ -336,7 +336,8 @@ def _sigmas(model, point, nodes, h=1e-4):
     the inverse Hessian of the log posterior over the raw variables at
     ``point``: sigma_q^2 = g^T (-H)^{-1} g, g = dq/draw.  H is the central
     difference of the ANALYTIC gradient (one compiled dlogp, cheap), step
-    ``h`` in the raw (whitened, order-unity) coordinates."""
+    ``h`` in the raw coordinates (the preliminary scales: nothing here runs
+    the startup probe)."""
     values = _value_vars(model)
     names = [v.name for v in values]
     shapes = [np.shape(point[n]) for n in names]
@@ -375,7 +376,15 @@ def _sigmas(model, point, nodes, h=1e-4):
         e = np.zeros_like(x0)
         e[j] = h
         H[:, j] = (gfn(*unpack(x0 + e)) - gfn(*unpack(x0 - e))) / (2 * h)
-    cov = np.linalg.inv(-0.5 * (H + H.T))
+    # Invert in Jacobi-scaled coordinates: the same covariance, but the
+    # raw axes here are unwhitened (no startup probe), and their curvatures
+    # span ~19 orders (a 60-yr orbit's conjunction ~1e-8 per raw unit^2,
+    # ra/dec ~3e7) -- past double precision, so a plain inverse was
+    # rounding noise along the conjunction and its sign, hence a finite
+    # sigma, depended on the platform.
+    A = -0.5 * (H + H.T)
+    d = 1.0 / np.sqrt(np.abs(np.diag(A)))
+    cov = d[:, None] * np.linalg.inv(d[:, None] * A * d[None, :]) * d[None, :]
     return [float(np.sqrt(g @ cov @ g)) for g in qfn(*unpack(x0))]
 
 
