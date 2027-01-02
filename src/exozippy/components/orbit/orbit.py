@@ -1393,7 +1393,8 @@ class Orbit(Component):
     # transit time"): on a transit-timed orbit the `_tt` modes sample the
     # time of minimum projected separation instead and DERIVE the
     # conjunction from it, and the `_tc` modes REPORT it.  An orbit no
-    # transit times has no `tt` row at all (`user`/`shifted`).
+    # transit times has no `tt` row at all (`user`/`shifted`), and so no
+    # `tt0` (T_T at t0's optimal epoch) either.
     EPOCH_MODE_TABLE = {
         "user": {"tc": None},
         "shifted": {
@@ -1403,21 +1404,25 @@ class Orbit(Component):
         "user_tc": {
             "tc": None,
             "tt": {"output_expr_key": "from_tc"},
+            "tt0": "default",
         },
         "shifted_tc": {
             "tc_sampled": None,
             "tc": {"expr_key": "from_sampled", "force_node": True},
             "tt": {"output_expr_key": "from_tc"},
+            "tt0": "default",
         },
         "user_tt": {
             "tt": None,
             "tc": {"expr_key": "from_tt", "force_node": True},
+            "tt0": "default",
         },
         "shifted_tt": {
             "tt_sampled": None,
             "tc_sampled": {"expr_key": "from_tt_sampled", "force_node": True},
             "tc": {"expr_key": "from_sampled", "force_node": True},
             "tt": {"output_expr_key": "from_tc"},
+            "tt0": "default",
         },
     }
 
@@ -2065,6 +2070,10 @@ class Orbit(Component):
         # the period: built at the SAMPLED epoch, moved after sampling to the
         # one the posterior prefers (defaults.yaml `optimal_epoch:`).
         self.manifest["t0"] = "default"
+        # ... and the transit midpoint at that same epoch, on the orbits
+        # that report `tt` (masked like it; defaults.yaml `epoch_of: "t0"`).
+        if "tt0" in epoch_entries:
+            self.manifest["tt0"] = epoch_entries["tt0"]
         for key in ("vcve", "xvcvephi", "yvcvephi", "vcvephi"):
             if key in ecc_entries:
                 self.manifest[key] = ecc_entries[key]
@@ -4024,10 +4033,10 @@ class Orbit(Component):
             )
         return super().add_parameter(model, param_name, system, context_nodes)
 
-    # The two expressions that read `_tc_epoch`: `tc` derived from the
-    # sampled conjunction (calc_tc_from_sampled) and `t0` built at the
-    # sampled epoch (calc_t0).
-    _EPOCH_PARAMS = ("tc", "t0")
+    # The expressions that read `_tc_epoch`: `tc` derived from the sampled
+    # conjunction (calc_tc_from_sampled), and `t0` and `tt0` built at the
+    # sampled epoch (calc_t0, calc_tt0).
+    _EPOCH_PARAMS = ("tc", "t0", "tt0")
 
     # tc_target, and the observed ts/tp (defaults.yaml), all consume the one
     # `_ltt_mask` context node -- see _ltt_mask_context and

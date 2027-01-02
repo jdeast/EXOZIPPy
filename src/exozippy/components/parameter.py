@@ -1234,7 +1234,9 @@ class Parameter:
     # parameter's period, and it is REPORTED at the epoch that minimizes its
     # covariance with that period (EXOFASTv2's T_0; see
     # `shift_to_optimal_epoch`).  Declared in defaults.yaml, never by a user,
-    # as `optimal_epoch: {param: "<sibling>"}`; validated in __post_init__.
+    # as `optimal_epoch: {param: "<sibling>"}`, or with `epoch_of:
+    # "<sibling epoch>"` to move by THAT sibling's shift rather than measure
+    # its own (orbit.tt0 rides t0's epoch); validated in __post_init__.
     optimal_epoch: Any = None
     # The whole number of periods `shift_to_optimal_epoch` moved each
     # element's draws by (None until it has run).  Read by the log line and
@@ -5561,13 +5563,14 @@ class Parameter:
             return
         if (
             not isinstance(spec, dict)
-            or set(spec) != {"param"}
-            or not isinstance(spec["param"], str)
-            or not spec["param"]
+            or "param" not in spec
+            or not set(spec) <= {"param", "epoch_of"}
+            or not all(isinstance(v, str) and v for v in spec.values())
         ):
             raise ValueError(
                 f"[{self.label}] optimal_epoch: must be {{param: <sibling "
-                f"period parameter name>}}; got {spec!r}."
+                f"period parameter name>}}, optionally with epoch_of: "
+                f"<sibling epoch parameter name>; got {spec!r}."
             )
 
     def shift_to_optimal_epoch(self, param_lookup):
@@ -5596,6 +5599,14 @@ class Parameter:
         not a shift of the median.  A period with no spread (pinned) leaves
         every epoch equally good and moves nothing.  Records
         ``optimal_epoch_shift``.
+
+        With ``epoch_of: <sibling>`` the integer is not measured here: it is
+        the sibling epoch's own ``optimal_epoch_shift``, element by element,
+        so the two are quoted at ONE epoch (``orbit.tt0`` moves with
+        ``orbit.t0``, and ``tt0 - t0 == tt - tc`` per draw; orbit.md, "What
+        is reported").  The sibling must have been shifted first
+        (``System.distribute_posterior`` runs these in a second pass); a
+        sibling that was not raises, naming it.
         """
         if self.optimal_epoch is None or self.posterior is None:
             return
@@ -5625,20 +5636,24 @@ class Parameter:
             return
         flat = arr.reshape(-1, arr.shape[-1]).copy()
         pflat = per.reshape(-1, per.shape[-1])
+        shared = self._shared_epoch_shift(param_lookup, flat.shape[0])
         shifts = np.zeros(flat.shape[0], dtype=int)
         for i in range(flat.shape[0]):
             idx = i if arr.ndim > 1 else None
             t_int = np.asarray(self.to_internal(flat[i], index=idx), float)
             p_int = np.asarray(sibling.to_internal(pflat[i], index=idx), float)
-            ok = np.isfinite(t_int) & np.isfinite(p_int)
-            if ok.sum() < 2:
-                continue
-            dp = p_int[ok] - p_int[ok].mean()
-            v = float(np.mean(dp * dp))
-            if not v > 0.0:
-                continue
-            c = float(np.mean((t_int[ok] - t_int[ok].mean()) * dp))
-            shifts[i] = int(np.round(-c / v))
+            if shared is not None:
+                shifts[i] = int(shared[i])
+            else:
+                ok = np.isfinite(t_int) & np.isfinite(p_int)
+                if ok.sum() < 2:
+                    continue
+                dp = p_int[ok] - p_int[ok].mean()
+                v = float(np.mean(dp * dp))
+                if not v > 0.0:
+                    continue
+                c = float(np.mean((t_int[ok] - t_int[ok].mean()) * dp))
+                shifts[i] = int(np.round(-c / v))
             if shifts[i] != 0:
                 flat[i] = np.asarray(
                     self.from_internal(t_int + shifts[i] * p_int, index=idx),
@@ -5657,6 +5672,35 @@ class Parameter:
             f"'{sib_label}': {shifts.tolist()} period(s) from the sampled "
             f"epoch."
         )
+
+    def _shared_epoch_shift(self, param_lookup, n_rows):
+        """The ``epoch_of`` sibling's per-element shift, or None without one.
+
+        Raises, naming the sibling, when it is missing, has not been shifted
+        yet, or has a different element count: each is a bookkeeping error
+        upstream, and quoting this epoch at a different integer than its
+        sibling's would silently break the pair's per-draw difference.
+        """
+        of = (self.optimal_epoch or {}).get("epoch_of")
+        if of is None:
+            return None
+        prefix = self.label.rsplit(".", 1)[0]
+        of_label = f"{prefix}.{of}"
+        other = param_lookup.get(of_label)
+        if other is None or other.optimal_epoch_shift is None:
+            raise ValueError(
+                f"[{self.label}] optimal_epoch: epoch_of sibling "
+                f"'{of_label}' has no optimal_epoch_shift; it must be "
+                f"shifted to its optimal epoch first."
+            )
+        shared = np.asarray(other.optimal_epoch_shift, dtype=int)
+        if shared.shape != (n_rows,):
+            raise ValueError(
+                f"[{self.label}] optimal_epoch: {n_rows} element(s), but its "
+                f"epoch_of sibling '{of_label}' recorded shifts "
+                f"{shared.tolist()}; the two must be element-aligned."
+            )
+        return shared
 
     def periodic_period(self, param_lookup=None):
         """The per-element period in USER units, or None if not periodic.

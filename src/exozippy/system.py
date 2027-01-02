@@ -1874,9 +1874,21 @@ class System(Component):
         # (defaults.yaml `optimal_epoch:`; orbit.t0, EXOFASTv2's T_0).  After
         # every Parameter has its draws for the same reason as the pass
         # above: the period is a sibling's posterior.
-        for param in param_lookup.values():
-            if param.optimal_epoch is not None:
-                param.shift_to_optimal_epoch(param_lookup)
+        self.shift_to_optimal_epochs(param_lookup)
+
+    @staticmethod
+    def shift_to_optimal_epochs(param_lookup):
+        """Run every ``optimal_epoch:`` shift, measured epochs first.
+
+        An epoch that rides a sibling's shift (``epoch_of:``; orbit.tt0 on
+        t0) goes in a second pass, once every shift it can read has been
+        measured, whatever order the lookup iterates in.
+        """
+        for shared in (False, True):
+            for param in param_lookup.values():
+                spec = param.optimal_epoch
+                if spec is not None and ("epoch_of" in spec) == shared:
+                    param.shift_to_optimal_epoch(param_lookup)
 
     def _set_comp_posterior(self, component, posterior, param_lookup):
         for attr_name in dir(component):

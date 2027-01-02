@@ -614,6 +614,26 @@ def calc_t0(tc, period, _tc_epoch):
 
 
 @register_physics
+def calc_tt0(tc, ecc, omega, cosi, period, _tc_epoch):
+    """The time of minimum projected separation at the SAMPLED epoch,
+    ``tc + _tc_epoch * period + (T_T - T_C)`` -- ``calc_t0`` plus the
+    geometric offset ``calc_tt`` adds to ``tc``.
+
+    The node ``orbit.tt0`` is built from.  It reads ``tc``, never ``tt``:
+    ``tt`` is a REPORTED element wherever the conjunction or ``tt_sampled``
+    is sampled, and a reported element cannot be consumed.  Exact in both
+    parameterizations: with ``tc`` sampled it is ``t0 + (tt - tc)`` by
+    construction; with ``fittt`` it is ``tt`` (or ``tt_sampled``, moved
+    back by ``_tc_epoch`` periods) to the rounding of ``tc``'s
+    derivation.  Its REPORTED value is moved after sampling by the SAME
+    whole number of periods as ``t0``'s (``optimal_epoch: {epoch_of:
+    "t0"}``), so the pair is quoted at one epoch and ``tt0 - t0 == tt -
+    tc`` draw by draw.
+    """
+    return tc + _tc_epoch * period + tt_minus_tc(ecc, omega, cosi, period)
+
+
+@register_physics
 def calc_tc_target(
     tc, a, ecc, sinw, sini, m_primary, m_companion, m_total, _ltt_mask
 ):
