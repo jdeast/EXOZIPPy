@@ -20,7 +20,7 @@ likelihood.  Every sampled element of an EXOZIPPy build is logit-bounded
 
 so uniform-in-physical is exactly q = u, and raw(u) = (logit(u) - c) / s.
 The constants are recovered NUMERICALLY per element from the model's own
-compiled raw -> physical graph -- probes at raw = 0, +/-1, +/-40, one
+compiled raw -> physical graph -- probed out to where it saturates, one
 element at a time -- never from Parameter internals, and the recovered
 transform is verified by round-trip at random u before any sampling.  An
 element that is not pure static-bounds logit (e.g. a dynamic linked bound,
@@ -36,9 +36,10 @@ the u-space density of the FULL posterior kernel,
 per-element uniform priors are the instrumental prior; everything else the
 model states -- Gaussian priors, galactic-model potentials, the volume
 prior, robust likelihoods -- rides along inside L_u.  That decomposition is
-exact over the bounded support, so logZ and relative mode masses are the
-model's own.  Whitening never enters: it only defines the raw coordinates
-the bridge converts through, self-consistently by construction.
+exact over the bounded support, so relative mode masses are the model's own,
+and so is logZ once ``System.evidence_log_norm`` -- the constant the model's
+unnormalized prior terms leave out, which moves with the whitening scale -- is
+added to it.
 
 BACKENDS.  `nested_backend: dynesty` (default) or `ultranest`.  dynesty uses
 its own worker pool (the compiled logp is installed in module globals BEFORE
@@ -162,67 +163,83 @@ class UnitCubeBridge:
         p0 = phys_at(z)
 
         # ELEMENT CLASSIFICATION, probed numerically.  Not every sampled
-        # element is logit-bounded: the build also carries raw-Normal-prior
-        # elements -- Gaussian/unbounded kinematics (pm_ra, pm_dec, rv) and
-        # log-normal error scales -- whose physical transform never
-        # saturates.  Fitting a logit to those is what produced c ~ 0,
-        # s ~ 0.05 and raw(u) of +/-50 on the first d=27 pilot: a wrong
-        # prior, caught by verify().  The discriminator is SATURATION: a
-        # logit element is frozen between raw = 40 and raw = 80; a
-        # Normal-prior element keeps moving.  A Normal-prior element needs
-        # NO recovered constants at all -- its prior IS the raw N(0,1), so
-        # raw = Phi^-1(u) exactly, whatever the physical transform is.
-        probes = {}
-        for r in (-80.0, -40.0, 40.0, 80.0):
-            vals = np.empty(self.ndim)
-            for k in range(self.ndim):
-                e = z.copy()
-                e[k] = r
-                vals[k] = phys_at(e)[k]
-            probes[r] = vals
-        inner = np.abs(probes[40.0] - probes[-40.0])
-        outer = np.abs(probes[80.0] - probes[40.0]) + np.abs(
-            probes[-40.0] - probes[-80.0]
-        )
-        if not np.all(inner > 0):
-            bad = [self.flat_names[k] for k in np.where(~(inner > 0))[0]]
-            raise NestedBridgeError(
-                f"transform is flat over raw +/-40 on {bad[:5]}"
-            )
-        self.is_logit = outer < 1e-9 * inner
-
-        lower = np.where(
-            self.is_logit,
-            np.minimum(probes[-40.0], probes[40.0]),
-            np.nan,
-        )
-        upper = np.where(
-            self.is_logit,
-            np.maximum(probes[-40.0], probes[40.0]),
-            np.nan,
-        )
-        span = upper - lower
+        # element need be logit-bounded: one with an open bound carries a
+        # raw N(0,1) prior and a physical transform that never saturates.
+        # The discriminator is SATURATION, and it has to be looked for at
+        # the element's OWN scale: the logit scale s is the whitening's (the
+        # posterior width over the support, 1e-2 to 1e-6), so sigmoid(c + s
+        # raw) is frozen only at |raw| ~ 40/s.  A fixed raw = +/-40 passed
+        # every whitened element off as Normal-prior and so confined the
+        # search to +/-7 raw units -- 7 posterior widths -- of the start.
+        # A Normal-prior element needs NO recovered constants: its prior IS
+        # the raw N(0,1), so raw = Phi^-1(u) whatever the transform is.
+        self.is_logit = np.zeros(self.ndim, dtype=bool)
+        lower = np.full(self.ndim, np.nan)
+        upper = np.full(self.ndim, np.nan)
         c = np.zeros(self.ndim)
         s_arr = np.ones(self.ndim)
-        for k in np.where(self.is_logit)[0]:
-            q0 = np.clip((p0[k] - lower[k]) / span[k], 1e-12, 1 - 1e-12)
-            c[k] = np.log(q0 / (1 - q0))
+
+        def phys_1d(k, r):
             e = z.copy()
-            e[k] = 1.0
-            qk = np.clip(
-                (phys_at(e)[k] - lower[k]) / span[k], 1e-12, 1 - 1e-12
-            )
-            s_arr[k] = np.log(qk / (1 - qk)) - c[k]
-            if not np.isfinite(s_arr[k]) or s_arr[k] == 0:
-                raise NestedBridgeError(
-                    f"degenerate logit scale on {self.flat_names[k]}"
-                )
+            e[k] = r
+            return phys_at(e)[k]
+
+        for k in range(self.ndim):
+            r_sat = self._saturation_raw(lambda r, k=k: phys_1d(k, r))
+            if r_sat is None:
+                if phys_1d(k, -40.0) == phys_1d(k, 40.0):
+                    raise NestedBridgeError(
+                        f"transform is flat over raw +/-40 on "
+                        f"{self.flat_names[k]}"
+                    )
+                continue
+            self.is_logit[k] = True
+            ends = (phys_1d(k, -r_sat), phys_1d(k, r_sat))
+            lower[k], upper[k] = min(ends), max(ends)
+
+            def logit_q(r, k=k):
+                q = (phys_1d(k, r) - lower[k]) / (upper[k] - lower[k])
+                q = np.clip(q, 1e-12, 1 - 1e-12)
+                return np.log(q / (1 - q))
+
+            # Two points on the transform give c and s.  First from the
+            # start, then from q ~ 1/4 and 3/4, where the round-off of a
+            # start near its bound (or of a small step) does not reach them.
+            r_a, r_b = 0.0, 0.02 * r_sat
+            for _ in range(2):
+                l_a, l_b = logit_q(r_a), logit_q(r_b)
+                s_k = (l_b - l_a) / (r_b - r_a)
+                if not np.isfinite(s_k) or s_k == 0:
+                    raise NestedBridgeError(
+                        f"degenerate logit scale on {self.flat_names[k]}"
+                    )
+                c_k = l_a - s_k * r_a
+                r_a = (-np.log(3.0) - c_k) / s_k
+                r_b = (np.log(3.0) - c_k) / s_k
+            c[k], s_arr[k] = c_k, s_k
+        span = upper - lower
         self.lower, self.span, self.c, self.s = lower, span, c, s_arr
         n_logit = int(self.is_logit.sum())
         logger.debug(
             f"UnitCubeBridge: {n_logit} logit-bounded and "
             f"{self.ndim - n_logit} raw-Normal-prior element(s)"
         )
+
+    @staticmethod
+    def _saturation_raw(phys, start=40.0, doublings=40):
+        """The raw value beyond which ``phys`` is frozen on both sides, or
+        None when it never is (a transform with no upper or lower end)."""
+        r = start
+        lo, hi = phys(-r), phys(r)
+        for _ in range(doublings):
+            lo2, hi2 = phys(-2.0 * r), phys(2.0 * r)
+            if not (np.isfinite(lo2) and np.isfinite(hi2)):
+                return None
+            inner = abs(hi - lo)
+            if inner > 0 and abs(hi2 - hi) + abs(lo2 - lo) < 1e-9 * inner:
+                return r
+            r, lo, hi = 2.0 * r, lo2, hi2
+        return None
 
     def raw_from_u(self, u):
         from scipy.special import ndtri
@@ -270,7 +287,8 @@ class UnitCubeBridge:
             u = rng.uniform(0.02, 0.98, self.ndim)
             got = self._phys_at(self.raw_from_u(u))[m]
             want = (self.lower + self.span * u)[m]
-            rel = np.abs(got - want) / np.maximum(np.abs(want), 1e-9)
+            # Relative to the support: a value near zero has no scale.
+            rel = np.abs(got - want) / self.span[m]
             if np.max(rel) > rtol:
                 k = np.where(m)[0][int(np.argmax(rel))]
                 raise NestedBridgeError(
@@ -448,6 +466,14 @@ def nested_sample(
     is lossy exactly where nested sampling is strongest: dead points in
     rejected basins carry the explored-and-rejected record and the mass
     integrals.  posterior attrs carry logz/logzerr/ncall/backend.
+
+    `system` is the System the model was built from; its
+    ``evidence_log_norm()`` is added to logZ, so the reported logZ is the
+    NORMALIZED log evidence, as ``estimate_mode_evidences(log_norm=...)``
+    reports it.  ``None`` is for a plain PyMC model built from proper
+    distributions, whose logp is normalized already (the same contract as
+    ``log_norm=None`` there): nothing is added, and the posterior attr
+    ``nested_log_norm`` is NaN so a caller can tell.
     """
     t0 = time.time()
     sampled_masks = None
@@ -612,6 +638,14 @@ def nested_sample(
             pool.join()
         _NB["pool"] = None
 
+    # The integrand is the model's logp, whose prior terms are deliberately
+    # unnormalized (Parameter.evidence_log_norm_terms); the constant they are
+    # short of moves with the whitening scale.  The mode-evidence report adds
+    # the same one to its bridge lnZ.  A plain PyMC model (system None) is
+    # normalized already and owes nothing (docstring).
+    log_norm = 0.0 if system is None else float(system.evidence_log_norm())
+    logz += log_norm
+
     wall = time.time() - t0
     n_nan = int(_NB["counts"][_N_NAN])
     n_exc = int(_NB["counts"][_N_EXC])
@@ -641,7 +675,7 @@ def nested_sample(
     # expectation -- the run had silently stopped 1,319 nats below the known
     # optimum, with a plausible-looking logZ and error bar.  The healthy
     # d = 7 benchmark gives gap = 54.8 vs H + d/2 ~ 55.
-    gap = float(np.max(logl) - logz)
+    gap = float(np.max(logl) + log_norm - logz)
     n_iter = max(len(logl) - nlive, 1)
     h_est = n_iter / max(nlive, 1)
     if gap < 0.5 * (h_est + 0.5 * bridge.ndim) or gap < 0.5 * bridge.ndim:
@@ -690,6 +724,9 @@ def nested_sample(
     )
     idata.posterior.attrs["nested_backend"] = backend
     idata.posterior.attrs["nested_logz"] = logz
+    idata.posterior.attrs["nested_log_norm"] = (
+        np.nan if system is None else log_norm
+    )
     idata.posterior.attrs["nested_logzerr"] = logzerr
     idata.posterior.attrs["nested_ncall"] = ncall
     idata.posterior.attrs["nested_nlive"] = int(nlive)

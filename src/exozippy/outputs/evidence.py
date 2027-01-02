@@ -78,7 +78,8 @@ and a constant that depends on the whitening would have to be rebuilt
 whenever the whitening moves.  Instead ``Parameter.evidence_log_norm_terms``
 computes the constant from the CURRENT whitening scales and the prior
 parameters, ``System.evidence_log_norm`` sums it, and
-``estimate_mode_evidences(log_norm=...)`` adds it to every mode's lnZ.  It is
+``estimate_mode_evidences(log_norm=...)`` adds it to every mode's lnZ
+(``samplers.nested.nested_sample`` adds it to the nested logZ too).  It is
 the same for every mode, so the softmax weights, re2 and every refusal are
 unchanged; what changes is that lnZ itself can now be compared across runs
 and across model architectures.  The terms it does NOT cover (component
